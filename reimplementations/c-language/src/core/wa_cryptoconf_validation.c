@@ -220,6 +220,9 @@ static wa_status_t wa_validate_shared_secret_layer(const wa_value_t *layer, size
     WA_RETURN_IF_ERROR(wa_check_typed_value(layer, "key_shared_secret_shards", 1, WA_VALUE_TYPE_ARRAY, location));
     previous_length =
         wa_error_location_path_push_key(location, "key_shared_secret_shards", strlen("key_shared_secret_shards"));
+    if (wa_value_get_item_count(shards) == 0) {
+        return WA_STATUS_INVALID_PROFILE; /* An empty list is the fault, whatever the threshold */
+    }
     /* Section 3.7: at most 30 shards, checked before the shards themselves */
     if (wa_value_get_item_count(shards) > WA_MAX_SHARED_SECRET_SHARD_COUNT) {
         return WA_STATUS_INVALID_PROFILE;

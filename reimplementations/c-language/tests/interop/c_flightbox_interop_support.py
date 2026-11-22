@@ -9,9 +9,10 @@ corpus helpers.
 They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_encrypt_file_cli) of the builds
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): directories holding these two tools,
 that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, and cargo target directories
-of the Rust tools (such as reimplementations/rust/target/debug). Each build reports its implementation ("c" when it
-does not say), its crypto backend and its document formats ("build-info" driver subcommand). Every test is skipped
-when no build is given.
+of the Rust tools (such as reimplementations/rust/target/debug), or directories of the wasm32-wasip1 build of the
+Rust tools beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"). Each build reports its
+implementation ("c" when it does not say), its crypto backend, its document formats and its target architecture
+("native" when it does not say) ("build-info" driver subcommand). Every test is skipped when no build is given.
 
 Run from the repository root, e.g.:
     WA_FLIGHTBOX_C_BUILD_DIR=build_mbedtls:build_wolfcrypt pytest reimplementations/c-language/tests/interop
@@ -19,6 +20,7 @@ Run from the repository root, e.g.:
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,15 @@ DOCUMENT_FORMATS = ("json", "cbor")
 # which leaves about as much for the other arguments, paths included
 MAXIMUM_INLINE_BYTES_ARGUMENTS_LENGTH = 8 * 1024
 
+NODE_ENVIRONMENT_VARIABLE = "WA_FLIGHTBOX_NODE"
+
+# Tests skipped for the wasm32-wasip1 builds, by test function name, with the reason: WASI has no device and inode
+# numbers in stable Rust, so these builds compare lexically normalized absolute paths to detect an output being an
+# input, and do not see through hard links or symbolic links
+WASI_UNSUPPORTED_TESTS = {
+    "test_outputs_being_inputs_refused": "an output given as a hard link to the input is not detected under WASI",
+}
+
 
 class CBuild:
     """A build directory of the C library or of the Rust tools, with its tools, implementation ("c" or "rust"),
@@ -58,18 +69,24 @@ class CBuild:
 
     def __init__(self, build_dir: Path):
         self.build_dir = build_dir
-        self.driver_path = self._find_executable(DRIVER_NAME)
-        self.cli_path = self._find_executable(CLI_NAME)
+        self.target_architecture = "native"
+        self.driver_command = self._find_executable(DRIVER_NAME)
+        self.cli_command = self._find_executable(CLI_NAME)
         build_info = self.run_driver("build-info")
-        # The C driver does not report its implementation
+        # The C driver does not report its implementation, and native drivers no target architecture
         self.implementation = build_info.get("implementation", "c")
         self.backend = build_info["backend"]
         self.document_formats = tuple(build_info["document_formats"])
+        self.target_architecture = build_info.get("target_architecture", "native")
 
-    def _find_executable(self, name):
+    def _find_executable(self, name) -> list:
+        """The command running a tool: its executable, or node with its launcher."""
         for candidate in (self.build_dir / name, self.build_dir / (name + ".exe")):
             if candidate.is_file():
-                return candidate
+                return [str(candidate)]
+        launcher = self.build_dir / (name + ".mjs")
+        if launcher.is_file():
+            return [os.environ.get(NODE_ENVIRONMENT_VARIABLE) or "node", "--no-warnings", str(launcher)]
         raise RuntimeError(
             "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools)"
             % (name, self.build_dir)
@@ -77,8 +94,22 @@ class CBuild:
 
     @property
     def identity(self):
-        """What two builds must differ by to be worth comparing: (implementation, backend)."""
-        return (self.implementation, self.backend)
+        """What two builds must differ by to be worth comparing: (implementation, backend), the implementation being
+        qualified by the target architecture when not native (as "rust-wasm32"), the tests formatting it as a pair."""
+        if self.target_architecture == "native":
+            return (self.implementation, self.backend)
+        return ("%s-%s" % (self.implementation, self.target_architecture), self.backend)
+
+    def _skip_if_unsupported(self):
+        """Skip the running test if this build cannot pass it (WASI_UNSUPPORTED_TESTS)."""
+        if self.target_architecture == "native":
+            return
+        current_test = os.environ.get("PYTEST_CURRENT_TEST", "")
+        test_name = re.sub(r"\[.*$", "", current_test.split("::")[-1].split(" ")[0])
+        if test_name in WASI_UNSUPPORTED_TESTS:
+            import pytest
+
+            pytest.skip("%s build: %s" % (self.target_architecture, WASI_UNSUPPORTED_TESTS[test_name]))
 
     @property
     def is_c_implementation(self):
@@ -87,6 +118,8 @@ class CBuild:
     @property
     def name(self):
         prefix = "" if self.is_c_implementation else self.implementation + "-"
+        if self.target_architecture != "native":
+            prefix += self.target_architecture + "-"
         return "%s%s-%s" % (prefix, self.backend.lower(), "+".join(self.document_formats))
 
     def run_driver(self, *arguments) -> dict:
@@ -94,10 +127,11 @@ class CBuild:
 
         Arguments are strings (short hex ones included) or paths; bytes are passed in hex, or through temporary
         files ("@FILE") beyond the command line limits: what may be long is to be given as bytes."""
+        self._skip_if_unsupported()
         with tempfile.TemporaryDirectory() as temporary_dir:
-            command = [str(self.driver_path), *self.get_driver_command_arguments(arguments, temporary_dir)]
+            command = [*self.driver_command, *self.get_driver_command_arguments(arguments, temporary_dir)]
             process = subprocess.run(command, capture_output=True, timeout=600)
-        assert process.returncode == 0, (command[1:4], process.returncode, process.stderr.decode(errors="replace"))
+        assert process.returncode == 0, (arguments[:3], process.returncode, process.stderr.decode(errors="replace"))
         return json.loads(process.stdout)
 
     @staticmethod
@@ -119,8 +153,9 @@ class CBuild:
         return command_arguments
 
     def run_cli(self, *arguments, cwd=None, input_bytes=None) -> subprocess.CompletedProcess:
+        self._skip_if_unsupported()
         return subprocess.run(
-            [str(self.cli_path), *map(str, arguments)], capture_output=True, cwd=cwd, input=input_bytes, timeout=600
+            [*self.cli_command, *map(str, arguments)], capture_output=True, cwd=cwd, input=input_bytes, timeout=600
         )
 
     def __repr__(self):
@@ -137,7 +172,8 @@ def get_c_builds() -> tuple:
 
 
 def get_c_builds_by_identity() -> dict:
-    """The first build of each (implementation, backend) having both document formats."""
+    """The first build of each identity (implementation and target architecture, backend) having both document
+    formats."""
     builds = {}
     for c_build in get_c_builds():
         if set(c_build.document_formats) == set(DOCUMENT_FORMATS):

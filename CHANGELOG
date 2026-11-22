@@ -176,6 +176,13 @@ Development
   output selected by cargo features; host tools following the command-line protocol of the C ones, so that the same
   interop tests drive both implementations and compare their outputs, byte-identical under the same random bytes and
   clock; conformance, unit and fuzz tests, Cortex-M33 and Cortex-M4 builds (`tox -e rust_flightbox`)
+* Add TypeScript bindings over the Rust flightbox library, compiled to WebAssembly: the private package
+  `@witnessangel/flightbox-wasm` (`bindings/typescript/`, see its README.md), with no runtime dependency, for
+  browsers, Workers, Node.js 22+, Deno and Bun, with a Web Streams adapter and a Node.js file helper; outputs returned
+  by each call, platform randomness only; tested in Node.js 22 and 26, Chromium, Firefox, WebKit, Deno and Bun against
+  shared golden cases (`bindings/golden_cases/`), with its cryptainers decrypted by wacryptolib; the interop tests also
+  run against a `wasm32-wasip1` build of the Rust host tools (`tox -e typescript_flightbox`, CI job
+  `typescript-flightbox`)
 
 
 Version 0.12

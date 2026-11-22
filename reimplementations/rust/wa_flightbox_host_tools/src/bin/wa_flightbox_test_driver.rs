@@ -598,6 +598,10 @@ fn build_info(arguments: &[String]) -> DriverResult {
         .map(|name| format!("\"{name}\""))
         .collect();
     output.raw_field("document_formats", &format!("[{}]", format_names.join(", ")));
+    // The WASI build of the interop suite (add-typescript-flightbox-wasm-bindings, design D11): a build identity of
+    // its own, native builds keeping their output unchanged
+    #[cfg(target_family = "wasm")]
+    output.text_field("target_architecture", "wasm32");
     output.text_field("status", STATUS_OK);
     Ok(output)
 }

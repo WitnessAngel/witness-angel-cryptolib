@@ -1,0 +1,47 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# The WebAssembly bindings of the flightbox Rust library (OpenSpec change add-typescript-flightbox-wasm-bindings,
+# design D3): a cargo workspace of its own, separate from reimplementations/rust/, whose crates it uses by path.
+# bindings/scripts/compare_locked_crate_versions.py keeps the crates shared with that workspace at the same versions.
+
+[workspace]
+resolver = "3"
+members = ["wa_flightbox_wasm", "large_payload_reference"]
+# The host-only reference binary of the 4 GiB test is built with `-p large_payload_reference`
+default-members = ["wa_flightbox_wasm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "GPL-2.0-or-later"
+authors = ["Prolifik SARL"]
+repository = "https://github.com/WitnessAngel/witness-angel-cryptolib"
+publish = false
+
+[workspace.dependencies]
+wa_flightbox = { path = "../../../reimplementations/rust/wa_flightbox" }
+wa_flightbox_backend_rustcrypto = { path = "../../../reimplementations/rust/wa_flightbox_backend_rustcrypto" }
+wa_flightbox_backend_conformance = { path = "../../../reimplementations/rust/wa_flightbox_backend_conformance" }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+# Set by the build script for the test build whose linear memory is capped at 64 MiB (task 5.8)
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(wa_capped_linear_memory)"] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The release profile of the Rust workspace (design D7), without debug data. Symbols are kept here, `strip = true`
+# also removing the `target_features` section that wasm-bindgen reads: the build script removes the name and
+# producers sections with wasm-bindgen instead
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

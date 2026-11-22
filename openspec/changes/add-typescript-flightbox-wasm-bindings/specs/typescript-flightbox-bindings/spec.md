@@ -137,7 +137,7 @@ Limits SHALL be given as an object with optional fields: key cipher nesting dept
 - **THEN** loading throws the invalid-argument error
 
 ### Requirement: Web Streams adapter
-A separate entry point of the package SHALL turn an offloaded encryptor into a `TransformStream` of payload chunks to payload ciphertext chunks, with a promise of the finalization result settled when the stream closes. Runtimes without Web Streams SHALL be able to use the main entry point without loading it. An error of the encryptor or of the stream SHALL error the stream, close the encryptor and reject the promise with that error. Aborting or cancelling the stream SHALL close the encryptor.
+A separate entry point of the package SHALL turn an offloaded encryptor into a writable and readable pair of streams, usable with `pipeThrough`, from payload chunks to payload ciphertext chunks, with a promise of the finalization result settled when the stream closes. Runtimes without Web Streams SHALL be able to use the main entry point without loading it. An error of the encryptor or of the stream SHALL error the stream, close the encryptor and reject the promise with that error. Aborting or cancelling the stream SHALL close the encryptor.
 
 #### Scenario: Piping a file through the stream
 - **WHEN** a 10 MiB readable byte stream is piped through the adapter of an offloaded encryptor into a collecting writable stream

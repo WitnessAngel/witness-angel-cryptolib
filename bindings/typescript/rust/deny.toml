@@ -1,0 +1,52 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Supply chain policy of the WebAssembly bindings workspace: a copy of the policy of reimplementations/rust/deny.toml
+# (OpenSpec change add-typescript-flightbox-wasm-bindings, design D12), checked by the build script with
+#   cargo deny check advisories licenses bans sources
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Licences compatible with the GPL-2.0-or-later of this workspace. Apache-2.0 alone is compatible with the GPL
+# from version 3 on, which "or later" allows.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "GPL-2.0-or-later",
+]
+confidence-threshold = 0.9
+# Unlike the Rust workspace's policy, the licences of test dependencies are checked too: the wasm-bindgen-test
+# suites and the test build of the module (dist-test/, run in every runtime and browser) link them
+include-dev = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between the crates of the workspace carry no version
+allow-wildcard-paths = true
+deny = [
+    # The library draws randomness from the platform hooks only: no generator crate in it. `getrandom` (with its
+    # `wasm_js` backend) is the hook of the WebAssembly module and of the host tools, and `rand_core` a trait-only
+    # dependency of RustCrypto crates.
+    { crate = "rand", reason = "randomness comes from the platform hooks" },
+    { crate = "openssl-sys", reason = "the crypto backends are RustCrypto and wolfCrypt" },
+    { crate = "ring", reason = "the crypto backends are RustCrypto and wolfCrypt" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

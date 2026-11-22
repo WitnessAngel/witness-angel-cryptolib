@@ -84,8 +84,41 @@ pub fn file_exists(path: &str) -> bool {
 }
 
 /// Whether both paths lead to the same existing file, under any name (relative paths, links).
+#[cfg(not(target_os = "wasi"))]
 pub fn files_are_same(path_a: &str, path_b: &str) -> bool {
     same_file::is_same_file(path_a, path_b).unwrap_or(false)
+}
+
+/// Whether both paths lead to the same existing file. WASI preview 1 has no stable device and inode numbers in the
+/// standard library (`std::os::wasi::fs::MetadataExt` is unstable on Rust 1.96.1), so the paths are compared
+/// lexically, made absolute and normalized: links, and spellings that differ otherwise, are not detected
+/// (add-typescript-flightbox-wasm-bindings, design D11).
+#[cfg(target_os = "wasi")]
+pub fn files_are_same(path_a: &str, path_b: &str) -> bool {
+    file_exists(path_a) && file_exists(path_b) && lexically_normalized(path_a) == lexically_normalized(path_b)
+}
+
+/// The path made absolute against the current directory, with its `.` and `..` components resolved lexically.
+#[cfg(target_os = "wasi")]
+fn lexically_normalized(path: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+    let path = std::path::Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Some(normalized)
 }
 
 /// Create an output file: only if nothing exists at this path, unless `force` is set (the file is then truncated).

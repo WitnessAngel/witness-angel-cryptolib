@@ -1,0 +1,24 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[package]
+name = "large_payload_reference"
+description = "Host-only reference of the 4 GiB + 17 bytes test of the WebAssembly bindings (design D9)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+wa_flightbox = { workspace = true, features = ["extended-json", "wa-cbor"] }
+wa_flightbox_backend_rustcrypto.workspace = true
+wa_flightbox_backend_conformance.workspace = true
+# Streamed digests of the outputs; the version locked by the Rust workspace
+sha2 = { version = "0.11", default-features = false }
+
+[lints]
+workspace = true

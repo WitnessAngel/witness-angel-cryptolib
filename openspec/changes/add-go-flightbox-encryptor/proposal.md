@@ -15,7 +15,7 @@ The C and Rust flightbox encryptors target microcontrollers; on Linux machines (
 - Minimum Go version 1.26 (for `crypto/mlkem/mlkemtest` derandomized encapsulation and `crypto/fips140.Enforced`). Under `GODEBUG=fips140=only`, the library refuses to create cryptainers, before any random draw, since several required algorithms are outside the Go Cryptographic Module; it makes no FIPS 140-3 claim.
 - Add host tools `wa_flightbox_encrypt_file_cli` and `wa_flightbox_test_driver` that follow the command-line protocol of the C tools, so that the existing pytest interoperability suite (`reimplementations/c-language/tests/interop/`) drives Go builds beside C and Rust builds, with byte parity checks between every pair.
 - Add Go tests (primitive vectors shared with the Rust tree, standard-library oracles, codecs, validation, chunking, allocation-free steady state, race detector), native fuzz targets for the WA-CBOR decoder and the profile loader, `go vet`, `gofmt`, `govulncheck`, cross-builds for the supported `GOOS`/`GOARCH` pairs, a `go_flightbox` tox environment and a `go-flightbox` CI job.
-- Add a `README.md` integration guide, a "Go profile" subsection in section 10 of the encryptor specification with a "Go choice" column in the §10.4 table, and a CHANGELOG entry.
+- Add a `README.md` integration guide, a "Go profile" subsection in section 10 of the encryptor specification with a "Go choice" column in the table of the notes for new reimplementations, and a CHANGELOG entry.
 
 ## Capabilities
 

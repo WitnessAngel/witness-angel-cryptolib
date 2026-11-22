@@ -1,0 +1,350 @@
+# Flightbox Go encryptor
+
+A Go library creating Witness Angel cryptainers on Linux hosts, gateways and single-board computers, interoperable
+with wacryptolib: the cryptainers it writes are decrypted by wacryptolib, its trustees (local keyfactory,
+authenticators, JSON-RPC servers) and the Authenticator app, unchanged. It is pure Go (no cgo): `go build` gives a
+static binary for any `GOOS`/`GOARCH`.
+
+It implements steps 1 to 3 of the
+[flightbox encryptor specification](../../docs/flightbox_specifications/flightbox_encryptor_specification.md)
+(its "Go profile" is described in §10.4 there), with the feature set of the [C library](../c-language/README.md)
+and of the [Rust library](../rust/README.md). Its input is a **device profile**, a WA-CBOR document holding a
+cryptoconf and the raw public keys of its trustees
+([device profile specification](../../docs/flightbox_specifications/flightbox_device_profile_specification.md)),
+exported on a computer by `scripts/flightbox/export_device_profile.py`.
+
+Supported:
+
+- payload ciphers `AES_CBC`, `AES_EAX` and `CHACHA20_POLY1305`, inline or offloaded, fed by chunks of any size;
+- key cipher layers: asymmetric `RSA_OAEP`, `ECIES_X25519` and `ML_KEM_768`, symmetric `AES_CBC`, `AES_EAX` and
+  `CHACHA20_POLY1305`, and Shamir shared secrets, nested up to a configurable depth (8 by default);
+- trustees `local_keyfactory`, `authenticator` and `jsonrpc_api`, with keys found in the profile;
+- cryptainers in relaxed Extended JSON or WA-CBOR, one format per cryptainer (for the cryptainer itself and for
+  every structure encrypted into its key ciphertexts); both formats are always compiled;
+- metadata given as native Go values, built in Go or decoded from WA-CBOR.
+
+Not supported, by design: signatures (signature confs are rejected with `ErrUnsupportedSignature`), payload
+digests, cryptoconfs without a root `keychain_uid` (the device can't fetch keys), decryption, key generation, and
+TinyGo (microcontrollers are served by the C and Rust libraries).
+
+With the same random bytes and clock, a Go build, a Rust build and a C build write the same cryptainer, byte for
+byte. The interoperability tests check it between every pair of builds they are given.
+
+### Why a Go reimplementation
+
+A Go program embedding the encryptor had four options:
+
+| Option | For | Against |
+|---|---|---|
+| **This library** | A native Go API (metadata, errors, `io.Writer` streaming), memory-safe parsing, static binaries for every target without a C toolchain, crypto from the standard library | A third implementation to maintain beside C and Rust; one more module (`x/crypto`); AES not constant-time on cores without AES instructions (see [Secrets and timing](#secrets-and-timing)) |
+| cgo over the C library | No new crypto code | A C cross-compiler and C library per target, no static binaries for free, the C parser in the Go process, wolfCrypt's GPL-3.0 |
+| Spawning the Rust or C command-line tool | No new code | A process and files per recording, no Go API |
+| CPython wacryptolib | The reference itself | A Python runtime on the device; not embeddable in Go |
+
+Go is the only language to get a reimplementation; the other languages use bindings to the Rust or C library.
+
+## Layout and naming
+
+One module, `github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go` (`go 1.26.0`). File names
+follow those of the Rust tree, so that the three implementations can be read side by side. Only `flightbox` is a
+supported API: the `internal/` packages can't be imported from outside the module.
+
+| Package | Content |
+|---|---|
+| `flightbox` | The public API: `DeviceProfile`, `Encryptor`, `FinishedCryptainer`, options, limits, hooks, errors, `UUID`, `DocumentFormat` |
+| `internal/common` | The error kinds, limits, hooks interface and document format, which every package needs (Go forbids import cycles); `flightbox` re-exports them as type aliases |
+| `internal/core` | The flightbox algorithm (§6 to §9 of the specification), with no crypto code: device profile loading, cryptoconf validation with error locations, base generation, key cipher layers, payload pipeline, finalization |
+| `internal/encoding` | The value tree, native metadata conversion, the WA-CBOR decoder of profiles, the Extended JSON and WA-CBOR writers, a constant-time base64 encoder, the secret byte buffer |
+| `internal/primitives` | The only package doing crypto: AES-CBC with PKCS#7, CMAC, EAX, streamed ChaCha20-Poly1305, OAEP-SHA-512 and its chunking, raw RSA, HPKE seal with its two KEMs, Shamir over GF(2^128), UUID0, public key constraints |
+| `internal/hosttools` | What the two commands share: file reading, exclusive and temporary output files, file naming, argument parsing |
+| `internal/testsupport` | The splitmix64 generator and the clock of the test drivers, and the loaders of the shared test vectors |
+| `cmd/wa_flightbox_encrypt_file_cli` | Encrypts a file, with the arguments and outputs of the C and Rust tools |
+| `cmd/wa_flightbox_test_driver` | The test driver of the interoperability tests |
+
+The tests read the JSON vectors of [`../rust/test_vectors/`](../rust/test_vectors) in place, so the three
+implementations are tested against the same bytes.
+
+## API walkthrough
+
+The `Example` function of [`flightbox/example_test.go`](flightbox/example_test.go) is this walkthrough, compiled and
+checked by `go test`:
+
+```go
+profileBytes, err := os.ReadFile("device_profile.cbor")
+// ...
+profile, err := flightbox.LoadDeviceProfile(profileBytes, flightbox.DefaultLimits()) // safe for concurrent use
+// ...
+encryptor, err := flightbox.NewEncryptor(profile, flightbox.EncryptorOptions{
+	Format:      flightbox.FormatCBOR, // default: flightbox.FormatExtendedJSON
+	Metadata:    map[string]any{"device_id": "fb-07", "sequence": int64(42)}, // or nil
+	PayloadSink: payloadFile, // an io.Writer, here "rec.crypt.cbor.payload"; nil: inline ciphertext
+	Hooks:       nil,         // nil: flightbox.SystemHooks{} (crypto/rand and the system clock)
+}) // step 1: every random draw happens here
+if err != nil {
+	return err
+}
+defer encryptor.Close() // wipes the secrets if Finalize is not reached; harmless afterwards
+if _, err := io.Copy(encryptor, recording); err != nil { // step 2: Write, or ReadFrom through io.Copy
+	return err
+}
+finished, err := encryptor.Finalize() // end of step 2, and step 3
+if err != nil {
+	return err
+}
+_, err = finished.WriteTo(cryptainerFile) // "rec" + finished.Format().CryptainerSuffix(), here "rec.crypt.cbor"
+```
+
+- The payload sink receives the ciphertext as it is produced. Name its file after the cryptainer's with
+  `flightbox.OffloadedPayloadSuffix` (".payload") appended, as wacryptolib expects. Write it completely, then the
+  cryptainer, which tells a reader that the recording is finished.
+- `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again.
+- An `Encryptor` is used by one goroutine at a time; a `DeviceProfile` is immutable and shared by any number of
+  encryptors.
+- After a failed call, or after `Finalize` or `Close`, every call returns `ErrWrongState` and writes nothing.
+- **Errors** are `*flightbox.Error` values carrying an `ErrorKind`, tested with `errors.Is`:
+  `errors.Is(err, flightbox.ErrMissingPublicKey)`. `ErrorKind.StatusName()` gives the C name
+  (`WA_STATUS_MISSING_PUBLIC_KEY`). Profile and metadata errors carry the `Location` of the fault, such as
+  `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. `Unwrap` gives the error of the writer or of the
+  hook. Messages never contain secret bytes.
+- **Panics**: none on any input. The library does not `recover()` at its boundary: a panic would be a bug.
+
+### Metadata
+
+`EncryptorOptions.Metadata` is `nil` or a `map[string]any` whose values are:
+
+- `nil`, `bool`;
+- any signed or unsigned integer type, within the signed 64-bit range;
+- `string` (valid UTF-8), `[]byte` (copied);
+- `flightbox.UUID` (`[16]byte`, written `{"$uuid": ...}` in Extended JSON and with tag 37 in WA-CBOR);
+- `[]any` and `map[string]any` of these.
+
+Anything else (floats, `time.Time`, structs, other map or slice types) gives `ErrUnsupportedType` with its
+location; a map with a key starting with `$` (an Extended JSON keyword map) gives `ErrInvalidProfile`; nesting
+deeper than the CBOR limit, a cyclic map included, gives `ErrNestingTooDeep`. The metadata are copied at
+creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes a WA-CBOR map into such a value.
+
+## Platform hooks
+
+The library has no global mutable state and reaches randomness and time only through the `PlatformHooks` of each
+encryptor, and only inside `NewEncryptor`:
+
+```go
+type PlatformHooks interface {
+	FillRandom(p []byte) error
+	UnixTimeInTenThousandthsOfSecond() (uint64, bool)
+}
+```
+
+- **`SystemHooks`**, the default, uses `crypto/rand.Read` and `time.Now`. `crypto/rand.Read` never returns an
+  error: if the operating system's generator fails, the Go runtime **terminates the program**, irrecoverably.
+  `SystemHooks` therefore never reports a randomness failure. A program that must survive such a failure passes
+  hooks of its own.
+- **`FillRandom`**: MUST be a cryptographically secure generator; a predictable one makes every cryptainer
+  decryptable by anyone. Every secret comes from it: symmetric keys, IVs and nonces, Shamir coefficients, HPKE
+  ephemeral keys, ML-KEM encapsulation randomness, OAEP seeds and the random bits of UUIDs; the library calls no
+  generator of its own. An error aborts the operation (`ErrRandomnessFailure`, wrapping it); there is no
+  fallback. The library can't check the entropy of its input, so wire it carefully (§5 of the
+  [embedded crypto libraries audit](../../docs/audits/embedded_crypto_libraries_for_flightbox.md)):
+  - on Linux, `crypto/rand` reads `getrandom(2)`, which blocks until the kernel pool is initialized; on a board
+    without a hardware RNG driver (`/dev/hwrng`), check that the kernel has another entropy source, especially
+    for recordings made right after boot;
+  - a DRBG must be seeded from a hardware or kernel source, never from a seedable PRNG (§3.1 of the
+    specification), and `math/rand` is never acceptable.
+- **`UnixTimeInTenThousandthsOfSecond`**: the time prefix of UUID0s. Returning `false` gives zero prefixes, which
+  only loses their ordering.
+
+## Limits and memory
+
+Limits are given when a profile is loaded, and also apply to the metadata of its cryptainers:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `MaxKeyCipherNestingDepth` | 8 (1 to 64) | Nesting levels of key cipher layers |
+| `MaxCBORNestingDepth` | 64 (8 to 64) | Nesting of CBOR arrays and maps in profiles and metadata (metadata get one level less) |
+| `MaxRSAModulusBits` | 4096 (2048 to 8192, multiple of 8) | Largest RSA trustee key |
+
+`flightbox.NewLimits(...)` checks the ranges; the zero `Limits` value means the defaults. In
+`EncryptorOptions`:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `PayloadProcessingSliceSize` | 4096 (a multiple of 16, at most 2^30) | Written bytes are processed in slices of this size, through preallocated buffers: steady-state `Write` calls allocate nothing, and offloaded memory use doesn't depend on the payload size nor on the write sizes |
+| `MaxInlineCiphertextSize` | 0 (no limit) | Largest inline payload ciphertext; beyond it, `Write` fails with `ErrOutOfMemory` |
+
+Go can't recover from an allocation failure: the runtime aborts the program. Inline cryptainers keep the whole
+ciphertext in memory, so use offloaded payloads beyond a few megabytes, or set `MaxInlineCiphertextSize`.
+
+## FIPS 140-3 mode
+
+Of the algorithms a cryptainer needs, only AES, SHA-2, HMAC, HKDF and ML-KEM run inside the Go Cryptographic
+Module, ML-KEM through a derandomized entry point that the module refuses in FIPS-only mode; X25519 is in the
+module's code but not approved; ChaCha20, Poly1305, EAX, CMAC, the OAEP padding, the raw RSA operation and Shamir
+are outside it. A cryptainer can therefore never be a FIPS-approved product, and the library claims nothing.
+
+- `GODEBUG=fips140=only`: `NewEncryptor` fails with `ErrUnsupportedFeature`, before any random draw. Profiles
+  still load.
+- `GODEBUG=fips140=on`, or a `GOFIPS140` build: everything works as usual; the module's self-tests apply to what
+  runs inside it, and `SystemHooks` gets its bytes from the module's DRBG. The test driver's `build-info` reports
+  `fips140_enabled` and `fips140_version`.
+
+## Secrets and timing
+
+What the library does:
+
+- secrets (keys, shards, plaintext buffers, serialized key structs) live in fixed-size arrays or in buffers that
+  never grow in place (a growth allocates, copies, clears the old block and drops it); they are cleared as soon
+  as each layer is done, at `Finalize` or `Close`, and on every error path;
+- the Extended JSON serializations of keys use a branch-free base64 encoder;
+- no secret in error messages, and no exported field in `Encryptor`.
+
+What Go does not allow:
+
+- the internal states of `crypto/aes` (the key schedule), `crypto/hmac`, `x/crypto/chacha20`, `poly1305`,
+  `crypto/ecdh`, `crypto/mlkem` and `bigmod` values can't be wiped from outside: they become garbage, and the
+  runtime does not zero memory it frees or reuses;
+- the compiler may copy values to the stack and to registers, and stacks are moved when they grow without wiping
+  the old copy; `clear()` is not documented as immune to dead-store elimination (the current compiler keeps it on
+  heap memory).
+
+With `GOEXPERIMENT=runtimesecret`, on `linux/amd64` and `linux/arm64` only, step 1 and `Finalize` run inside
+`runtime/secret.Do`, which erases the registers and stack they used and, once unreachable, the heap allocations
+made inside (the AES key schedules and the key wrapping temporaries of step 1 included). Builds under that
+experiment select it automatically (build constraint `goexperiment.runtimesecret`); other builds call the same
+functions directly. The experiment is not covered by the Go 1 compatibility promise.
+
+```sh
+GOEXPERIMENT=runtimesecret CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o build/linux_arm64_secret/ ./cmd/...
+```
+
+Timing, per platform:
+
+| Platform | AES of `crypto/aes` |
+|---|---|
+| amd64 with AES-NI, s390x | hardware instructions, constant-time (stated by the Go documentation) |
+| arm64 with the ARMv8 Crypto Extensions, ppc64 and ppc64le | hardware instructions too (selected at run time in `crypto/internal/fips140/aes/aes_asm.go` of Go 1.27.4), though the documentation does not state it |
+| amd64 without AES-NI, arm64 without the extensions (the Cortex-A53 of the Raspberry Pi Zero 2 W and Pi 3 is believed to lack them, unverified), 386, 32-bit ARM, MIPS, RISC-V | lookup tables, exposed to cache-timing attacks by code running on the same machine |
+
+The library does not replace AES on those cores; products that need more can use the Rust library, whose AES is
+constant-time everywhere. Everything else applied to secret data is constant-time: ChaCha20 and Poly1305, X25519,
+ML-KEM, the raw RSA operation (`filippo.io/bigmod`, constant-time in the OAEP block and in the exponent), OAEP
+encoding, Shamir multiplications (branch-free, which the compiler does not guarantee) and base64. Public-key
+checks at load time are variable-time, on public data.
+
+### ML-KEM encapsulation through `crypto/mlkem/mlkemtest`
+
+`crypto/mlkem` has no encapsulation taking caller-given randomness, which the hook requires. The library therefore
+calls `mlkemtest.Encapsulate768(key, 32 bytes from FillRandom)`, which is `ML-KEM.Encaps_internal` of FIPS 203,
+what `ML-KEM.Encaps` runs after drawing those 32 bytes itself. With a secure hook, it is cryptographically
+equivalent to `EncapsulationKey768.Encapsulate()`. Its documentation says it "must only be used for known-answer
+tests", which this use contradicts in letter; it is in the standard library, under the Go 1 compatibility
+promise, and its only restriction, the refusal in FIPS-only mode, is handled up front (see above). The call is
+confined to one function of `internal/primitives/hpke_kem_ml_kem_768.go`. If it ever becomes unusable, the ML-KEM
+of `cloudflare/circl` is the fallback.
+
+## Dependencies and licences
+
+Minimum Go 1.26 (for `mlkemtest` and `crypto/fips140`); 1.26 and 1.27 are tested. Beyond the standard library,
+the build graph may only contain the modules of [`dependency_allowlist.txt`](dependency_allowlist.txt), which
+`check_dependency_allowlist.sh` enforces:
+
+| Module | Version | Licence | Use |
+|---|---|---|---|
+| `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause | `chacha20` and `poly1305`, composed into a streamed ChaCha20-Poly1305 (the standard library does not export one) |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto` |
+| `filippo.io/bigmod` | v0.1.0 | BSD-3-Clause | Constant-time modular exponentiation for the raw RSA operation, a re-export of the standard library's internal `bigmod` |
+
+`go.sum` is committed; build with `GOFLAGS=-mod=readonly` and `GOTOOLCHAIN=local`.
+
+The Go tree is GPL-2.0-or-later, like the rest of wacryptolib. The Go standard library and the three modules are
+BSD-3-Clause, compatible; their copyright notices and licence texts must accompany distributed binaries.
+`go version -m BINARY` lists the modules compiled into a binary; their licence files are found with:
+
+```sh
+cd reimplementations/go
+go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/... |
+    sort -u | while read -r module dir; do echo "$module: $dir/LICENSE"; done
+echo "Go standard library: $(go env GOROOT)/LICENSE"
+```
+
+## Differences from the C and Rust libraries
+
+Same input, same cryptainers, same validation rules and error names. What differs:
+
+- Limits are run-time values, as in Rust, and both document formats are always compiled.
+- `ErrOutOfMemory` only comes from `MaxInlineCiphertextSize` (see above); memory comes from the Go runtime.
+- The lifecycle is checked at run time (`ErrWrongState`), not at compile time as in Rust.
+- `GODEBUG=fips140=only` refuses cryptainer creation (`ErrUnsupportedFeature`).
+- Sealing directly to an all-zero X25519 public key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, as in Rust, where
+  the C library with Mbed TLS gives `WA_STATUS_CRYPTO_BACKEND_FAILURE`. Profiles cannot carry such keys.
+- The test driver does not report allocator statistics (`peak_allocated_bytes` and the like), which only the C
+  allocator hooks can measure; `build-info` reports `"implementation": "go"`, `"backend": "GO_CRYPTO"`, and the
+  extra fields `fips140_enabled`, `fips140_version` and `go_version`.
+- The host tools take their arguments as UTF-8 strings: an argument that is not valid UTF-8 is a usage error.
+
+## Building and testing
+
+Requirements: Go 1.26 or later, nothing else. The race detector needs cgo and a C compiler.
+
+```sh
+cd reimplementations/go
+gofmt -l . && go vet ./...
+go test ./...                       # the example above included
+GOARCH=386 go test ./...            # 32-bit int, on amd64 Linux or Windows
+go build -o build/host/ ./cmd/...   # the two host tools
+```
+
+Cross-compiling needs no C toolchain:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o build/linux_arm64/ ./cmd/...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -o build/linux_arm/ ./cmd/...
+```
+
+Host CLI (encrypts a file with the operating system's randomness):
+
+```sh
+build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor recording.bin
+# -> recording.bin.crypt.cbor and recording.bin.crypt.cbor.payload
+```
+
+Fuzzing, beyond the smoke runs of the script (a failing input is saved under `testdata/fuzz/` of the package,
+where it becomes a regression test):
+
+```sh
+go test -run '^$' -fuzz '^FuzzWACBORSubprofileDecoder$' -fuzztime 10m -parallel 4 ./internal/encoding
+go test -run '^$' -fuzz '^FuzzNativeMetadataConversion$' -fuzztime 10m -parallel 4 ./internal/encoding
+go test -run '^$' -fuzz '^FuzzDeviceProfileLoader$' -fuzztime 10m -parallel 4 ./internal/core
+```
+
+The whole matrix, on Linux or WSL (macOS and Windows Git Bash run fewer steps): `build_and_test_go.sh` (gofmt, vet,
+the allowlist, `go mod verify`, tests with `-race`, `GOARCH=386`, `GOEXPERIMENT=runtimesecret` and, when installed,
+`linux/arm` and `linux/arm64` under qemu-user; fuzz smoke runs; cross-builds with their sizes; the cryptainers of
+the 386 and amd64 drivers compared byte for byte; `govulncheck` at a pinned version), then the interoperability
+tests against wacryptolib, which live in the C tree and drive any mix of C, Rust and Go builds:
+
+```sh
+tox -e go_flightbox
+# or, by hand, from the repository root:
+WA_FLIGHTBOX_C_BUILD_DIR=reimplementations/go/build/host pytest reimplementations/c-language/tests/interop
+```
+
+`WA_FLIGHTBOX_C_BUILD_DIR` lists tool directories separated by `:` (`;` on Windows). The script skips, with a
+message, the steps whose tool or platform is missing, unless `WA_REQUIRE_ALL_STEPS=1`. When the builds of
+`tox -e rust_flightbox` or `tox -e c_flightbox` exist, they join the interoperability run, which then compares
+the Go outputs with theirs.
+
+Tests:
+
+- **Primitives**: published vectors (SP 800-38A with the counter wrap-around, SP 800-38B, the EAX references,
+  RFC 8439, FIPS 180-4, RFC 4231, RFC 5869, RFC 7748, RFC 9180, a fixed-seed OAEP vector, 4096-bit raw RSA values,
+  ML-KEM-768 known answers and pycryptodome encapsulations), and the standard library as an oracle:
+  `rsa.DecryptOAEP` opens the OAEP chunks, `crypto/hpke` opens the seals of both KEMs, `chacha20poly1305` matches
+  the streamed cipher.
+- **Core**: codecs against bytes generated by wacryptolib, the decoder against every vector of the WA-CBOR
+  specification, validation rules with their error locations on the device profile samples, chunking
+  equivalence, the failed and wrong states, metadata conversion, the draw sequence of the specification, wiping of
+  every secret after success and after each failed draw, allocation-free writes, and parallel encryptors under the
+  race detector.
+- **Interoperability**: every cryptainer is loaded, checked and decrypted by wacryptolib; rejections are compared
+  with wacryptolib's; builds are compared with each other.
+- **Fuzzing**: the WA-CBOR decoder, the metadata converter and the profile loader.

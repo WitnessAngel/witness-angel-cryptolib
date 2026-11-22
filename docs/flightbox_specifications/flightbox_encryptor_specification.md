@@ -7,7 +7,7 @@ Scope: **only the ENCRYPTOR workflow**, i.e. turning a payload plus a *cryptocon
 (keystore) management and key generation for trustees are **out of scope**, except where the
 encryptor must produce data in the exact format they expect.
 
-The goal is to allow reimplementations in other languages (C, Rust, Kotlin, Swift, JS...), the
+The goal is to allow reimplementations in other languages (C, Rust, Go, Kotlin, Swift, JS...), the
 way `reimplementations/micropython/` already reimplements the platform layer, and to produce cryptainers that the
 existing `wacryptolib` decryptor accepts without changes.
 
@@ -29,6 +29,7 @@ Sources of truth (in this repository):
 | Device profile (input of embedded encryptors) | `docs/flightbox_specifications/flightbox_device_profile_specification.md` |
 | C reimplementation (steps 1 to 3, informative) | `reimplementations/c-language/` (`README.md`, unit test vector generators in `tests/unit/generate_*.py`, interop suites in `tests/interop/`) |
 | Rust reimplementation (steps 1 to 3, informative) | `reimplementations/rust/` (`README.md`, test vectors as JSON files in `test_vectors/`, checked by the interop suites of the C tree) |
+| Go reimplementation (steps 1 to 3, informative) | `reimplementations/go/` (`README.md`; tests reading the Rust tree's test vectors, interop suites of the C tree run against its host tools) |
 | Compatibility corpus (cryptoconfs, cryptainers, cipherdicts, keystores) | `compatibility/` (`README.md`, section "Using the corpus from another implementation") |
 
 The key words MUST, SHOULD and MAY are used in the RFC 2119 sense.
@@ -1262,7 +1263,35 @@ device profile, with the same validation rules and error names. What differs:
   only caller-sized buffers (inline ciphertexts, decoded inputs) returning an out-of-memory error;
 - a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default).
 
-### 10.4 Bindings over the Rust library
+### 10.4 Go profile
+
+`reimplementations/go/` is a Go module implementing steps 1 to 3 in pure Go (no cgo), for Linux
+hosts, gateways and single-board computers, built into static binaries for any `GOOS`/`GOARCH` (its
+`README.md` documents its API, platform hooks, limits and platform caveats). It has the feature set of
+the C profile (§10.2), and the same input, a device profile, with the same validation rules and error
+names. What differs:
+
+- crypto from the Go standard library (AES, SHA-2, HMAC, HKDF, X25519, ML-KEM), with ChaCha20 and
+  Poly1305 from `golang.org/x/crypto` and the raw RSA operation from `filippo.io/bigmod`; the
+  composite constructions (padding, CMAC, EAX, OAEP, HPKE, Shamir) are written in the module, since
+  those of the standard library draw their own randomness; all randomness comes from a platform hook
+  (`crypto/rand` by default), the ML-KEM encapsulation randomness through
+  `crypto/mlkem/mlkemtest.Encapsulate768`;
+- under the same random bytes and clock, cryptainers byte-identical to those of the C and Rust
+  libraries, which the interoperability tests check between every pair of builds;
+- both document formats always available, with one format per cryptainer as in the C profile;
+- metadata given as native Go values (`map[string]any` of the sub-profile types) or decoded from
+  WA-CBOR; the payload written through `io.Writer`, the cryptainer through `io.WriterTo`;
+- lifecycle errors (a write after finalization) reported at run time; allocation failures abort the
+  program, as the Go runtime does, an out-of-memory error being only returned beyond an optional cap
+  on inline ciphertexts; cryptainer creation is refused in FIPS 140-only mode
+  (`GODEBUG=fips140=only`), most of the required algorithms being outside the Go Cryptographic Module;
+- secrets cleared after use as far as the runtime allows: the states of standard library ciphers
+  can't be wiped, except under `GOEXPERIMENT=runtimesecret` on `linux/amd64` and `linux/arm64`;
+  AES is constant-time only on cores with AES instructions;
+- a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default).
+
+### 10.5 Bindings over the Rust library
 
 Languages other than C, Rust and Go create cryptainers through bindings to the Rust library rather than through
 their own copy of the algorithm (`bindings/`, whose `README.md` lists them with their shared conventions). A binding
@@ -1291,31 +1320,32 @@ The interoperability suite (see "Interoperability testing") also runs against a 
 host tools (`wasm32-wasip1`, under Node.js's WASI), which puts the 32-bit code paths of the RustCrypto backend,
 used by the module and by no native build, through every interop test.
 
-### 10.5 Notes for new reimplementations
+### 10.6 Notes for new reimplementations
 
 A new implementation can be written from this specification, the WA-CBOR specification and, for
 embedded inputs, the device profile specification. The table sums up what is fixed by the cryptainer
-format, what is left free, and what the C and Rust implementations chose (informative), for the points
-where implementations have to decide:
+format, what is left free, and what the C, Rust and Go implementations chose (informative), for the
+points where implementations have to decide:
 
-| Topic | Required | Allowed | C choice | Rust choice |
-|---|---|---|---|---|
-| Input | a cryptoconf valid per §5.1 and §5.2, validated before any random draw | any transport: Extended JSON or WA-CBOR file, device profile, built-in structure | device profile only | device profile only |
-| Public keys | §11.2 constraints, lookup of §5.3 | stricter checks (e.g. a maximum RSA size) | device profile rules, RSA ≤ 4096 bits | device profile rules, RSA ≤ 4096 bits (run-time limit) |
-| Subset | rejecting unsupported features at validation time (§5.5) | any subset of algos, trustee types, signatures, formats | no signatures, root `keychain_uid` mandatory | same as C |
-| Key ciphertext format `F` | §2 serializations; field written only for `"cbor"` | one or both of `J`, `C`; one `F` per cryptainer | `F` = file format | `F` = file format |
-| Extended JSON bytes | decodable relaxed Extended JSON (§2) | any key order, any whitespace | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) |
-| Key cipher nesting | rejecting too deep cryptoconfs at validation | any cap, at least 8 recommended (§5.2) | 8 (compile-time option) | 8 (run-time limit) |
-| Metadata | map or null, no keyword maps, WA-CBOR depth limit, Unicode scalar values only (§5.4) | refusing floats, datetimes, decimals, bignums | sub-profile types only | sub-profile types only |
-| Randomness | a CSPRNG for every draw (§3.1) | any draw order | §6.8 order, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook |
-| UUID0 prefix | 80 random bits | zero prefix without a clock (§3.2) | zero prefix when the clock hook is absent or fails | zero prefix when the clock hook returns none |
-| Payload | inline or offloaded (§9.2), identical streamed and one-shot output | any chunk size, including 0 | both, chunks of any size | both, chunks of any size |
-| Errors | no finished cryptainer, no partial file after a failure (§7.3) | any error representation and precedence | status codes of §5.5, failed state | error kinds named after the C status codes, failed state |
-| Secrets | in memory only (rule 12 of §11.1) | — | wiped through a platform hook | wiped when dropped (`zeroize`) |
+| Topic | Required | Allowed | C choice | Rust choice | Go choice |
+|---|---|---|---|---|---|
+| Input | a cryptoconf valid per §5.1 and §5.2, validated before any random draw | any transport: Extended JSON or WA-CBOR file, device profile, built-in structure | device profile only | device profile only | device profile only |
+| Public keys | §11.2 constraints, lookup of §5.3 | stricter checks (e.g. a maximum RSA size) | device profile rules, RSA ≤ 4096 bits | device profile rules, RSA ≤ 4096 bits (run-time limit) | device profile rules, RSA ≤ 4096 bits (run-time limit) |
+| Subset | rejecting unsupported features at validation time (§5.5) | any subset of algos, trustee types, signatures, formats | no signatures, root `keychain_uid` mandatory | same as C | same as C |
+| Key ciphertext format `F` | §2 serializations; field written only for `"cbor"` | one or both of `J`, `C`; one `F` per cryptainer | `F` = file format | `F` = file format | `F` = file format |
+| Extended JSON bytes | decodable relaxed Extended JSON (§2) | any key order, any whitespace | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) |
+| Key cipher nesting | rejecting too deep cryptoconfs at validation | any cap, at least 8 recommended (§5.2) | 8 (compile-time option) | 8 (run-time limit) | 8 (run-time limit) |
+| Metadata | map or null, no keyword maps, WA-CBOR depth limit, Unicode scalar values only (§5.4) | refusing floats, datetimes, decimals, bignums | sub-profile types only | sub-profile types only | sub-profile types only, as native Go values |
+| Randomness | a CSPRNG for every draw (§3.1) | any draw order | §6.8 order, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook |
+| UUID0 prefix | 80 random bits | zero prefix without a clock (§3.2) | zero prefix when the clock hook is absent or fails | zero prefix when the clock hook returns none | zero prefix when the clock hook reports no time |
+| Payload | inline or offloaded (§9.2), identical streamed and one-shot output | any chunk size, including 0 | both, chunks of any size | both, chunks of any size | both, writes of any size |
+| Errors | no finished cryptainer, no partial file after a failure (§7.3) | any error representation and precedence | status codes of §5.5, failed state | error kinds named after the C status codes, failed state | error kinds named after the C status codes, failed state |
+| Secrets | in memory only (rule 12 of §11.1) | — | wiped through a platform hook | wiped when dropped (`zeroize`) | cleared after use; runtime copies wiped only under `runtime/secret` |
 
-Reading the C or Rust sources is not needed, but the test vector generators of the C tree (§12) are
-written in Python against wacryptolib and give expected bytes for each primitive; the Rust tree
-stores their output as JSON files (`reimplementations/rust/test_vectors/`).
+Reading the C, Rust or Go sources is not needed, but the test vector generators of the C tree (§12)
+are written in Python against wacryptolib and give expected bytes for each primitive; the Rust tree
+stores their output as JSON files (`reimplementations/rust/test_vectors/`), which the Go tests read
+in place.
 
 ---
 
@@ -1521,7 +1551,7 @@ be exported as device profiles with `scripts/flightbox/export_device_profile.py`
 ### 12.2 Cryptainer checklist
 
 The C interop suites (`reimplementations/c-language/tests/interop/`, also run against the Rust
-implementation) check each produced cryptainer as
+and Go implementations) check each produced cryptainer as
 follows; a new implementation SHOULD run the same checks, in both file formats it writes:
 
 1. it loads with `load_cryptainer_from_filesystem()` (payload file included when offloaded) and passes

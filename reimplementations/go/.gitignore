@@ -1,0 +1,7 @@
+# Build outputs of build_and_test_go.sh and of manual builds
+/build/
+/wa_flightbox_encrypt_file_cli
+/wa_flightbox_test_driver
+*.exe
+# Fuzzing caches (found inputs go to testdata/fuzz/, which is committed)
+/fuzz_cache/

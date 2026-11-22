@@ -4,7 +4,7 @@
 
 """
 Parity of the builds (task 9.7): with the same deterministic random source and clock, the builds given, which
-differ by their implementation (C or Rust) or by their crypto backend (Mbed TLS, wolfCrypt, RustCrypto), give
+differ by their implementation (C, Rust or Go) or by their crypto backend (Mbed TLS, wolfCrypt, RustCrypto, Go), give
 byte-identical cryptainers and payload files, in each format; and chunking does not change the output, one-shot and
 chunked encryptions giving the same payload ciphertext.
 """

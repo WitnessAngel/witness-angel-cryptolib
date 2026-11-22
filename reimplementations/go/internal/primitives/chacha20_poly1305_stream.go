@@ -16,6 +16,8 @@ import (
 
 	"golang.org/x/crypto/chacha20"
 	"golang.org/x/crypto/poly1305" //nolint:staticcheck // the building block of ChaCha20-Poly1305, used as such
+
+	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
 )
 
 // ChaCha20Poly1305MaximumDataLength is the largest message of one key and nonce.
@@ -102,7 +104,11 @@ func ChaCha20Poly1305Seal(key, nonce, associatedData, plaintext []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	sealed := make([]byte, len(plaintext)+AEADTagSize)
+	sealedLength, fits := common.CheckedAdd(len(plaintext), AEADTagSize)
+	if !fits {
+		return nil, invalidArgument()
+	}
+	sealed := make([]byte, sealedLength)
 	if err := stream.encrypt(plaintext, sealed); err != nil {
 		clear(sealed)
 		return nil, err

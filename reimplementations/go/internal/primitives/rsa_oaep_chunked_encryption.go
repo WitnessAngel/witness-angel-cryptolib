@@ -19,6 +19,16 @@ import (
 // RSAOAEPChunkSize is the plaintext size of each RSA-OAEP chunk.
 const RSAOAEPChunkSize = 60
 
+// RSAOAEPChunkCount is the number of chunks of a plaintext of plaintextLength bytes, computed without the
+// plaintextLength + 59 that could exceed the int maximum.
+func RSAOAEPChunkCount(plaintextLength int) int {
+	count := plaintextLength / RSAOAEPChunkSize
+	if plaintextLength%RSAOAEPChunkSize != 0 {
+		count++
+	}
+	return count
+}
+
 // RSAPublicKey is an RSA public key with its precomputed modulus, immutable and safe for concurrent use.
 type RSAPublicKey struct {
 	Modulus        []byte
@@ -63,9 +73,11 @@ func RSAOAEPEncryptIntoChunks(hooks common.PlatformHooks, key *RSAPublicKey, pla
 	defer clear(encodedMessage)
 	var seed [RSAOAEPSeedSize]byte
 	defer clear(seed[:])
-	chunks := make([]*encoding.Value, 0, (len(plaintext)+RSAOAEPChunkSize-1)/RSAOAEPChunkSize)
-	for offset := 0; offset < len(plaintext); offset += RSAOAEPChunkSize {
-		chunk := plaintext[offset:min(offset+RSAOAEPChunkSize, len(plaintext))]
+	chunks := make([]*encoding.Value, 0, RSAOAEPChunkCount(len(plaintext)))
+	// Offsets never exceed len(plaintext), so that they cannot wrap near the int maximum
+	for offset := 0; offset < len(plaintext); {
+		chunk := plaintext[offset : offset+min(RSAOAEPChunkSize, len(plaintext)-offset)]
+		offset += len(chunk)
 		if err := FillRandomBytes(hooks, seed[:]); err != nil {
 			return nil, err
 		}

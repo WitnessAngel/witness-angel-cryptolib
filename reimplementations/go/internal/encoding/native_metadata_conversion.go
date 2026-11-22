@@ -8,7 +8,11 @@ package encoding
 // nil, bool, every signed and unsigned integer type within the signed 64-bit range, string (valid UTF-8), []byte
 // (copied), common.UUID, []any and map[string]any. Anything else gives the unsupported-type error at its location.
 // Arrays and maps are nested at most maximumDepth levels, which also stops a self-containing map or slice with the
-// nesting-too-deep error.
+// nesting-too-deep error. A map or slice referenced several times is converted at each reference, so that the result
+// is a tree: the conversion counts the nodes it creates and stops beyond MaxMetadataNodeCount with the out-of-memory
+// error, which keeps its time and memory linear in the size of the result, at most that count (a slice holding
+// twice the same slice, nested 40 times, would otherwise give 2^40 nodes). A nil map[string]any or []any becomes an
+// empty map or array, and a nil []byte an empty byte string.
 
 import (
 	"math"
@@ -18,9 +22,13 @@ import (
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
 )
 
+// MaxMetadataNodeCount is the largest number of nodes (scalars, arrays and maps) of converted metadata.
+const MaxMetadataNodeCount = 1 << 20
+
 type nativeConversion struct {
 	maximumDepth int
 	path         []byte
+	nodeCount    int
 }
 
 func (conversion *nativeConversion) failure(kind common.ErrorKind) error {
@@ -28,6 +36,10 @@ func (conversion *nativeConversion) failure(kind common.ErrorKind) error {
 }
 
 func (conversion *nativeConversion) convert(native any, depth int) (*Value, error) {
+	conversion.nodeCount++
+	if conversion.nodeCount > MaxMetadataNodeCount {
+		return nil, conversion.failure(common.ErrOutOfMemory)
+	}
 	switch typed := native.(type) {
 	case nil:
 		return NewNull(), nil
@@ -123,7 +135,7 @@ func (conversion *nativeConversion) convert(native any, depth int) (*Value, erro
 }
 
 // ConvertNativeMetadata converts native metadata into a value tree that shares nothing with it, nested at most
-// maximumDepth levels.
+// maximumDepth levels and of at most MaxMetadataNodeCount nodes.
 func ConvertNativeMetadata(native any, maximumDepth int) (*Value, error) {
 	conversion := &nativeConversion{maximumDepth: maximumDepth}
 	return conversion.convert(native, 0)

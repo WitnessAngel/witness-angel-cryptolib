@@ -6,11 +6,14 @@ package encoding
 
 // Decoder of the WA-CBOR sub-profile of device profiles (null, booleans, integers within int64, text, bytes, UUIDs,
 // arrays and maps with text keys), with the accepted, unsupported and invalid classes of the C and Rust decoders,
-// checked in the same order. Lengths are checked against the remaining input before anything is allocated, so a
-// decoded document allocates at most a constant factor of its size, and an explicit depth counter bounds recursion.
+// checked in the same order. Lengths are checked against the remaining input before anything is allocated, and
+// containers reserve at most maximumReservedContainerCapacity entries before their items are read, so a decoded
+// document allocates at most a small constant factor of its size; an explicit depth counter bounds recursion, and
+// maps are built in time O(n log n) whatever the order of their keys.
 
 import (
 	"math"
+	"sort"
 	"unicode/utf8"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
@@ -25,6 +28,11 @@ const (
 	decimalFractionTag = 4
 	selfDescribedTag   = 55799
 )
+
+// maximumReservedContainerCapacity bounds the capacity reserved for an array or a map from its claimed count, beyond
+// which the slice grows as items are decoded: a hostile document then allocates at most a small multiple of its
+// size, whatever its nesting.
+const maximumReservedContainerCapacity = 64
 
 func decodingError() error   { return common.NewError(common.ErrDecodingError) }
 func unsupportedType() error { return common.NewError(common.ErrUnsupportedType) }
@@ -103,7 +111,9 @@ func (decoder *cborDecoder) decodeArray(head cborHead, depth int) (*Value, error
 	if head.argument > uint64(len(decoder.data)) { // Each item takes at least one byte
 		return nil, decodingError()
 	}
-	items := make([]*Value, 0, head.argument)
+	// The claimed count is only an upper bound until the items are read: nested containers each claiming the rest of
+	// the input would otherwise reserve it at every level
+	items := make([]*Value, 0, min(head.argument, maximumReservedContainerCapacity))
 	for range head.argument {
 		item, err := decoder.decodeItem(depth)
 		if err != nil {
@@ -114,7 +124,43 @@ func (decoder *cborDecoder) decodeArray(head cborHead, depth int) (*Value, error
 	return NewArray(items...), nil
 }
 
-func (decoder *cborDecoder) decodeMapEntry(m *Map, depth int) error {
+// mapBuilder gathers the entries of a map being decoded, detecting duplicate keys as each key arrives, in constant
+// time per key: entries are appended in arrival order, keys in ascending order (as WA-CBOR writers produce them) are
+// checked against the last one only, and from the first key out of order on, a set of the keys seen is used. close
+// then sorts the entries once, if they did not all arrive in order.
+type mapBuilder struct {
+	entries []MapEntry
+	// nil while the keys arrive in ascending order
+	seenKeys map[string]struct{}
+}
+
+// addKey reports whether key is new; it records it.
+func (builder *mapBuilder) addKey(key string) bool {
+	if builder.seenKeys == nil {
+		count := len(builder.entries)
+		if count == 0 || key > builder.entries[count-1].Key {
+			return true
+		}
+		builder.seenKeys = make(map[string]struct{}, 2*count)
+		for _, entry := range builder.entries {
+			builder.seenKeys[entry.Key] = struct{}{}
+		}
+	}
+	if _, seen := builder.seenKeys[key]; seen {
+		return false
+	}
+	builder.seenKeys[key] = struct{}{}
+	return true
+}
+
+func (builder *mapBuilder) close() *Map {
+	if builder.seenKeys != nil {
+		sort.Slice(builder.entries, func(i, j int) bool { return builder.entries[i].Key < builder.entries[j].Key })
+	}
+	return &Map{entries: builder.entries}
+}
+
+func (decoder *cborDecoder) decodeMapEntry(builder *mapBuilder, depth int) error {
 	keyHead, err := decoder.peekHead()
 	if err != nil {
 		return err
@@ -128,14 +174,14 @@ func (decoder *cborDecoder) decodeMapEntry(m *Map, depth int) error {
 		return err
 	}
 	key := string(keyContent)
-	if m.Has(key) {
+	if !builder.addKey(key) {
 		return decodingError() // Duplicate map key
 	}
 	value, err := decoder.decodeItem(depth)
 	if err != nil {
 		return err
 	}
-	m.Insert(key, value)
+	builder.entries = append(builder.entries, MapEntry{Key: key, Value: value})
 	return nil
 }
 
@@ -149,12 +195,13 @@ func (decoder *cborDecoder) decodeMap(head cborHead, depth int) (*Value, error) 
 	if head.argument > uint64(len(decoder.data)/2) { // Each entry takes at least two bytes
 		return nil, decodingError()
 	}
-	m := &Map{entries: make([]MapEntry, 0, head.argument)}
+	builder := &mapBuilder{entries: make([]MapEntry, 0, min(head.argument, maximumReservedContainerCapacity))}
 	for range head.argument {
-		if err := decoder.decodeMapEntry(m, depth); err != nil {
+		if err := decoder.decodeMapEntry(builder, depth); err != nil {
 			return nil, err
 		}
 	}
+	m := builder.close()
 	if IsExtendedJSONKeywordMap(m) {
 		return nil, decodingError() // Extended JSON keyword map
 	}

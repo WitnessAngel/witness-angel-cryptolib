@@ -70,15 +70,20 @@ type FinishedCryptainer struct {
 func wrongState() error { return common.NewError(common.ErrWrongState) }
 
 // convertCryptainerMetadata converts the metadata of the options. Metadata goes at depth 2 of cryptainers and key
-// structs: one level less than the CBOR nesting limit.
+// structs: one level less than the CBOR nesting limit. A nil map[string]any is no metadata (null), as an untyped
+// nil; nested nil maps, slices and byte slices are empty containers.
 func convertCryptainerMetadata(metadata any, limits common.Limits) (*encoding.Value, error) {
 	if metadata == nil {
 		return nil, nil
 	}
-	if _, isMap := metadata.(map[string]any); !isMap {
+	typed, isMap := metadata.(map[string]any)
+	if !isMap {
 		return nil, common.NewError(common.ErrInvalidProfile)
 	}
-	return encoding.ConvertNativeMetadata(metadata, limits.MaxCBORNestingDepth()-1)
+	if typed == nil {
+		return nil, nil
+	}
+	return encoding.ConvertNativeMetadata(typed, limits.MaxCBORNestingDepth()-1)
 }
 
 func checkOptions(options *EncryptorOptions) (sliceSize int, err error) {
@@ -154,10 +159,12 @@ func (encryptor *Encryptor) start(hooks common.PlatformHooks, deviceProfile *Dev
 	return nil
 }
 
-// fail marks the encryptor failed and wipes its secrets, returning err.
+// fail marks the encryptor failed and wipes its secrets and the whole read block (a failed read or encryption may
+// leave plaintext of earlier and longer reads beyond the last read length), returning err.
 func (encryptor *Encryptor) fail(err error) error {
 	encryptor.state = encryptorFailed
 	encryptor.pipeline.wipe()
+	clear(encryptor.readBlock)
 	return err
 }
 
@@ -189,8 +196,7 @@ func (encryptor *Encryptor) ReadFrom(reader io.Reader) (int64, error) {
 		readLength, readErr := reader.Read(encryptor.readBlock)
 		if readLength > 0 {
 			if err := encryptor.pipeline.encryptChunk(encryptor.readBlock[:readLength], encryptor.output); err != nil {
-				clear(encryptor.readBlock[:readLength])
-				return total, encryptor.fail(err)
+				return total, encryptor.fail(err) // Which clears the whole read block
 			}
 			total += int64(readLength)
 		}
@@ -199,7 +205,6 @@ func (encryptor *Encryptor) ReadFrom(reader io.Reader) (int64, error) {
 			return total, nil
 		}
 		if readErr != nil {
-			clear(encryptor.readBlock)
 			return total, encryptor.fail(readErr)
 		}
 	}

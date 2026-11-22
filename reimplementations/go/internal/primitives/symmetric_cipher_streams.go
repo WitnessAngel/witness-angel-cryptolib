@@ -110,7 +110,9 @@ func (stream *SymmetricCipherStream) Encrypt(input, output []byte) (int, error) 
 	}
 	switch stream.algo {
 	case AESCBC:
-		if len(output) < (stream.cbc.pendingLength+len(input))/AESBlockSize*AESBlockSize {
+		// The whole blocks completed, counted without pendingLength + len(input), which could exceed the int maximum
+		completedBlocks := len(input)/AESBlockSize + (stream.cbc.pendingLength+len(input)%AESBlockSize)/AESBlockSize
+		if len(output)/AESBlockSize < completedBlocks {
 			return 0, internalError()
 		}
 		return stream.cbc.encrypt(input, output), nil
@@ -187,7 +189,10 @@ func (stream *SymmetricCipherStream) PresetChaCha20Poly1305DataLength(dataLength
 func SymmetricEncryptToCipherdict(symkey *Symkey, plaintext []byte) (*encoding.Value, error) {
 	capacity := len(plaintext)
 	if symkey.CipherAlgo == AESCBC {
-		capacity += PKCS7PaddingLength(uint64(len(plaintext)))
+		var fits bool
+		if capacity, fits = common.CheckedAdd(capacity, PKCS7PaddingLength(uint64(len(plaintext)))); !fits {
+			return nil, invalidArgument()
+		}
 	}
 	ciphertext := make([]byte, capacity)
 	stream, err := StartSymmetricCipherStream(symkey)

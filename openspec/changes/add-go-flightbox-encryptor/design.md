@@ -44,7 +44,7 @@ The author asked for a Go implementation; the alternatives were weighed honestly
 | **Shipping the Rust or C host tools** | Exists today, zero new code, already tested by the interop suite; Rust's `x86_64`/`aarch64`/`armv7` musl targets give static binaries | A command-line program, not a library: a Go program would spawn a process per recording and pass files; cross-building Rust for several Linux targets needs a linker per target (or `cross`); no Go API for metadata, errors or streaming from memory |
 | **CPython wacryptolib on the host** | The reference itself, already running on the Raspberry Pi Zero 2 W of the Witness Angel apps | A Python runtime and pycryptodome on the device; not embeddable in Go |
 
-The Go reimplementation is the only option that gives a Go library without cgo. **If no Go program is actually going to embed the encryptor, shipping the Rust host tools is cheaper and should be preferred**: that is the main open question this design cannot settle (Open Questions).
+The Go reimplementation is the only option that gives a Go library without cgo. If no Go program were going to embed the encryptor, shipping the Rust host tools would be cheaper. The author settled the question on 2026-11-22: Go gets a reimplementation, and is the only language to get one, the others (TypeScript through WebAssembly, Java and Kotlin through a thin Java wrapper, Swift) using bindings to the Rust or C library.
 
 ### D2. Module layout and naming
 
@@ -233,7 +233,7 @@ The suite needs no logic change: Go tool directories are listed in `WA_FLIGHTBOX
 
 ## Risks / Trade-offs
 
-- [A third full implementation to maintain, with no Go consumer in the repository] → The core mirrors the Rust one module by module and shares its vectors and interop suite, so a spec change is applied three times but tested once. D1 and the Open Questions put the decision to the author before any code is written.
+- [A third full implementation to maintain, with no Go consumer in the repository] → The core mirrors the Rust one module by module and shares its vectors and interop suite, so a spec change is applied three times but tested once. The author accepted that cost for Go alone (D1).
 - [`mlkemtest` used outside known-answer tests (D9)] → Confined to one function, documented, cryptographically equivalent with a CSPRNG hook; CIRCL is the drop-in fallback.
 - [`filippo.io/bigmod` is v0.x, last released 2025-05-08, "API is NOT stable", single maintainer] → Pinned in `go.sum`, covered by `govulncheck`, used through one function; the standard library's internal `bigmod` (BSD-3-Clause) can be vendored in pure-Go form if it is abandoned.
 - [Table-based AES on cores without AES instructions (D13)] → Documented per platform; the attack needs code running on the same device. Products on such cores that need more can use the Rust library, whose fixsliced AES is constant-time.
@@ -246,11 +246,10 @@ The suite needs no logic change: Go tool directories are listed in `WA_FLIGHTBOX
 
 ## Migration Plan
 
-Purely additive: a new directory, a tox environment, a CI job, documentation, and docstring updates in the interop support. Nothing changes for wacryptolib, the C library or the Rust library; rollback is a revert. Prerequisites: `add-rust-flightbox-encryptor` archived (its vectors and interop support are reused), and the section numbering of §10 agreed with any other pending reimplementation change.
+Purely additive: a new directory, a tox environment, a CI job, documentation, and docstring updates in the interop support. Nothing changes for wacryptolib, the C library or the Rust library; rollback is a revert. Prerequisites: `add-rust-flightbox-encryptor` archived (its vectors and interop support are reused), and the section numbering of §10 agreed with the pending bindings changes.
 
 ## Open Questions
 
-- **Is there a Go program that will embed the encryptor?** The repository shows none. If not, the Rust host tools (D1) cover Linux hosts for much less, and this change should wait. Assumed yes, as the request implies.
 - **`mlkemtest` in production (D9)**: acceptable as documented, or CIRCL instead? Assumed acceptable.
 - **A host-oriented input**: an ordinary cryptoconf with PEM public keys or a keystore pool, which §10.4 allows and hosts may prefer to exporting a device profile. Assumed to be a later change, so that the loader keeps the C and Rust verdicts the suite checks.
 - Whether to move the shared JSON vectors and the interop suite to a neutral `reimplementations/` directory now that three implementations use them (also open in the Rust change).

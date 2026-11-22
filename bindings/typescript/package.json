@@ -1,0 +1,64 @@
+{
+  "name": "@witnessangel/flightbox-wasm",
+  "version": "0.1.0",
+  "description": "Witness Angel flightbox encryptor for browsers, Node.js, Deno and Bun: TypeScript bindings over the WebAssembly build of the Rust library",
+  "private": true,
+  "license": "GPL-2.0-or-later",
+  "author": "Prolifik SARL",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WitnessAngel/witness-angel-cryptolib.git",
+    "directory": "bindings/typescript"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "node": "./dist/index.node.js",
+      "default": "./dist/index.js"
+    },
+    "./web-streams": {
+      "types": "./dist/web_streams.d.ts",
+      "default": "./dist/web_streams.js"
+    },
+    "./node": {
+      "types": "./dist/node_files.d.ts",
+      "node": "./dist/node_files.js"
+    },
+    "./wasm": "./dist/wa_flightbox_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#flightbox-test-build": {
+      "node": "./dist-test/index.node.js",
+      "default": "./dist-test/index.js"
+    },
+    "#flightbox-test-build/web-streams": "./dist-test/web_streams.js",
+    "#flightbox-test-build/node": "./dist-test/node_files.js",
+    "#flightbox-test-build/testing": "./dist-test/testing/index.js"
+  },
+  "files": [
+    "dist/",
+    "!dist/testing/",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bash build_and_test_typescript_bindings.sh --build-only",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --project node",
+    "test:browser": "vitest run --project chromium --project firefox --project webkit"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@vitest/browser": "5.1.1",
+    "@vitest/browser-playwright": "5.1.1",
+    "playwright": "1.65.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
+  }
+}

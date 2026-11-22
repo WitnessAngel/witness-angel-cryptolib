@@ -78,3 +78,39 @@ jobs:
       - run: python -m tox -e rust_flightbox
         env:
           WA_REQUIRE_ALL_STEPS: "1"
+
+  typescript-flightbox:  # Flightbox TypeScript bindings (WebAssembly over the Rust library): every runtime and engine, 4 GiB test, interop tests
+    runs-on: ubuntu-latest
+    env:
+      WA_REQUIRE_ALL_STEPS: "1"
+      WA_RUN_LARGE_PAYLOAD_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      # Node.js 22 for the second Vitest pass, then Node.js 26 as the default node
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "22.23.5"
+          package-manager-cache: false
+      - run: echo "WA_NODE_22=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26.13.1"
+          package-manager-cache: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
+        with:
+          deno-version: "2.9.8"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      # The toolchain and its wasm targets come from bindings/typescript/rust/rust-toolchain.toml
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: bindings/typescript/rust
+      - run: cargo install --locked wasm-bindgen-cli --version 0.2.130 && cargo install --locked cargo-deny --version 0.22.0
+      - run: npm ci --ignore-scripts && npx playwright install --with-deps chromium firefox webkit
+        working-directory: bindings/typescript
+      - run: python -m pip install tox
+      - run: python -m tox -e typescript_flightbox

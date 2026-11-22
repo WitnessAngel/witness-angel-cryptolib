@@ -1,0 +1,11 @@
+# Outputs of build_and_test_typescript_bindings.sh
+/build/
+/dist/
+/dist-test/
+/node_modules/
+/rust/target/
+/tests/browser/vite_sample/dist/
+# Generated into src/ by the build script (the test glue, for type checking and the tests)
+/src/wa_flightbox_wasm.js
+/src/wa_flightbox_wasm.d.ts
+/src/error_kinds.ts

@@ -1,6 +1,6 @@
 ## 0. Prerequisites
 
-- [ ] 0.1 Get the author's answers to the first two Open Questions of design.md (a Go consumer exists; `mlkemtest` in production is acceptable, else switch D9 to CIRCL), check that `add-rust-flightbox-encryptor` is archived (or that its `test_vectors/` and interop support are in their final form), and agree on the §10 subsection numbering with any other pending reimplementation change. Verify by recording the answers in design.md and by `openspec list` showing the state of the Rust change
+- [ ] 0.1 Get the author's answer to the first Open Question of design.md (`mlkemtest` in production is acceptable, else switch D9 to CIRCL), check that `add-rust-flightbox-encryptor` is archived (or that its `test_vectors/` and interop support are in their final form), and agree on the §10 subsection numbering with the pending bindings changes. Verify by recording the answer in design.md and by `openspec list` showing the state of the Rust change
 - [ ] 0.2 Confirm with a Go 1.26 toolchain the APIs that design D3 to D9 rely on, on the versions to pin: `ecdh.X25519().NewPrivateKey` with a given scalar, `mlkemtest.Encapsulate768`, `hkdf.Extract`/`Expand`, `cipher.NewCTR` wrap-around, `fips140.Enforced`, `x/crypto/chacha20` `SetCounter` and its overflow behaviour, `filippo.io/bigmod` `NewModulus`/`Nat.Exp`/`Bytes` and the concurrent use of a `Modulus`. Verify with a throwaway program outside the repository, and update design.md where an API differs
 
 ## 1. Module skeleton

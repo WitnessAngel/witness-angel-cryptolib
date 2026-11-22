@@ -45,7 +45,8 @@ const (
 	ErrKeyConstraintViolation = common.ErrKeyConstraintViolation
 	// ErrNestingTooDeep: CBOR items, metadata or key cipher layers nested beyond the limits.
 	ErrNestingTooDeep = common.ErrNestingTooDeep
-	// ErrOutOfMemory: an inline ciphertext would exceed EncryptorOptions.MaxInlineCiphertextSize.
+	// ErrOutOfMemory: an inline ciphertext would exceed EncryptorOptions.MaxInlineCiphertextSize, or metadata
+	// would have more than MaxMetadataNodeCount nodes.
 	ErrOutOfMemory = common.ErrOutOfMemory
 	// ErrRandomnessFailure: the random hook failed.
 	ErrRandomnessFailure = common.ErrRandomnessFailure

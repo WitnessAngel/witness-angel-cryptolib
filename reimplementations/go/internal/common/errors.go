@@ -35,8 +35,9 @@ const (
 	ErrKeyConstraintViolation
 	// ErrNestingTooDeep: CBOR items or key cipher layers are nested beyond the configured limits.
 	ErrNestingTooDeep
-	// ErrOutOfMemory: an inline ciphertext would exceed the configured maximum size (the Go runtime aborts on
-	// allocation failure, so this kind is never returned otherwise).
+	// ErrOutOfMemory: an inline ciphertext would exceed the configured maximum size, or metadata would exceed
+	// their maximum node count (the Go runtime aborts on allocation failure, so this kind is never returned
+	// otherwise).
 	ErrOutOfMemory
 	// ErrRandomnessFailure: the random hook failed.
 	ErrRandomnessFailure

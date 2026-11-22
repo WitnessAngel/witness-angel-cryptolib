@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"testing"
 )
@@ -106,5 +107,36 @@ func TestFormatsAndSystemHooks(t *testing.T) {
 	}
 	if now, ok := hooks.UnixTimeInTenThousandthsOfSecond(); !ok || now < 17672256000000 {
 		t.Errorf("system clock %d", now)
+	}
+}
+
+// Sizes computed from caller and profile lengths: the checked operations refuse what an int cannot hold, on 32-bit
+// platforms as on 64-bit ones.
+func TestCheckedArithmeticRefusesOverflowsAndNegativeOperands(t *testing.T) {
+	sums := []struct {
+		a, b, sum int
+		fits      bool
+	}{
+		{0, 0, 0, true}, {1, 2, 3, true}, {math.MaxInt - 16, 16, math.MaxInt, true}, {math.MaxInt - 15, 16, 0, false},
+		{math.MaxInt, 1, 0, false}, {-1, 1, 0, false}, {1, -1, 0, false},
+	}
+	for _, sample := range sums {
+		if sum, fits := CheckedAdd(sample.a, sample.b); sum != sample.sum || fits != sample.fits {
+			t.Errorf("CheckedAdd(%d, %d) = %d, %v", sample.a, sample.b, sum, fits)
+		}
+	}
+	products := []struct {
+		a, b, product int
+		fits          bool
+	}{
+		{0, math.MaxInt, 0, true}, {math.MaxInt, 0, 0, true}, {3, 7, 21, true}, {1, math.MaxInt, math.MaxInt, true},
+		{math.MaxInt / 32, 32, math.MaxInt / 32 * 32, true}, {math.MaxInt/32 + 1, 32, 0, false},
+		{65537, math.MaxInt/65536 + 1, 0, false}, {2, math.MaxInt/2 + 1, 0, false}, {-1, 1, 0, false},
+		{1, -1, 0, false},
+	}
+	for _, sample := range products {
+		if product, fits := CheckedMul(sample.a, sample.b); product != sample.product || fits != sample.fits {
+			t.Errorf("CheckedMul(%d, %d) = %d, %v", sample.a, sample.b, product, fits)
+		}
 	}
 }

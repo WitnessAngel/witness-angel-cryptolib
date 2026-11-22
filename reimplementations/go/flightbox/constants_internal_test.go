@@ -17,7 +17,8 @@ import (
 func TestPublicConstantsEqualTheInternalOnes(t *testing.T) {
 	if DeviceProfileFormat != core.DeviceProfileFormat ||
 		DefaultPayloadProcessingSliceSize != core.DefaultPayloadProcessingSliceSize ||
-		OffloadedPayloadSuffix != encoding.OffloadedPayloadSuffix {
+		OffloadedPayloadSuffix != encoding.OffloadedPayloadSuffix ||
+		MaxMetadataNodeCount != encoding.MaxMetadataNodeCount {
 		t.Fatal("a public constant differs from the internal one")
 	}
 }

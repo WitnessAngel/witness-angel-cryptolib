@@ -68,15 +68,23 @@ func (shards *ShamirShards) Wipe() {
 }
 
 // ShamirSplitSecretIntoShards splits secret into shardCount shards, any thresholdCount of which recombine it; the
-// invalid-argument error unless 1 <= thresholdCount <= shardCount.
+// invalid-argument error unless 1 <= thresholdCount <= shardCount, and when the shards would not fit in an int-sized
+// buffer (a 32-bit platform, many shards of a large secret).
 func ShamirSplitSecretIntoShards(hooks common.PlatformHooks, secret []byte, shardCount,
 	thresholdCount int) (*ShamirShards, error) {
 	if thresholdCount < 1 || thresholdCount > shardCount {
 		return nil, invalidArgument()
 	}
-	paddedLength := len(secret) + PKCS7PaddingLength(uint64(len(secret)))
+	paddedLength, fits := common.CheckedAdd(len(secret), PKCS7PaddingLength(uint64(len(secret))))
+	if !fits {
+		return nil, invalidArgument()
+	}
+	totalLength, fits := common.CheckedMul(shardCount, paddedLength)
+	if !fits {
+		return nil, invalidArgument()
+	}
 	// Shares accumulate in place, by Horner's rule: share_i = share_i * i + coefficient, with share_i = 0 at first
-	shards := &ShamirShards{shards: make([]byte, shardCount*paddedLength), shardLength: paddedLength}
+	shards := &ShamirShards{shards: make([]byte, totalLength), shardLength: paddedLength}
 	var chunk, coefficient, indexElement [GF128ElementSize]byte
 	defer wipe(chunk[:], coefficient[:])
 	for chunkOffset := 0; chunkOffset < paddedLength; chunkOffset += GF128ElementSize {

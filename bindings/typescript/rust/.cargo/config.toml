@@ -1,0 +1,8 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# `cargo test --target wasm32-unknown-unknown` runs the tests under Node.js through the runner of wasm-bindgen-cli,
+# which must be on PATH at the version of the wasm-bindgen crate (design D9)
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

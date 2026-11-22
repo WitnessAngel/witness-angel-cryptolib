@@ -71,7 +71,7 @@ Each algorithm SHALL produce the exact cipherdict shape, key sizes and parameter
 ### Requirement: Device profile input
 The Go encryptor SHALL take its cryptoconf and trustee public keys from a device profile, as defined by the `flightbox-device-profile` capability and by `docs/flightbox_specifications/flightbox_device_profile_specification.md`. Its loader SHALL apply every rule of that capability: the WA-CBOR sub-profile, the document structure, the trustee public key entries, the public key sanity constraints, and the cryptoconf validation with its mandatory root `keychain_uid`.
 
-For any input bytes, the Go loader and the C loader of the `c-flightbox-encryptor` capability, used with the same limits, SHALL agree on acceptance, on the error category of a rejection, and on its error location. No input, however malformed, SHALL make the loader panic, exhaust memory beyond a bound proportional to the input size, or recurse beyond the configured nesting limit. A loaded profile SHALL be immutable and reusable for any number of cryptainers.
+For any input bytes, the Go loader and the C loader of the `c-flightbox-encryptor` capability, used with the same limits, SHALL agree on acceptance, on the error category of a rejection, and on its error location. No input, however malformed, SHALL make the loader panic, exhaust memory beyond a bound proportional to the input size, or recurse beyond the configured nesting limit. Its WA-CBOR decoding SHALL take time O(n log n) in the input size n, whatever the order of map keys, and the capacity a container reserves before its items are read SHALL NOT grow with the count it claims. A loaded profile SHALL be immutable and reusable for any number of cryptainers.
 
 #### Scenario: Corpus profiles accepted
 - **WHEN** profiles are exported by `scripts/flightbox/export_device_profile.py` from every corpus cryptoconf that is signature-free and has a root keychain uid
@@ -84,6 +84,14 @@ For any input bytes, the Go loader and the C loader of the `c-flightbox-encrypto
 #### Scenario: Arbitrary bytes never crash the loader
 - **WHEN** the profile loader and the metadata decoder are fuzzed with arbitrary and mutated inputs
 - **THEN** every input ends in a loaded profile or an error value, never in a panic
+
+#### Scenario: Map keys in descending order
+- **WHEN** a WA-CBOR map of 100,000 entries whose keys come in descending order is decoded
+- **THEN** it decodes in well under a second, into the same sorted map as the same entries in ascending order, and a duplicate key is still reported as a decoding error before its value is decoded
+
+#### Scenario: Nested containers claiming the whole input
+- **WHEN** 63 nested maps, or arrays, each claim as many entries as the rest of a 1 MiB input allows, and the innermost fails at its first item
+- **THEN** decoding fails with the decoding error after allocating less than the size of the input
 
 ### Requirement: Randomness under caller control
 Every random value that affects a cryptainer SHALL be drawn from the platform hook of the encryptor, including inside the asymmetric constructions: OAEP seeds, X25519 ephemeral scalars and ML-KEM encapsulation randomness. No cryptographic function used by the library SHALL draw randomness from another source in a way that affects the output, so that a deterministic hook fully determines the cryptainer. The random draws SHALL follow the order of section 6.8 of the encryptor specification, with the draw sizes of the C library: 10 bytes per UUID0, the key then the IV or nonce of each symkey, one 64-byte seed per OAEP chunk in chunk order, 32 bytes per X25519 ephemeral key, 32 bytes per ML-KEM encapsulation, and Shamir coefficients highest degree first for each chunk.
@@ -166,17 +174,22 @@ The caller SHALL be able to attach metadata to each cryptainer, or none, either 
 - it SHALL be nested at most one level less than the configured CBOR nesting depth, since it sits at depth 2 in cryptainers and key structs;
 - it SHALL contain no single-key map whose key is an Extended JSON keyword (`$binary`, `$uuid`, `$date`, `$numberInt`, `$numberLong`, `$numberDouble`, `$numberDecimal`, `$undefined`);
 - text SHALL be valid UTF-8;
-- it SHALL contain no cycle, and no value of another type: floating-point numbers, datetimes, decimals and integers outside the signed 64-bit range SHALL be rejected with an unsupported-type error.
+- it SHALL contain no cycle, and no value of another type: floating-point numbers, datetimes, decimals and integers outside the signed 64-bit range SHALL be rejected with an unsupported-type error;
+- it SHALL have at most 2^20 nodes (scalars, arrays and maps), a map or array referenced several times counting at each reference, beyond which creation SHALL fail with the out-of-memory error, so that the copy stays linear in the size of its result.
 
-The library SHALL copy the metadata at creation, so that later changes by the caller do not affect the cryptainer. Metadata SHALL appear unencrypted in the cryptainer's `cryptainer_metadata` and in every key struct.
+The library SHALL copy the metadata at creation, so that later changes by the caller do not affect the cryptainer; a map or array referenced several times is copied at each reference. A nil value of the native map type SHALL mean no metadata, like an absent value; nested nil maps, arrays and byte strings SHALL be empty ones. Metadata SHALL appear unencrypted in the cryptainer's `cryptainer_metadata` and in every key struct.
 
 #### Scenario: Metadata copied into key structs
 - **WHEN** a cryptainer is created with metadata `{"device_id": "fb-07", "sequence": 42}` and one `RSA_OAEP` layer
 - **THEN** `cryptainer_metadata` equals that map, and the trustee-side decryption of the key struct exposes the same metadata
 
 #### Scenario: Null metadata
-- **WHEN** no metadata is given
-- **THEN** `cryptainer_metadata` is `null` in the cryptainer and in every key struct
+- **WHEN** no metadata is given, or a nil `map[string]any`
+- **THEN** `cryptainer_metadata` is `null` in the cryptainer and in every key struct, and both give the same bytes under the same deterministic hooks
+
+#### Scenario: Shared sub-trees bounded
+- **WHEN** native metadata holds a slice containing twice the same slice, nested 40 times (41 objects standing for 2^40 nodes)
+- **THEN** cryptainer creation fails with the out-of-memory error, within a fraction of a second and before any random draw, while metadata of exactly 2^20 nodes is accepted
 
 #### Scenario: Float metadata rejected
 - **WHEN** native metadata contains a floating-point value, or CBOR metadata contains a float or a tag 0 datetime
@@ -282,6 +295,14 @@ Each kind SHALL map to the status name of the C library (for instance `WA_STATUS
 #### Scenario: Failed encryptor
 - **WHEN** the payload writer fails during a chunk, and another chunk is then written
 - **THEN** the first call returns the writer-failure error wrapping the writer's error, and the second the wrong-state error
+
+#### Scenario: Nil and zero values
+- **WHEN** `Close`, `Write`, `ReadFrom` or `Finalize` is called on a nil `*Encryptor` (as `NewEncryptor` returns with an error) or a zero `Encryptor`, or an accessor on a nil or zero `FinishedCryptainer` or `DeviceProfile`
+- **THEN** `Close` returns nil, the other encryptor methods and `WriteTo` the wrong-state error, the accessors zero values, and nothing panics
+
+#### Scenario: Shard sizes beyond the int range
+- **WHEN** a Shamir split is asked for more shards of a secret than an `int` can address, on a 32-bit or a 64-bit platform
+- **THEN** it fails with the invalid-argument error before any allocation or random draw, instead of a wrapped size making it panic
 
 ### Requirement: Concurrency
 A loaded device profile SHALL be safe for concurrent use by any number of goroutines. An encryptor SHALL be used by one goroutine at a time, as documented. Encryptors created concurrently from one profile SHALL NOT share mutable state.

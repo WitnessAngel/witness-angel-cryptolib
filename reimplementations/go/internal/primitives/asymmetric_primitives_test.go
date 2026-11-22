@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sync"
 	"testing"
@@ -953,4 +954,35 @@ func mustSerializeKeyStructJSON(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return keyStruct.Bytes()
+}
+
+// Review finding 1: shards that an int cannot address are refused before any allocation or draw, rather than a
+// wrapped size making the split panic (65537 shards of 65536 bytes wrapped to 65536 bytes on 386). The counts are
+// relative to the int maximum, so that the test means the same on 32-bit and 64-bit platforms (GOARCH=386 go test).
+func TestShamirRefusesShardsBeyondTheIntRange(t *testing.T) {
+	for _, secretLength := range []int{0, 15, 16, 65520} {
+		paddedLength := secretLength + PKCS7PaddingLength(uint64(secretLength))
+		hooks := testsupport.NewDeterministicHooks(1, 0)
+		_, err := ShamirSplitSecretIntoShards(hooks, make([]byte, secretLength), math.MaxInt/paddedLength+1, 1)
+		assertKind(t, err, common.ErrInvalidArgument, fmt.Sprintf("shards of %d bytes beyond the int range",
+			paddedLength))
+		if hooks.CallCount != 0 {
+			t.Fatal("an oversized split drew randomness")
+		}
+	}
+	// The largest count that fits is not refused for its size (one shard of a small secret shows the boundary)
+	shards, err := ShamirSplitSecretIntoShards(testsupport.NewDeterministicHooks(1, 0), make([]byte, 16), 1, 1)
+	if err != nil || shards.Count() != 1 || len(shards.Shard(0)) != 32 {
+		t.Fatal(err)
+	}
+}
+
+// The RSA-OAEP chunk count, computed without an addition that could exceed the int maximum.
+func TestRSAOAEPChunkCountDoesNotOverflow(t *testing.T) {
+	for length, count := range map[int]int{0: 0, 1: 1, 59: 1, 60: 1, 61: 2, 120: 2, 121: 3,
+		math.MaxInt: math.MaxInt/RSAOAEPChunkSize + 1, math.MaxInt - 7: (math.MaxInt - 7) / RSAOAEPChunkSize} {
+		if got := RSAOAEPChunkCount(length); got != count {
+			t.Errorf("RSAOAEPChunkCount(%d) = %d, not %d", length, got, count)
+		}
+	}
 }

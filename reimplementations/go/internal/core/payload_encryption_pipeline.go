@@ -15,6 +15,7 @@ package core
 
 import (
 	"io"
+	"math"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/primitives"
@@ -36,7 +37,11 @@ type inlineCiphertextBuffer struct {
 }
 
 func (buffer *inlineCiphertextBuffer) write(p []byte) error {
-	if buffer.maximumSize > 0 && len(p) > buffer.maximumSize-len(buffer.ciphertext) {
+	maximumSize := buffer.maximumSize
+	if maximumSize == 0 {
+		maximumSize = math.MaxInt // A larger buffer is not addressable (32-bit platforms)
+	}
+	if len(p) > maximumSize-len(buffer.ciphertext) {
 		return common.NewError(common.ErrOutOfMemory)
 	}
 	buffer.ciphertext = append(buffer.ciphertext, p...)
@@ -84,7 +89,13 @@ func startPayloadEncryptionPipeline(payloadSymkeys []*primitives.Symkey,
 		sliceSize > maximumPayloadProcessingSliceSize {
 		return nil, common.NewError(common.ErrInvalidArgument)
 	}
-	scratchBlockSize := sliceSize + len(payloadSymkeys)*primitives.AESBlockSize
+	scratchBlockSize, fits := common.CheckedMul(len(payloadSymkeys), primitives.AESBlockSize)
+	if fits {
+		scratchBlockSize, fits = common.CheckedAdd(sliceSize, scratchBlockSize)
+	}
+	if !fits {
+		return nil, common.NewError(common.ErrInvalidArgument)
+	}
 	pipeline := &payloadEncryptionPipeline{
 		nodes:              make([]pipelineNode, 0, len(payloadSymkeys)),
 		sliceSize:          sliceSize,

@@ -101,6 +101,10 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.Format().Cryptaine
 - An `Encryptor` is used by one goroutine at a time; a `DeviceProfile` is immutable and shared by any number of
   encryptors.
 - After a failed call, or after `Finalize` or `Close`, every call returns `ErrWrongState` and writes nothing.
+  A nil `*Encryptor` (what `NewEncryptor` returns with an error) and a zero `Encryptor` behave as closed ones:
+  `Close` returns nil, so `defer encryptor.Close()` may come before the error check. A nil or zero
+  `FinishedCryptainer` or `DeviceProfile` gives zero values, `ErrWrongState` from `WriteTo`, and
+  `ErrInvalidArgument` from `NewEncryptor`.
 - **Errors** are `*flightbox.Error` values carrying an `ErrorKind`, tested with `errors.Is`:
   `errors.Is(err, flightbox.ErrMissingPublicKey)`. `ErrorKind.StatusName()` gives the C name
   (`WA_STATUS_MISSING_PUBLIC_KEY`). Profile and metadata errors carry the `Location` of the fault, such as
@@ -122,6 +126,14 @@ Anything else (floats, `time.Time`, structs, other map or slice types) gives `Er
 location; a map with a key starting with `$` (an Extended JSON keyword map) gives `ErrInvalidProfile`; nesting
 deeper than the CBOR limit, a cyclic map included, gives `ErrNestingTooDeep`. The metadata are copied at
 creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes a WA-CBOR map into such a value.
+
+- `nil` and a nil `map[string]any` both mean no metadata (`"cryptainer_metadata": null`); nested nil maps, slices
+  and `[]byte` values are empty containers (`{}`, `[]` and an empty byte string).
+- A map or slice referenced several times is copied at each reference, so that the cryptainer holds a tree. The
+  metadata may have at most `flightbox.MaxMetadataNodeCount` (2^20) nodes, scalars, arrays and maps alike, counted
+  at each reference; beyond, `NewEncryptor` fails with `ErrOutOfMemory` at the location reached. A few shared
+  slices can stand for an astronomical tree (a slice holding twice the same slice, nested 40 times, is 2^40
+  nodes): the count keeps the copy linear in its result.
 
 ## Platform hooks
 
@@ -271,7 +283,9 @@ echo "Go standard library: $(go env GOROOT)/LICENSE"
 Same input, same cryptainers, same validation rules and error names. What differs:
 
 - Limits are run-time values, as in Rust, and both document formats are always compiled.
-- `ErrOutOfMemory` only comes from `MaxInlineCiphertextSize` (see above); memory comes from the Go runtime.
+- `ErrOutOfMemory` only comes from `MaxInlineCiphertextSize` and from metadata of more than
+  `MaxMetadataNodeCount` nodes (see above); memory comes from the Go runtime. The C and Rust libraries have no
+  node count: they accept larger metadata as long as their memory lasts.
 - The lifecycle is checked at run time (`ErrWrongState`), not at compile time as in Rust.
 - `GODEBUG=fips140=only` refuses cryptainer creation (`ErrUnsupportedFeature`).
 - Sealing directly to an all-zero X25519 public key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, as in Rust, where

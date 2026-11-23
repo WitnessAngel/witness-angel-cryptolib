@@ -165,6 +165,74 @@ describe("the file helper", () => {
         );
         expect(await readdir(directory)).toEqual([]);
     });
+
+    // Review of 2026-11-23: the options were read after the first await, then read again to create the encryptor,
+    // so that the file names and the encryptor could disagree; an inline reading followed by an offloaded one lost
+    // the payload ciphertext, the helper reporting success
+    it("creates the encryptor from the same reading of the options as the file names", async () => {
+        let reads = 0;
+        const options = {
+            documentFormat: "json" as const,
+            get ciphertextLocation(): "inline" | "offloaded" {
+                reads++;
+                return reads === 1 ? "inline" : "offloaded";
+            },
+        };
+        const payload = generatedPayload(50_000);
+        const files = await encryptFileToCryptainer({
+            profile, input: [payload], outputDirectory: directory, basename: "once", options,
+        });
+        expect(reads).toBe(1);
+        expect(files.payloadPath).toBeNull();
+        expect(files.finished.remainingPayloadCiphertext.length).toBe(0);
+        // The inline cryptainer holds the payload ciphertext
+        expect((await readFile(files.cryptainerPath)).length).toBeGreaterThan(payload.length);
+    });
+
+    it("follows the options as they were at the call, not as changed while it runs", async () => {
+        const options: { documentFormat: "json" | "cbor"; ciphertextLocation: "inline" | "offloaded" } = {
+            documentFormat: "json",
+            ciphertextLocation: "inline",
+        };
+        const running = encryptFileToCryptainer({
+            profile, input: [generatedPayload(1000)], outputDirectory: directory, basename: "asked", options,
+        });
+        options.documentFormat = "cbor";
+        options.ciphertextLocation = "offloaded";
+        const files = await running;
+        expect(files.cryptainerPath).toBe(join(directory, "asked.crypt.json"));
+        expect(files.payloadPath).toBeNull();
+        expect(files.finished.documentFormat).toBe("json");
+        expect(await readdir(directory)).toEqual(["asked.crypt.json"]);
+    });
+
+    it("closes the payload source when the encryption stops early", async () => {
+        let closed = false;
+        async function* chunks(): AsyncGenerator<Uint8Array> {
+            try {
+                yield generatedPayload(10);
+                yield "text" as never;
+                yield generatedPayload(10);
+            } finally {
+                closed = true;
+            }
+        }
+        await expectRejectedWith(
+            encryptFileToCryptainer({ profile, input: chunks(), outputDirectory: directory, basename: "stopped" }),
+            "INVALID_ARGUMENT",
+        );
+        expect(closed).toBe(true);
+        expect(await readdir(directory)).toEqual([]);
+    });
+
+    it.runIf(process.platform === "win32")("refuses a basename with a colon on Windows (an alternate data stream)", async () => {
+        await expectRejectedWith(
+            encryptFileToCryptainer({ profile, input: [], outputDirectory: directory, basename: "x:stream" }),
+            "INVALID_ARGUMENT",
+            "basename",
+        );
+        expect(await readdir(directory)).toEqual([]);
+    });
 });
 
 describe("Node.js buffers", () => {

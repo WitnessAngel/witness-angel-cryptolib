@@ -17,7 +17,15 @@ import {
 } from "./wa_flightbox_wasm.js";
 import { FlightboxError, invalidArgument } from "./errors.js";
 import { buildMetadata } from "./metadata.js";
-import { checkLimits, checkOptions, type DocumentFormat, type EncryptorOptions, type FlightboxLimits } from "./options.js";
+import {
+    checkLimits,
+    checkOptions,
+    type CheckedOptions,
+    type DocumentFormat,
+    type EncryptorOptions,
+    type FlightboxLimits,
+    plainUint8Array,
+} from "./options.js";
 import { callModule, enterModule, releaseModuleObject } from "./runtime.js";
 
 /** The lowercase suffix of a cryptainer file name. */
@@ -58,11 +66,9 @@ export class DeviceProfile {
     static load(bytes: Uint8Array, limits?: FlightboxLimits): DeviceProfile {
         enterModule();
         const checked = checkLimits(limits);
-        if (!(bytes instanceof Uint8Array)) {
-            throw invalidArgument("bytes", "the profile is expected as a Uint8Array");
-        }
+        const plainBytes = plainUint8Array(bytes, "bytes", "the profile");
         const handle = callModule(() =>
-            WasmProfile.load(bytes, checked.keyCipherNestingDepth, checked.cborNestingDepth, checked.rsaModulusMaxBits));
+            WasmProfile.load(plainBytes, checked.keyCipherNestingDepth, checked.cborNestingDepth, checked.rsaModulusMaxBits));
         return new DeviceProfile(handle, checked.cborNestingDepth);
     }
 
@@ -121,7 +127,15 @@ export class CryptainerEncryptor {
     /** Create an encryptor from a profile; see {@link EncryptorOptions} for the defaults. */
     static create(profile: DeviceProfile, options?: EncryptorOptions): CryptainerEncryptor {
         enterModule();
-        const checked = checkOptions(options);
+        return CryptainerEncryptor.createWithCheckedOptions(profile, checkOptions(options));
+    }
+
+    /**
+     * @internal An encryptor from options already checked: the helpers that also act on the format or the location
+     * (file names, the payload file) create it from their own reading of the options, never from a second one.
+     */
+    static createWithCheckedOptions(profile: DeviceProfile, checked: CheckedOptions): CryptainerEncryptor {
+        enterModule();
         const { handle: profileHandle, cborNestingDepth } = DeviceProfile.handleOf(profile);
         const handle = withMetadataBuilder(checked, cborNestingDepth, (builder) =>
             callModule(() =>
@@ -152,7 +166,15 @@ export class CryptainerEncryptor {
     encryptChunk(chunk: Uint8Array): Uint8Array {
         enterModule();
         const handle = CryptainerEncryptor.handleOf(this);
-        return callModule(() => handle.encrypt_chunk(chunk));
+        let plainChunk: Uint8Array | undefined;
+        try {
+            plainChunk = plainUint8Array(chunk, "chunk", "the chunk");
+        } catch {
+            // Not given to the module (a Proxy would make it throw from a property read, terminating the instance):
+            // `undefined` makes it fail the encryptor with the invalid-argument error, as for any other wrong type
+            plainChunk = undefined;
+        }
+        return callModule(() => handle.encrypt_chunk(plainChunk));
     }
 
     /** Finalize the cryptainer, at most once. */
@@ -217,13 +239,12 @@ export function encryptPayloadInOneCall(
     options?: Omit<EncryptorOptions, "ciphertextLocation">,
 ): Uint8Array {
     enterModule();
-    checkOptions(options, false);
-    if (!(payload instanceof Uint8Array)) {
-        throw invalidArgument("payload", "the payload is expected as a Uint8Array");
-    }
-    const encryptor = CryptainerEncryptor.create(profile, options);
+    // Read once: a second reading of the options could give an offloaded encryptor, whose ciphertext is not kept here
+    const checked = checkOptions(options, false);
+    const plainPayload = plainUint8Array(payload, "payload", "the payload");
+    const encryptor = CryptainerEncryptor.createWithCheckedOptions(profile, checked);
     try {
-        encryptor.encryptChunk(payload);
+        encryptor.encryptChunk(plainPayload);
         return encryptor.finalize().cryptainer;
     } finally {
         encryptor.close();

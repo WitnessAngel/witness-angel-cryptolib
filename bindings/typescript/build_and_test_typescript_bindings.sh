@@ -277,12 +277,12 @@ fi
 # 3. RUST CHECKS #
 
 rust_formatting_and_lints() {
-    cd "$WASM_WORKSPACE_DIR" &&
+    (cd "$WASM_WORKSPACE_DIR" &&
         cargo fmt --all --check &&
         CARGO_TARGET_DIR="$WASM_WORKSPACE_DIR/target/lints" cargo clippy --locked -j "$JOBS" --workspace --all-targets \
             -- -D warnings &&
         CARGO_TARGET_DIR="$WASM_WORKSPACE_DIR/target/lints" cargo clippy --locked -j "$JOBS" -p wa_flightbox_wasm \
-            --all-targets --target "$WASM_TARGET" --features test-support -- -D warnings
+            --all-targets --target "$WASM_TARGET" --features test-support -- -D warnings)
 }
 no_unsafe_code() {
     "$PYTHON" "$SOURCE_DIR/scripts/check_no_unsafe_code.py" "$(native_path "$WASM_WORKSPACE_DIR")"
@@ -314,18 +314,18 @@ fi
 wasm_bindgen_tests() {
     local verdicts_path="$BUILD_ROOT/native_profile_verdicts.json"
     rm -f "$verdicts_path"
-    cd "$WASM_WORKSPACE_DIR" &&
+    (cd "$WASM_WORKSPACE_DIR" &&
         WA_NATIVE_PROFILE_VERDICTS="$(native_path "$verdicts_path")" cargo test --locked -j "$JOBS" \
             -p wa_flightbox_wasm --features test-support --test profile_verdicts &&
         WA_NATIVE_PROFILE_VERDICTS="$(native_path "$verdicts_path")" cargo test --locked --release -j "$JOBS" \
-            --no-fail-fast -p wa_flightbox_wasm --target "$WASM_TARGET" --features test-support
+            --no-fail-fast -p wa_flightbox_wasm --target "$WASM_TARGET" --features test-support)
 }
 capped_memory_test() {
-    cd "$WASM_WORKSPACE_DIR" &&
+    (cd "$WASM_WORKSPACE_DIR" &&
         CARGO_TARGET_DIR="$WASM_WORKSPACE_DIR/target/capped_memory" \
             RUSTFLAGS="-C link-arg=--max-memory=67108864 --cfg wa_capped_linear_memory" \
             cargo test --locked --release -j "$JOBS" -p wa_flightbox_wasm --target "$WASM_TARGET" \
-            --features test-support --test capped_memory_inline
+            --features test-support --test capped_memory_inline)
 }
 if [ "$BUILD_ONLY" = "0" ]; then
     run_step "wasm-bindgen-test suites under Node.js" wasm_bindgen_tests

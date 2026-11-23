@@ -58,6 +58,7 @@
 - [x] 5.4 Test fresh secrets per cryptainer, and the randomness error with `globalThis.crypto.getRandomValues` replaced by a throwing function. Verify: spec "Platform randomness and clock" passes.
 - [x] 5.5 Test the error location of a missing public key, and 10,000 seeded mutations of the samples with no trap. Verify: spec "Errors across the boundary" passes.
 - [ ] 5.6 Write the memory scan test: deterministic run, one chunk, `close()`, then a search of the whole of `memory.buffer` for the run's symkeys, shards, ephemeral keys and chunk plaintext. Verify: spec "Secrets wiped after an abandoned encryptor" passes. Any finding is reported to the author, not waived.
+  Review of 2026-11-23: the scan now runs after each run and also searches 8-byte windows of each draw, and `the_scan_finds_deliberately_left_secrets` checks the search; it still fails with `fix/rust-backends-zeroization-and-build` merged, on residues of the library and its backend (design.md, "Review of 2026-11-23").
 - [x] 5.7 Write the "only public data" test: the test-support generator logs its draws, and the outputs are searched for each value of 12 bytes or more. Verify: spec "Only public data returned" passes.
 - [x] 5.8 Write the out-of-memory test with a build linked with `-C link-arg=--max-memory=67108864` and 100 MiB inline. Verify: it gives the out-of-memory error, then loads a profile. If the library traps instead, follow risk R3.
 - [x] 5.9 Measure linear memory after 1 GiB offloaded in 64 KiB and in 64 MiB chunks, set the documented bound, and write the test. Verify: spec "Long recording in large chunks" passes, and the bound is in the README.
@@ -80,6 +81,7 @@
 - [x] 6.8 Implement `encryptPayloadInOneCall` and `OFFLOADED_PAYLOAD_SUFFIX`. Verify: a one-call cryptainer is decrypted by the check of task 2.4.
 - [x] 6.9 Implement `./web-streams` (`createEncryptionStream`). Verify: spec "Piping a file through the stream" and "Aborted stream" pass.
 - [x] 6.10 Implement `./node` (`encryptFileToCryptainer`): suffix normalization, `wx`, sync order, cleanup. Verify: spec "Node.js cryptainer files" scenarios pass.
+  Review of 2026-11-23: the helper read the options late and twice, and could lose an offloaded payload while reporting success; it now reads them once at the call, closes its source when stopping early, and refuses a basename with a colon on Windows. `encryptPayloadInOneCall` (task 6.8) had the same double reading. Byte arrays now cross the boundary as plain views built from the arrays' internal slots (tasks 6.5 and 6.7; design.md, "Review of 2026-11-23").
 
 ## 7. Build, packaging and size
 

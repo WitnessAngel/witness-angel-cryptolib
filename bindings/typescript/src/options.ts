@@ -9,7 +9,7 @@
  * @module
  */
 
-import { invalidArgument } from "./errors.js";
+import { FlightboxError, invalidArgument } from "./errors.js";
 import type { MetadataMap } from "./metadata.js";
 
 /** The limits of profile loading; omitted fields take the defaults of the Rust library. */
@@ -69,6 +69,47 @@ export const DEFAULT_LIMITS: Readonly<CheckedLimits> = Object.freeze({
 export const DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE = 4096;
 
 const UINT32_MAX = 0xffff_ffff;
+
+// The accessors of %TypedArray%.prototype, taken once: they read the internal slots of the array, which neither a
+// subclass nor a Proxy can override (review of 2026-11-23)
+const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype) as object;
+
+function intrinsicGetter(name: string | symbol): (this: unknown) => unknown {
+    return Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, name)!.get! as (this: unknown) => unknown;
+}
+
+const typedArrayName = intrinsicGetter(Symbol.toStringTag);
+const typedArrayBuffer = intrinsicGetter("buffer");
+const typedArrayByteOffset = intrinsicGetter("byteOffset");
+const typedArrayLength = intrinsicGetter("length");
+
+/** @internal Whether `value` is a genuine `Uint8Array` (of any realm), not a Proxy, another view or a lookalike. */
+export function isGenuineUint8Array(value: unknown): value is Uint8Array {
+    // The getter gives undefined for any value without the internal slots of a typed array
+    return typedArrayName.call(value) === "Uint8Array";
+}
+
+/**
+ * @internal A plain `Uint8Array` of this realm over the bytes that `value` views, from the internal slots of the
+ * array: what crosses into the module, so that an overridden `length`, `subarray` or `buffer`, or a Proxy, cannot
+ * make the module read other bytes or throw where an exception would terminate the instance. The invalid-argument
+ * error for anything else, and for an array whose buffer was detached (transferred).
+ */
+export function plainUint8Array(value: unknown, location: string, what: string): Uint8Array {
+    if (!isGenuineUint8Array(value)) {
+        throw invalidArgument(location, `${what} is expected as a Uint8Array`);
+    }
+    const buffer = typedArrayBuffer.call(value) as ArrayBufferLike & { readonly detached?: boolean };
+    if (buffer.detached === true) {
+        throw invalidArgument(location, `the buffer of ${what} is detached (transferred)`);
+    }
+    try {
+        return new Uint8Array(buffer, typedArrayByteOffset.call(value) as number, typedArrayLength.call(value) as number);
+    } catch (error) {
+        // A detached buffer, where `ArrayBuffer.prototype.detached` is missing
+        throw new FlightboxError("INVALID_ARGUMENT", { location, detail: `${what} cannot be read`, cause: error });
+    }
+}
 
 function describe(value: unknown): string {
     if (value === null) {
@@ -132,14 +173,7 @@ export function checkLimits(limits: unknown): CheckedLimits {
     };
 }
 
-function checkChoice<T extends string>(
-    container: Record<string, unknown>,
-    field: string,
-    location: string,
-    choices: readonly T[],
-    defaultValue: T,
-): T {
-    const value = container[field];
+function checkChoice<T extends string>(value: unknown, location: string, choices: readonly T[], defaultValue: T): T {
     if (value === undefined) {
         return defaultValue;
     }
@@ -151,7 +185,10 @@ function checkChoice<T extends string>(
     return value as T;
 }
 
-/** Check `options`, an optional object; `allowLocation` is false for the one-call helper, always inline. */
+/**
+ * Check `options`, an optional object, reading each field once (a getter could give another value at a second
+ * reading); `allowLocation` is false for the one-call helper, always inline.
+ */
 export function checkOptions(options: unknown, allowLocation = true): CheckedOptions {
     if (options === undefined) {
         options = {};
@@ -159,13 +196,12 @@ export function checkOptions(options: unknown, allowLocation = true): CheckedOpt
     if (!isOptionObject(options)) {
         throw invalidArgument("options", `an object is expected, not ${describe(options)}`);
     }
-    if (!allowLocation && options["ciphertextLocation"] !== undefined) {
+    const givenLocation = options["ciphertextLocation"];
+    if (!allowLocation && givenLocation !== undefined) {
         throw invalidArgument("options.ciphertextLocation", "the one-call helper always creates an inline cryptainer");
     }
-    const documentFormat = checkChoice(options, "documentFormat", "options.documentFormat", ["json", "cbor"], "json");
-    const location = checkChoice(
-        options, "ciphertextLocation", "options.ciphertextLocation", ["inline", "offloaded"], "inline",
-    );
+    const documentFormat = checkChoice(options["documentFormat"], "options.documentFormat", ["json", "cbor"], "json");
+    const location = checkChoice(givenLocation, "options.ciphertextLocation", ["inline", "offloaded"], "inline");
     const payloadProcessingSliceSize = checkInteger(
         options,
         "payloadProcessingSliceSize",
@@ -180,7 +216,7 @@ export function checkOptions(options: unknown, allowLocation = true): CheckedOpt
     if (metadata !== undefined && metadataCbor !== undefined) {
         throw invalidArgument("options.metadataCbor", "metadata and metadataCbor are exclusive");
     }
-    if (metadataCbor !== undefined && !(metadataCbor instanceof Uint8Array)) {
+    if (metadataCbor !== undefined && !isGenuineUint8Array(metadataCbor)) {
         throw invalidArgument("options.metadataCbor", `a Uint8Array is expected, not ${describe(metadataCbor)}`);
     }
     return {
@@ -188,6 +224,7 @@ export function checkOptions(options: unknown, allowLocation = true): CheckedOpt
         offloaded: location === "offloaded",
         payloadProcessingSliceSize,
         metadata: metadata as MetadataMap | undefined,
-        metadataCbor,
+        metadataCbor:
+            metadataCbor === undefined ? undefined : plainUint8Array(metadataCbor, "options.metadataCbor", "the metadata"),
     };
 }

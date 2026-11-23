@@ -197,6 +197,60 @@ describe("the encryptor", () => {
         profile.close();
     });
 
+    // Review of 2026-11-23: a Proxy of a Uint8Array passed the instanceof check, then threw from a property read
+    // inside the module, which terminated the instance of the realm; a subclass overriding `length` had the
+    // module encrypt bytes of its scratch buffer after the array's own; one overriding `subarray` gave the internal
+    // error
+    it("reads the bytes of a chunk from the array itself, whatever its class overrides (spec \"Views and subclasses\")", () => {
+        const profile = loadGoldenProfile();
+        const payload = generatedPayload(100);
+        class LyingLength extends Uint8Array {
+            override get length(): number {
+                return 10_000;
+            }
+        }
+        class OverriddenSubarray extends Uint8Array {
+            override subarray(): Uint8Array {
+                throw new Error("overridden subarray");
+            }
+        }
+        const options = { ciphertextLocation: "offloaded" as const };
+        const expected = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [payload]);
+        for (const chunk of [LyingLength.from(payload), OverriddenSubarray.from(payload)]) {
+            const result = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [chunk]);
+            expectSameBytes(result.payloadCiphertext, expected.payloadCiphertext, chunk.constructor.name);
+            expectSameBytes(result.finished.cryptainer, expected.finished.cryptainer, chunk.constructor.name);
+        }
+        profile.close();
+    });
+
+    it("refuses a Proxy or a detached array as the invalid-argument error, the instance staying usable", () => {
+        const profile = loadGoldenProfile();
+        const detached = generatedPayload(64);
+        structuredClone(detached.buffer, { transfer: [detached.buffer] });
+        for (const wrong of [new Proxy(generatedPayload(64), {}), detached]) {
+            const encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+            expectFlightboxError(() => encryptor.encryptChunk(wrong), "INVALID_ARGUMENT");
+            expectFlightboxError(() => encryptor.encryptChunk(generatedPayload(1)), "WRONG_STATE");
+            encryptor.close();
+            expectFlightboxError(
+                () => CryptainerEncryptor.create(profile, { metadata: { bytes: wrong } }),
+                "INVALID_ARGUMENT",
+                "metadata.bytes",
+            );
+            expectFlightboxError(
+                () => CryptainerEncryptor.create(profile, { metadataCbor: wrong }),
+                "INVALID_ARGUMENT",
+                "options.metadataCbor",
+            );
+            expectFlightboxError(() => encryptPayloadInOneCall(profile, wrong), "INVALID_ARGUMENT", "payload");
+            expectFlightboxError(() => DeviceProfile.load(wrong), "INVALID_ARGUMENT", "bytes");
+        }
+        expect(isFlightboxTerminated()).toBe(false);
+        expect(encryptPayloadInOneCall(profile, generatedPayload(10)).length).toBeGreaterThan(10);
+        profile.close();
+    });
+
     it("refuses chunks that are not a Uint8Array, and is then failed (spec \"Wrong chunk type\")", () => {
         const profile = loadGoldenProfile();
         const bytes = generatedPayload(64);
@@ -290,6 +344,24 @@ describe("the one-call helper", () => {
         );
         expectFlightboxError(() => encryptPayloadInOneCall(profile, "payload" as never), "INVALID_ARGUMENT");
         profile.close();
+    });
+
+    it("reads the options once, so that a second reading cannot make the encryptor offloaded", () => {
+        // Review of 2026-11-23: the options were checked, then read again to create the encryptor; an offloaded
+        // encryptor's payload ciphertext would be dropped, the cryptainer referring to a payload file never written
+        const profile = loadGoldenProfile();
+        let reads = 0;
+        const options = {
+            documentFormat: "cbor" as const,
+            get ciphertextLocation(): undefined {
+                reads++;
+                return (reads === 1 ? undefined : "offloaded") as undefined;
+            },
+        };
+        const cryptainer = encryptPayloadInOneCall(profile, generatedPayload(5000), options);
+        profile.close();
+        expect(reads).toBe(1);
+        expect(cryptainer.length).toBeGreaterThan(5000);
     });
 
     it("exports the offloaded payload suffix of the library", () => {

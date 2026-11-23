@@ -5,10 +5,13 @@
 // Command wa_flightbox_encrypt_file_cli encrypts a file into a cryptainer with a device profile, like
 // "flightbox encrypt" does with a cryptoconf (encryptor specification, section 9), with the arguments, messages and
 // exit statuses of the C tool of the same name. The payload ciphertext is offloaded into "<cryptainer file>.payload"
-// unless --bundle is given; the payload file is written first and the cryptainer last, so that a cryptainer never
-// refers to a missing payload, and the files created are deleted on failure. With --force, existing output files
-// are only replaced (by renaming) once their new versions are complete; output files that are one of the input
-// files are always refused.
+// unless --bundle is given; the payload file is created once the encryptor exists, written first, and the cryptainer
+// last, so that a cryptainer never refers to a missing payload, and the files created are deleted on failure. Output
+// files are flushed to their storage device before they are renamed or reported, and their directory too on POSIX
+// systems. With --force, existing output files are only replaced (by renaming) once their new versions are complete,
+// keeping their permission bits on POSIX systems; the previous payload file is moved aside first, and put back if
+// the cryptainer cannot be replaced. With --bundle, a "<cryptainer file>.payload" left by a previous offloaded
+// cryptainer is refused, or deleted with --force. Output files that are one of the input files are always refused.
 //
 // It goes through the public API of package flightbox, except for the decoding of the metadata file, which keeps
 // the C tool's distinction between a document that is not WA-CBOR ("invalid metadata") and a WA-CBOR document
@@ -67,9 +70,10 @@ Options:
   -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)
   --format json|cbor          cryptainer format, also used for its key ciphertexts (default: %s)
   --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded
-                              into <cryptainer file>.payload)
+                              into <cryptainer file>.payload, which must not exist with --bundle)
   --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: %d)
-  --force                     replace existing output files, once the new ones are complete
+  --force                     replace existing output files, once the new ones are complete (with
+                              --bundle, delete an existing <cryptainer file>.payload)
   -h, --help                  show this help
 
 Formats of this build: %s
@@ -79,6 +83,14 @@ Formats of this build: %s
 func printError(format string, arguments ...any) {
 	fmt.Fprintf(os.Stderr, "Error: "+format+"\n", arguments...)
 }
+
+// The file operations of the commit of the outputs, which the tests replace to make them fail
+var (
+	replaceFile         = hosttools.ReplaceFile
+	moveFileAside       = hosttools.MoveFileAside
+	removeFile          = hosttools.RemoveFile
+	syncDirectoryOfFile = hosttools.SyncDirectoryOfFile
+)
 
 // parseChunkSize accepts digits only, from 1 to 1 GiB.
 func parseChunkSize(value string) (int, bool) {
@@ -222,23 +234,103 @@ func (output *cliOutput) open(isForced bool) bool {
 	return true
 }
 
+// close closes a complete output, once flushed down to its storage device: it is only renamed, or reported as
+// written, when it would survive a power loss; false if it is not known to be whole there.
 func (output *cliOutput) close() bool {
 	sink := output.sink
 	output.sink = nil
 	return sink == nil || sink.Close() == nil
 }
 
-// commit keeps a complete output: its temporary file is moved to its final path (already there without --force).
-func (output *cliOutput) commit() bool {
-	if output.temporaryPath != "" {
-		if hosttools.ReplaceFile(output.temporaryPath, output.finalPath) != nil {
-			printError("cannot replace %s", output.finalPath)
+// moveToFinalPath moves the temporary file of a complete output to its final path, which becomes its write path.
+func (output *cliOutput) moveToFinalPath() bool {
+	if replaceFile(output.temporaryPath, output.finalPath) != nil {
+		printError("cannot replace %s", output.finalPath)
+		return false
+	}
+	output.temporaryPath = ""
+	return true
+}
+
+// payloadSink is the payload sink given to the encryptor before the payload file exists: that file is only created
+// once the encryptor is, so that a profile or metadata refused at creation leaves no file behind (the encryptor does
+// not write to its sink at creation).
+type payloadSink struct {
+	output *cliOutput
+}
+
+func (sink payloadSink) Write(p []byte) (int, error) {
+	if sink.output.sink == nil {
+		return 0, errors.New("the payload file is not open")
+	}
+	return sink.output.sink.Write(p)
+}
+
+// commitOutputs keeps complete outputs, as wa_cli_commit_outputs() of the C tool does. Without --force they are at
+// their final paths already. With --force their temporary files are renamed to the final paths, the payload file
+// first and the cryptainer last. What is at payloadPath belongs to the cryptainer being replaced, even when the new
+// one is bundled (payloadOutput is nil): it is moved aside first, put back if an output cannot be renamed, and
+// deleted once both are. So a failure leaves the existing files as they were, never a cryptainer next to the payload
+// of another one; if they cannot be put back, nothing is deleted, and the paths of the previous and new files are
+// reported. A directory which cannot be synchronized afterwards is reported too, the outputs being kept.
+func commitOutputs(isForced bool, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
+	payloadBackupPath := ""
+	if isForced {
+		// What a read-only attribute forbids (Windows) is refused before anything is moved
+		for _, path := range []string{cryptainerOutput.finalPath, payloadPath} {
+			if hosttools.FileIsReadOnly(path) {
+				printError("cannot replace %s (read-only file)", path)
+				return false
+			}
+		}
+		if hosttools.FileExists(payloadPath) {
+			backupPath, ok := moveFileAside(payloadPath)
+			if !ok {
+				printError("cannot replace %s", payloadPath)
+				return false
+			}
+			payloadBackupPath = backupPath
+		}
+		isPayloadMoved := payloadOutput != nil && payloadOutput.moveToFinalPath()
+		if (payloadOutput != nil && !isPayloadMoved) || !cryptainerOutput.moveToFinalPath() {
+			// Back to the existing files: the previous payload file, or none
+			var isRestored bool
+			if payloadBackupPath != "" {
+				isRestored = replaceFile(payloadBackupPath, payloadPath) == nil
+			} else {
+				isRestored = !isPayloadMoved || removeFile(payloadPath) == nil
+			}
+			if isRestored && isPayloadMoved {
+				payloadOutput.isCreated = false // The new payload file is replaced, or deleted
+			} else if !isRestored {
+				printError("cannot restore the previous state of %s; nothing was deleted:", payloadPath)
+				if payloadBackupPath != "" {
+					fmt.Fprintf(os.Stderr, "  the previous payload file is %s\n", payloadBackupPath)
+				}
+				if payloadOutput != nil {
+					fmt.Fprintf(os.Stderr, "  the new payload file is %s\n", payloadOutput.writePath())
+					payloadOutput.isCreated = false
+				}
+				fmt.Fprintf(os.Stderr, "  the new cryptainer file is %s\n", cryptainerOutput.writePath())
+				cryptainerOutput.isCreated = false
+			}
 			return false
 		}
-		output.temporaryPath = ""
 	}
-	// Now at its final path, where it may have replaced an existing file
-	output.isCreated = false
+	// The outputs are at their final paths, where they may have replaced existing files
+	cryptainerOutput.isCreated = false
+	if payloadOutput != nil {
+		payloadOutput.isCreated = false
+	}
+	if payloadBackupPath != "" && removeFile(payloadBackupPath) != nil {
+		fmt.Fprintf(os.Stderr, "Warning: cannot delete %s, the previous version of %s\n", payloadBackupPath,
+			payloadPath)
+	}
+	// The files are synchronized already; their creation, renaming and deletion are with their directory
+	if syncDirectoryOfFile(cryptainerOutput.finalPath) != nil {
+		printError("cannot synchronize the directory of %s", cryptainerOutput.finalPath)
+		return false
+	}
 	return true
 }
 
@@ -293,9 +385,10 @@ func encryptPayload(encryptor *flightbox.Encryptor, input io.Reader, chunk []byt
 }
 
 // encrypt runs the encryption proper: the payload file first and the cryptainer last (also renamed in that order
-// with --force), so that a new cryptainer never refers to a missing payload. It reports whether it succeeded.
+// with --force), so that a new cryptainer never refers to a missing payload. payloadPath is where the payload file
+// of this cryptainer file goes, or would go if it were not bundled. It reports whether it succeeded.
 func encrypt(arguments *cliArguments, profile *flightbox.DeviceProfile, metadata any,
-	cryptainerOutput, payloadOutput *cliOutput) bool {
+	cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
 	input := io.Reader(os.Stdin)
 	if arguments.inputPath != "-" {
 		file, err := os.Open(arguments.inputPath)
@@ -310,14 +403,15 @@ func encrypt(arguments *cliArguments, profile *flightbox.DeviceProfile, metadata
 
 	options := flightbox.EncryptorOptions{Format: arguments.format, Metadata: metadata}
 	if payloadOutput != nil {
-		if !payloadOutput.open(arguments.isForced) {
-			return false
-		}
-		options.PayloadSink = payloadOutput.sink
+		options.PayloadSink = payloadSink{output: payloadOutput}
 	}
 	encryptor, err := flightbox.NewEncryptor(profile, options)
 	if err != nil {
 		printStatusError("cryptainer creation failed", err, false)
+		return false
+	}
+	if payloadOutput != nil && !payloadOutput.open(arguments.isForced) {
+		_ = encryptor.Close()
 		return false
 	}
 	finished := encryptPayload(encryptor, input, chunk, arguments.inputPath)
@@ -340,10 +434,7 @@ func encrypt(arguments *cliArguments, profile *flightbox.DeviceProfile, metadata
 		printStatusError("cryptainer writing failed", err, false)
 		return false
 	}
-	if payloadOutput != nil && !payloadOutput.commit() {
-		return false
-	}
-	if !cryptainerOutput.commit() {
+	if !commitOutputs(arguments.isForced, cryptainerOutput, payloadOutput, payloadPath) {
 		return false
 	}
 	fmt.Println(cryptainerOutput.finalPath)
@@ -374,23 +465,21 @@ func checkOutputIsNotAnInput(arguments *cliArguments, outputPath string) bool {
 }
 
 // run does everything after the parsing of the command line, and reports whether it succeeded.
-func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput) bool {
+func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
 	limits := flightbox.DefaultLimits()
 
-	// Output names, refused early (nothing is generated then) when existing, or when one of the input files
-	outputs := []*cliOutput{cryptainerOutput}
-	if payloadOutput != nil {
-		outputs = append(outputs, payloadOutput)
-	}
-	for _, output := range outputs {
-		if !checkOutputIsNotAnInput(arguments, output.finalPath) {
+	// Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
+	// --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it
+	// would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force.
+	for _, path := range []string{cryptainerOutput.finalPath, payloadPath} {
+		if !checkOutputIsNotAnInput(arguments, path) {
 			return false
 		}
 	}
 	if !arguments.isForced {
-		for _, output := range outputs {
-			if hosttools.FileExists(output.finalPath) {
-				printError("%s already exists (use --force to overwrite it)", output.finalPath)
+		for _, path := range []string{cryptainerOutput.finalPath, payloadPath} {
+			if hosttools.FileExists(path) {
+				printError("%s already exists (use --force to overwrite it)", path)
 				return false
 			}
 		}
@@ -421,7 +510,7 @@ func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput) bo
 		}
 		metadata = encoding.ToNative(tree)
 	}
-	return encrypt(arguments, profile, metadata, cryptainerOutput, payloadOutput)
+	return encrypt(arguments, profile, metadata, cryptainerOutput, payloadOutput, payloadPath)
 }
 
 func main() {
@@ -449,13 +538,14 @@ func main() {
 		printError("invalid output basename")
 		os.Exit(exitFailure)
 	}
+	payloadPath := hosttools.BuildPayloadPath(cryptainerPath)
 	var payloadOutput *cliOutput
 	if !arguments.isBundle {
-		payloadOutput = &cliOutput{finalPath: hosttools.BuildPayloadPath(cryptainerPath)}
+		payloadOutput = &cliOutput{finalPath: payloadPath}
 	}
 	cryptainerOutput := &cliOutput{finalPath: cryptainerPath}
 
-	isSuccessful := run(arguments, cryptainerOutput, payloadOutput)
+	isSuccessful := run(arguments, cryptainerOutput, payloadOutput, payloadPath)
 	// On failure, delete what this run created and did not move to a final path, cryptainer first
 	cryptainerOutput.discard()
 	if payloadOutput != nil {

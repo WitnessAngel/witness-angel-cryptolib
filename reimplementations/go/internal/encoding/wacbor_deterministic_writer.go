@@ -50,6 +50,9 @@ func writeCBORHead(writer *bufferedSinkWriter, majorType byte, argument uint64) 
 }
 
 func writeCBORNode(writer *bufferedSinkWriter, node *Value) {
+	if writer.failure != nil {
+		return // The sink has failed: the rest of the tree is not encoded
+	}
 	switch node.Kind {
 	case KindNull:
 		writer.writeByte(0xF6)

@@ -182,7 +182,9 @@ Development
   a `flightbox` package taking native Go metadata and streaming through `io.Writer`, with every random draw through
   a platform hook; both document formats; host tools following the command-line protocol of the C ones, so that the
   same interop tests drive the three implementations and compare their outputs, byte-identical under the same random
-  bytes and clock; unit, race, 32-bit and fuzz tests, cross-builds and govulncheck (`tox -e go_flightbox`)
+  bytes and clock, the encrypt-file tool handling its output files as the C one does (forced replacement putting the
+  previous payload file back on failure, outputs synchronized to storage, `--bundle` minding a previous payload
+  file); unit, race, 32-bit and fuzz tests, cross-builds and govulncheck (`tox -e go_flightbox`)
 
 
 Version 0.12

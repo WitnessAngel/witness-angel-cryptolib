@@ -66,6 +66,9 @@ func writeJSONBytes(writer *bufferedSinkWriter, bytes []byte) {
 }
 
 func writeJSONNode(writer *bufferedSinkWriter, node *Value) {
+	if writer.failure != nil {
+		return // The sink has failed: the rest of the tree is not encoded
+	}
 	switch node.Kind {
 	case KindNull:
 		writer.writeString("null")

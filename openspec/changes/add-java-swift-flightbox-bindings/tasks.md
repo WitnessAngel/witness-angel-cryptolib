@@ -1,7 +1,7 @@
 ## 1. Prerequisites and re-checks
 
-- [ ] 1.1 Re-read the public API of `wa_flightbox`, `wa_flightbox_backend_rustcrypto` and `wa_flightbox_backend_conformance::test_support` listed in design.md (Context) at the current state of `add-rust-flightbox-encryptor`, and record any difference in design.md; verified when every listed item is found, or the design is updated
-- [ ] 1.2 Re-check every fact marked unverified in design.md and record the result with its source there:
+- [x] 1.1 Re-read the public API of `wa_flightbox`, `wa_flightbox_backend_rustcrypto` and `wa_flightbox_backend_conformance::test_support` listed in design.md (Context) at the current state of `add-rust-flightbox-encryptor`, and record any difference in design.md; verified when every listed item is found, or the design is updated
+- [x] 1.2 Re-check every fact marked unverified in design.md and record the result with its source there:
   - the NDK r30 minimum API level (`meta/platforms.json`);
   - the names of the `jni` 0.22 array region functions that replace the deprecated `Env` ones;
   - whether JDK 17 accepts `--enable-native-access=ALL-UNNAMED`;
@@ -11,42 +11,55 @@
   - `java.nio.file` being API 26, JSpecify 1.0.0 and its licence, and JEP 421;
 
   verified when no "unverified" mark remains without a recorded check or a stated reason
-- [ ] 1.3 Build on the assumptions recorded under Open Questions of design.md for questions 1, 4, 5 and 6 (the reading of "thin", checked exceptions, the Java bytecode level, the platform floors), which change what gets built, the author having asked on 2026-11-22 that the implementation proceed without further questions; if the author answers otherwise, update the specs and the design accordingly; verified when each assumption or answer is recorded in design.md
+- [x] 1.3 Build on the assumptions recorded under Open Questions of design.md for questions 1, 4, 5 and 6 (the reading of "thin", checked exceptions, the Java bytecode level, the platform floors), which change what gets built, the author having asked on 2026-11-22 that the implementation proceed without further questions; if the author answers otherwise, update the specs and the design accordingly; verified when each assumption or answer is recorded in design.md
 
 ## 2. FFI workspace and binding core
 
-- [ ] 2.1 Create the cargo workspace `bindings/rust_ffi/`:
+- [x] 2.1 Create the cargo workspace `bindings/rust_ffi/`:
   - the crate `wa_flightbox_ffi` (`cdylib`, `staticlib`, `rlib`; features `c-abi`, `jni`, `test-support`) with path dependencies on the Rust library;
   - a release profile with `panic = "unwind"`, `opt-level = "s"`, LTO and one codegen unit, and a build script asserting `panic = "unwind"`;
   - `rust-toolchain.toml` pinning 1.96.1 with the Android and Apple targets;
   - `deny.toml`, the embedded policy unchanged.
 
   Verified by `cargo build`, `cargo test` and `cargo deny check` passing
-- [ ] 2.2 Run the lockfile comparison script `bindings/scripts/compare_locked_crate_versions.py` (shared with the WebAssembly bindings, which create it; write it if it is missing) on `bindings/rust_ffi/Cargo.lock`, comparing the versions of the crates it shares with `reimplementations/rust/Cargo.lock`; verified by it passing on the real lockfiles and failing, naming the crate, on a copy with one shared version changed
-- [ ] 2.3 Implement `Status` in `binding_core`, with explicit discriminants equal to `wa_status_t`, the mapping from `ErrorKind` (wildcard to internal error), names and descriptions; verified by unit tests comparing the values with the constants parsed from the C header and covering the 17 known kinds
-- [ ] 2.4 Implement profile loading with limits, and options, over the Rust library, the profile shared by `Arc`; verified by unit tests for default and custom limits, out-of-range limits and slice sizes refused before any loading, and a profile released before its encryptor
-- [ ] 2.5 Implement the encryptor state machine (`Open`, `Finished`, `Failed` under a `Mutex`) and the pull model; verified by unit tests:
+- [x] 2.2 Run the lockfile comparison script `bindings/scripts/compare_locked_crate_versions.py` (shared with the WebAssembly bindings, which create it; write it if it is missing) on `bindings/rust_ffi/Cargo.lock`, comparing the versions of the crates it shares with `reimplementations/rust/Cargo.lock`; verified by it passing on the real lockfiles and failing, naming the crate, on a copy with one shared version changed
+- [x] 2.3 Implement `Status` in `binding_core`, with explicit discriminants equal to `wa_status_t`, the mapping from `ErrorKind` (wildcard to internal error), names and descriptions; verified by unit tests comparing the values with the constants parsed from the C header and covering the 17 known kinds
+- [x] 2.4 Implement profile loading with limits, and options, over the Rust library, the profile shared by `Arc`; verified by unit tests for default and custom limits, out-of-range limits and slice sizes refused before any loading, and a profile released before its encryptor
+  - _Without `Arc`: the library's encryptor keeps no reference to its profile, so the profile is held by value (design.md, Implementation notes, "D5 and task 2.4")._
+- [x] 2.5 Implement the encryptor state machine (`Open`, `Finished`, `Failed` under a `Mutex`) and the pull model; verified by unit tests:
   - the concatenated outputs equal the Rust library's sink output for chunk sizes 0, 1 and 4099, inline and offloaded;
   - the pending output stays bounded over a 64 MiB payload;
   - use after finish or close, a contended call, and a poisoned mutex give the wrong-state status
-- [ ] 2.6 Implement the operating-system platform hooks (`getrandom` 0.4, `SystemTime`) used only during creation, a `getrandom` error mapping to the randomness-failure status; verified by a unit test that two creations from one profile differ, and that the cryptainer's time fields are within a second of the system clock
-- [ ] 2.7 Implement metadata decoding from WA-CBOR bytes under the profile's CBOR depth limit; verified by unit tests for a valid map, a non-map top level, a keyword map, a float (unsupported type) and nesting beyond the limit
-- [ ] 2.8 Implement the per-encryptor scratch buffer, wiped after each call, and the wiping of secrets on release in every state; verified by a test under a recording allocator showing no freed block holding key or chunk bytes
-- [ ] 2.9 Add `#![deny(unsafe_code)]` at the crate root, `#[allow(unsafe_code)]` only on `c_abi` and `jni_edge`, the `clippy::undocumented_unsafe_blocks` lint as an error, and a check failing when `unsafe` appears outside those two modules; verified by clippy passing and the check failing on a deliberately misplaced `unsafe` block
+- [x] 2.6 Implement the operating-system platform hooks (`getrandom` 0.4, `SystemTime`) used only during creation, a `getrandom` error mapping to the randomness-failure status; verified by a unit test that two creations from one profile differ, and that the cryptainer's time fields are within a second of the system clock
+- [x] 2.7 Implement metadata decoding from WA-CBOR bytes under the profile's CBOR depth limit; verified by unit tests for a valid map, a non-map top level, a keyword map, a float (unsupported type) and nesting beyond the limit
+  - _A keyword map gives the decoding error, as the code of the Rust library does and against its doc comment; the ffi and Swift specs were corrected (design.md, Implementation notes, task 1.1)._
+- [x] 2.8 Implement the per-encryptor scratch buffer, wiped after each call, and the wiping of secrets on release in every state; verified by a test under a recording allocator showing no freed block holding key or chunk bytes
+- [x] 2.9 Add `#![deny(unsafe_code)]` at the crate root, `#[allow(unsafe_code)]` only on `c_abi` and `jni_edge`, the `clippy::undocumented_unsafe_blocks` lint as an error, and a check failing when `unsafe` appears outside those two modules; verified by clippy passing and the check failing on a deliberately misplaced `unsafe` block
 
 ## 3. Native edges, test support, golden cases and native builds
 
-- [ ] 3.1 Implement the C ABI (`wa_ffi_` prefix, `int32_t` status returns, location buffer, lent outputs, `catch_unwind` in every function) and add the cbindgen configuration and the committed `include/wa_flightbox_ffi.h`, with a freshness check; verified by the check passing, and failing after a signature change without regeneration
-- [ ] 3.2 Write the C ABI tests in Rust (null arguments, lent output lifetimes, every status, panic containment through the test-support panic entry point) and run them under `cargo +nightly miri test`; verified by both runs passing
+- [x] 3.1 Implement the C ABI (`wa_ffi_` prefix, `int32_t` status returns, location buffer, lent outputs, `catch_unwind` in every function) and add the cbindgen configuration and the committed `include/wa_flightbox_ffi.h`, with a freshness check; verified by the check passing, and failing after a signature change without regeneration
+- [x] 3.2 Write the C ABI tests in Rust (null arguments, lent output lifetimes, every status, panic containment through the test-support panic entry point) and run them under `cargo +nightly miri test`; verified by both runs passing
 - [ ] 3.3 Implement the JNI edge: `JNI_OnLoad` registering the methods of `org.witnessangel.flightbox.NativeBridge` with `native_method!`, the exception class cached as a `GlobalRef`, and an `ErrorPolicy` mapping panics to the internal-error status; verified by `cargo clippy --features jni` passing, and by the Java tests of 4.10 including a wrapper with a mismatched native declaration that fails at load
+  - _Implemented: the edge, the native method list of design.md (Implementation notes, "D10: the native methods") and the test-support natives. `cargo clippy --all-targets --features jni` (and with `c-abi,jni,test-support`) passes with `-D warnings`. A scratch JVM check without Gradle (JDK 21, `-Xcheck:jni`, no warning) passed 37 checks on a test-support library and 31 on a release library, and a mismatched `NativeBridge` failed at `System.load` with `NoSuchMethodError`. Remaining: the Java tests of 4.10._
 - [ ] 3.4 Implement the JNI chunk inputs (`byte[]` ranges copied in windows of at most 64 KiB into the scratch buffer, direct `ByteBuffer`s read in place) and the outputs as new `byte[]` or `null`; verified by the Java tests of 4.7
-- [ ] 3.5 Implement the `test-support` feature on both edges (deterministic creation from a seed and a start time with `DeterministicHooks`, a panic entry point, a live-object counter, the `#[used]` marker string, `"test_support": true` in the build information); verified by a Rust test reproducing a Rust test driver output byte for byte
+  - _Implemented. The JVM smoke check of 3.3 checked these points:_
+    - _deterministic runs through the array and the direct buffer entries gave the same bytes;_
+    - _a 150,000-byte array chunk was copied in three windows, and an empty chunk gave `null`;_
+    - _the 64 KiB scratch buffer held only zeros after a copied chunk;_
+    - _ranges beyond the array or the buffer, a negative offset, and a heap buffer given to `encryptChunkFromDirectBuffer` gave the invalid-argument status._
+
+    _Remaining: the Java tests of 4.7._
+- [x] 3.5 Implement the `test-support` feature on both edges (deterministic creation from a seed and a start time with `DeterministicHooks`, a panic entry point, a live-object counter, the `#[used]` marker string, `"test_support": true` in the build information); verified by a Rust test reproducing a Rust test driver output byte for byte
 - [ ] 3.6 Add the release check (feature disabled, marker string absent, no `wa_ffi_test_` symbol under `nm`) to the native build scripts; verified by it passing on a release build and failing on a test-support build, for an Android `.so`, a desktop library and an Apple static library
-- [ ] 3.7 Extend the shared golden cases of `bindings/golden_cases/` (design D16; `generate_golden_cases.py`, `cases.json` and `test_golden_cases_fresh.py`, created by the WebAssembly bindings, or written here in the same format if they are missing) with the `metadata_description` field, without changing any existing field or case, and add the Rust FFI replay test; verified by the freshness check and the replay passing, and by the WebAssembly bindings' golden case tests still passing on the regenerated file
-- [ ] 3.8 Write `bindings/rust_ffi/build_native_libraries.sh` for the three Android ABIs (NDK clang linker, explicit `max-page-size=16384`) and the host desktop library, and an alignment check with `llvm-readelf -l` (LOAD alignment `2**14`, 16 KB-aligned `GNU_RELRO` end); verified by the check passing on the 64-bit libraries
+  - _Implemented in `build_native_libraries.sh` (`check-release`, `check-test-support`, run after every build). Passing on release and failing on test-support builds: the three Android libraries, the Windows DLL and `.lib`, the Linux `.so` and the Linux C ABI `.a` (WSL). The Apple slices are built by the script on macOS only, and no macOS host was available. Remaining: the Apple static libraries._
+- [x] 3.7 Extend the shared golden cases of `bindings/golden_cases/` (design D16; `generate_golden_cases.py`, `cases.json` and `test_golden_cases_fresh.py`, created by the WebAssembly bindings, or written here in the same format if they are missing) with the `metadata_description` field, without changing any existing field or case, and add the Rust FFI replay test; verified by the freshness check and the replay passing, and by the WebAssembly bindings' golden case tests still passing on the regenerated file
+- [x] 3.8 Write `bindings/rust_ffi/build_native_libraries.sh` for the three Android ABIs (NDK clang linker, explicit `max-page-size=16384`) and the host desktop library, and an alignment check with `llvm-readelf -l` (LOAD alignment `2**14`, 16 KB-aligned `GNU_RELRO` end); verified by the check passing on the 64-bit libraries
 - [ ] 3.9 Measure the stripped release library size per Android ABI, per desktop platform and per Apple slice, and that of a C library build for `arm64-v8a`, and record them in `bindings/README.md`; verified by the recorded table
+  - _Measured and recorded: the three Android ABIs, `windows-x86_64` and `linux-x86_64`, release and test-support, and a C library build for `arm64-v8a` (189,960 bytes, against 766,704 for the Rust library). Remaining: the Apple slices and the macOS and `linux-aarch64` desktop libraries, for lack of those hosts._
 - [ ] 3.10 Check reproducibility: two clean Android builds and two clean Apple builds from different directories give identical native libraries; verified by the comparison in CI, or by a recorded finding and a fix for any difference
-- [ ] 3.11 Benchmark, in Rust, chunk encryption through the binding core against the Rust library directly, at 4 KiB, 64 KiB and 1 MiB chunks; verified by the recorded figures showing the overhead, expected below 5 % at 64 KiB
+  - _Android: builds from two directories first differed, cargo hashing the absolute paths of the library crates into their metadata. The finding and its fix, a build from a staged workspace, are recorded in design.md (Implementation notes, "D15 and task 3.10"). Two clean builds in directories of different depths then gave identical libraries for the three ABIs, through `build_native_libraries.sh check-reproducibility --android` on Windows; the Linux desktop library was compared the same way in WSL. Remaining: the Apple double build on macOS, and the comparison in CI (task 7.3)._
+- [x] 3.11 Benchmark, in Rust, chunk encryption through the binding core against the Rust library directly, at 4 KiB, 64 KiB and 1 MiB chunks; verified by the recorded figures showing the overhead, expected below 5 % at 64 KiB
 
 ## 4. Java wrapper, Android library and desktop natives
 
@@ -93,6 +106,7 @@
 ## 8. Documentation
 
 - [ ] 8.1 Write `bindings/README.md` (architecture, the reasons for bindings over reimplementations, the conventions of design D20, native builds and sizes, aborts on double panic or small allocation failure, secret hygiene, licence situation); verified by review against design D19
+  - _The native layer's sections are written: architecture, edge conventions, native builds and sizes, checks, aborts, secret hygiene and licence, plus the `metadata_description` format. Remaining: the Java and Swift parts as those layers land, and the review._
 - [ ] 8.2 Write `bindings/java/README.md` (local installation, complete Java and Kotlin offloaded examples, threading, exceptions, closing and reclamation, JDK 24+ native access, Android notes, benchmark figures); verified by the Kotlin example being the one compiled by `kotlin-usage-check` and the Java example by a test
 - [ ] 8.3 Write `bindings/swift/README.md` (Swift package use, a complete example, concurrency, errors, the privacy manifest audit); verified by the example being compiled by the Swift tests
 - [ ] 8.4 In `docs/flightbox_specifications/flightbox_encryptor_specification.md`, found by heading: create the §10 subsection "Bindings over the Rust library" after the last implementation profile subsection, or add this change's paragraph if the WebAssembly bindings created it, and add a sentence under the table of "Notes for new reimplementations"; verified by the Sphinx `doc` tox environment building without warnings
@@ -101,3 +115,4 @@
 ## 9. Validation
 
 - [ ] 9.1 Run `openspec validate add-java-swift-flightbox-bindings --strict`; verified by it reporting the change as valid
+  - _Passes after groups 1 to 3 (2026-11-23). It is to be run again when the change is complete._

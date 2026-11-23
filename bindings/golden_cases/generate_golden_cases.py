@@ -18,6 +18,13 @@ cases.json is a list of cases, each with:
   the whole payload in one call);
 - metadata_cbor_base64 (or null), and metadata_name, the key of the metadata sample in the interop suite's
   METADATA_SAMPLES (or null), for bindings that also give the metadata as a tree of their language;
+- metadata_description (or null), the same metadata tree described in JSON for bindings with their own WA-CBOR
+  encoder (added by add-java-swift-flightbox-bindings), each node being one of:
+  {"type": "null"}, {"type": "boolean", "value": true}, {"type": "integer", "value": "-42"} (a decimal string, so
+  that 64-bit values survive JSON parsers), {"type": "text", "value": "..."}, {"type": "bytes", "base64": "..."},
+  {"type": "uuid", "value": "12345678-1234-4234-8234-123456789abc"}, {"type": "array", "items": [node, ...]},
+  {"type": "map", "entries": [{"key": "...", "value": node}, ...]}, map entries in the order of the Python
+  dictionary (the encoder sorts them);
 - document_format ("json" or "cbor"), offloaded;
 - seed, start_time (the driver's --seed and --time);
 - cryptainer_base64, payload_ciphertext_base64 (empty when inline).
@@ -132,6 +139,30 @@ def check_coverage(cryptoconfs: list):
     assert has_nested_symmetric_layer
 
 
+def describe_metadata(tree):
+    """The JSON description of a metadata tree (see metadata_description in this module's docstring)."""
+    import uuid
+
+    if tree is None:
+        return {"type": "null"}
+    if isinstance(tree, bool):
+        return {"type": "boolean", "value": tree}
+    if isinstance(tree, int):
+        return {"type": "integer", "value": str(tree)}
+    if isinstance(tree, str):
+        return {"type": "text", "value": tree}
+    if isinstance(tree, bytes):
+        return {"type": "bytes", "base64": encode(tree)}
+    if isinstance(tree, uuid.UUID):
+        return {"type": "uuid", "value": str(tree)}
+    if isinstance(tree, list):
+        return {"type": "array", "items": [describe_metadata(item) for item in tree]}
+    if isinstance(tree, dict):
+        assert all(isinstance(key, str) for key in tree), tree
+        return {"type": "map", "entries": [{"key": key, "value": describe_metadata(value)} for key, value in tree.items()]}
+    raise TypeError("no description for the metadata value %r" % (tree,))
+
+
 def get_seed(*items) -> int:
     return zlib.crc32(repr(items).encode("utf8")) + 1
 
@@ -159,6 +190,7 @@ def generate_cases(driver_path: Path) -> list:
     check_coverage([profile[0] for profile in profiles.values()])
     payload = interop.corpus.generate_sha256_counter_bytes(b"bindings-golden-case-payload", PAYLOAD_LENGTH)
     metadata_cbor = dump_to_cbor_bytes(interop.METADATA_SAMPLES[METADATA_NAME])
+    metadata_description = describe_metadata(interop.METADATA_SAMPLES[METADATA_NAME])
 
     cases = []
     with tempfile.TemporaryDirectory() as work_dir:
@@ -208,6 +240,7 @@ def generate_cases(driver_path: Path) -> list:
                                 chunk_sizes=CHUNK_SIZES,
                                 metadata_cbor_base64=None if metadata_name is None else encode(metadata_cbor),
                                 metadata_name=metadata_name,
+                                metadata_description=None if metadata_name is None else metadata_description,
                                 document_format=document_format,
                                 offloaded=offloaded,
                                 seed=seed,

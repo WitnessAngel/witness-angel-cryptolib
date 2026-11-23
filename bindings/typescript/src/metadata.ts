@@ -12,6 +12,7 @@
 
 import type { WasmMetadataBuilder } from "./wa_flightbox_wasm.js";
 import { FlightboxError, invalidArgument, withLocation } from "./errors.js";
+import { isGenuineUint8Array, plainUint8Array } from "./options.js";
 import { callModule } from "./runtime.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,10 +40,11 @@ export class FlightboxUuid {
 
     /** The UUID of 16 bytes in network order, copied. */
     static fromBytes(bytes: Uint8Array): FlightboxUuid {
-        if (!(bytes instanceof Uint8Array) || bytes.length !== 16) {
+        const plainBytes = isGenuineUint8Array(bytes) ? plainUint8Array(bytes, "uuid", "the UUID") : undefined;
+        if (plainBytes === undefined || plainBytes.length !== 16) {
             throw invalidArgument("uuid", "a Uint8Array of 16 bytes is expected");
         }
-        return new FlightboxUuid(Uint8Array.from(bytes));
+        return new FlightboxUuid(plainBytes.slice());
     }
 
     /** A copy of the 16 bytes, in network order. */
@@ -190,8 +192,9 @@ class MetadataWalk {
             this.#call(path, (builder) => builder.null());
             return;
         }
-        if (value instanceof Uint8Array) {
-            this.#call(path, (builder) => builder.bytes(value));
+        if (value instanceof Uint8Array || isGenuineUint8Array(value)) {
+            const bytes = plainUint8Array(value, path, "a byte string");
+            this.#call(path, (builder) => builder.bytes(bytes));
             return;
         }
         if (value instanceof FlightboxUuid) {

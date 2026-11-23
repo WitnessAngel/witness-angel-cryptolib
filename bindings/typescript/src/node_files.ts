@@ -84,7 +84,8 @@ async function writeAll(handle: FileHandle, bytes: Uint8Array): Promise<void> {
  * `cause`), the sink write failure for the files (the file system error as `cause`), and those of the encryptor.
  */
 export async function encryptFileToCryptainer(parameters: EncryptFileParameters): Promise<EncryptedFiles> {
-    const [fs, path] = await Promise.all([import("node:fs/promises"), import("node:path")]);
+    // The parameters and the options are read once, before the first await: the file names, the payload file and
+    // the encryptor all follow that reading, whatever the caller changes afterwards (review of 2026-11-23)
     const { profile, inputPath, input, outputDirectory, basename } = parameters;
     if ((inputPath === undefined) === (input === undefined)) {
         throw invalidArgument("inputPath", "exactly one of inputPath and input is expected");
@@ -104,6 +105,11 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
         throw invalidArgument("readChunkSize", "a positive integer is expected");
     }
     const options = checkOptions(parameters.options);
+    const [fs, path] = await Promise.all([import("node:fs/promises"), import("node:path")]);
+    if (path.sep === "\\" && stem.includes(":")) {
+        // On Windows, `name:stream` would write an alternate data stream of a file `name`, not a file of its own
+        throw invalidArgument("basename", "a file name without a colon is expected on Windows");
+    }
     const cryptainerPath = path.join(outputDirectory, `${stem}.crypt.${options.documentFormat}`);
     const payloadPath = options.offloaded ? cryptainerPath + OFFLOADED_PAYLOAD_SUFFIX : null;
 
@@ -117,6 +123,8 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
     const created: string[] = [];
     const handles: FileHandle[] = [];
     let encryptor: CryptainerEncryptor | undefined;
+    let iterator: AsyncIterator<Uint8Array> | Iterator<Uint8Array> | undefined;
+    let iteratorDone = false;
     const openNew = async (outputPath: string): Promise<FileHandle> => {
         let handle: FileHandle;
         try {
@@ -163,9 +171,9 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
             source = input as AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
         }
 
-        encryptor = CryptainerEncryptor.create(profile, parameters.options);
+        encryptor = CryptainerEncryptor.createWithCheckedOptions(profile, options);
         const payloadHandle = payloadPath === null ? undefined : await openNew(payloadPath);
-        const iterator = Symbol.asyncIterator in source
+        iterator = Symbol.asyncIterator in source
             ? (source as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]()
             : (source as Iterable<Uint8Array>)[Symbol.iterator]();
         for (;;) {
@@ -173,11 +181,14 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
             try {
                 next = await iterator.next();
             } catch (error) {
+                // A source that threw is finished: it is not closed as well
+                iteratorDone = true;
                 throw new FlightboxError("INVALID_ARGUMENT", {
                     location: inputLocation, detail: "reading the payload failed", cause: error,
                 });
             }
             if (next.done === true) {
+                iteratorDone = true;
                 break;
             }
             const output = encryptor.encryptChunk(next.value);
@@ -201,6 +212,14 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
         return { cryptainerPath, payloadPath, finished };
     } catch (error) {
         encryptor?.close();
+        if (iterator !== undefined && !iteratorDone) {
+            // As a for-await loop left early does: the source releases what it holds (its file, its stream)
+            try {
+                await iterator.return?.();
+            } catch {
+                // The error that stopped the encryption is the one reported
+            }
+        }
         for (const handle of handles.splice(0)) {
             await handle.close().catch(() => undefined);
         }

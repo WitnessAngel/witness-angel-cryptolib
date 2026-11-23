@@ -1,0 +1,51 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[package]
+name = "wa_flightbox_ffi"
+description = "Native layer of the Java and Swift bindings of the Witness Angel flightbox encryptor: a C ABI and JNI entry points over the Rust library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+# The C ABI of include/wa_flightbox_ffi.h, used by the Swift layer (design D5)
+c-abi = []
+# The JNI entry points registered on org.witnessangel.flightbox.NativeBridge, used by the Java wrapper (design D10)
+jni = ["dep:jni"]
+# Test builds only (design D8): deterministic creation, a panic entry point, live object counters and the marker
+# string, on each edge enabled. Release builds are checked to lack it (build_native_libraries.sh).
+test-support = ["dep:wa_flightbox_backend_conformance"]
+
+[dependencies]
+# Both document formats, always (spec "Encryptor operations over the Rust library")
+wa_flightbox = { workspace = true, features = ["extended-json", "wa-cbor"] }
+wa_flightbox_backend_rustcrypto.workspace = true
+wa_flightbox_backend_conformance = { workspace = true, optional = true }
+zeroize.workspace = true
+# The operating system generator (design D8), at the version of reimplementations/rust/Cargo.lock
+getrandom = "=0.4.3"
+# Pinned exactly: an upgrade is a reviewed change of the JNI edge (design R4)
+jni = { version = "=0.22.4", optional = true, default-features = false }
+
+[dev-dependencies]
+wa_flightbox_backend_conformance.workspace = true
+serde_json = "1"
+
+# Task 3.11: a plain timing program, without a benchmark framework dependency
+[[bench]]
+name = "chunk_encryption_overhead"
+harness = false
+
+[lints]
+workspace = true

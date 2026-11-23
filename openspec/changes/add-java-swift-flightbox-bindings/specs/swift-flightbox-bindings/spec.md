@@ -52,7 +52,7 @@ The Swift layer SHALL take metadata as a recursive Swift enum with the cases nul
 
 #### Scenario: Keyword map rejected
 - **WHEN** the metadata holds the map `["$uuid": "0123"]`
-- **THEN** creation throws the invalid-profile error
+- **THEN** creation throws the decoding error, the Rust library refusing keyword maps as invalid WA-CBOR
 
 ### Requirement: Swift cryptainer files
 The Swift layer SHALL provide a helper creating a cryptainer file, and its payload file when offloaded, in a given directory URL from a given basename and a payload source, with the naming and ordering rules of sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification:

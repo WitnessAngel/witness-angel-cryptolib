@@ -12,6 +12,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 885177763,
@@ -32,6 +33,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 3930752499,
@@ -52,6 +119,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 641460961,
@@ -72,6 +140,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 2832162150,
@@ -92,6 +226,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 1786062801,
@@ -112,6 +247,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 1670675758,
@@ -132,6 +333,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 1331205785,
@@ -152,6 +354,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 2770100989,
@@ -172,6 +440,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 3393637400,
@@ -192,6 +461,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 4113479290,
@@ -212,6 +547,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 1985030521,
@@ -232,6 +568,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 377469111,
@@ -252,6 +654,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 2498844262,
@@ -272,6 +675,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 2096123559,
@@ -292,6 +761,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 523392257,
@@ -312,6 +782,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 464291632,
@@ -332,6 +868,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 733753959,
@@ -352,6 +889,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 2001363919,
@@ -372,6 +975,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 2184658996,
@@ -392,6 +996,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 2053033697,
@@ -412,6 +1082,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 1963698197,
@@ -432,6 +1103,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 4271151890,
@@ -452,6 +1189,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 3948166220,
@@ -472,6 +1210,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 2005791098,
@@ -492,6 +1296,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 1340178366,
@@ -512,6 +1317,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 2795218299,
@@ -532,6 +1403,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 3033684779,
@@ -552,6 +1424,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 285182789,
@@ -572,6 +1510,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 290907600,
@@ -592,6 +1531,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 793075110,
@@ -612,6 +1617,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 3719374675,
@@ -632,6 +1638,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 489469150,
@@ -652,6 +1724,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 1305396682,
@@ -672,6 +1745,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 1083711136,
@@ -692,6 +1831,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 4143654378,
@@ -712,6 +1852,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 1880649484,
@@ -732,6 +1938,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 326721468,
@@ -752,6 +1959,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 3376866881,
@@ -772,6 +2045,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 2677561746,
@@ -792,6 +2066,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 2110476435,
@@ -812,6 +2152,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": false,
   "seed": 2701128103,
@@ -832,6 +2173,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": false,
   "seed": 3924255139,
@@ -852,6 +2259,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "json",
   "offloaded": true,
   "seed": 2135714410,
@@ -872,6 +2280,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "json",
   "offloaded": true,
   "seed": 3016294888,
@@ -892,6 +2366,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": false,
   "seed": 4266159061,
@@ -912,6 +2387,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": false,
   "seed": 1614387582,
@@ -932,6 +2473,7 @@
   ],
   "metadata_cbor_base64": null,
   "metadata_name": null,
+  "metadata_description": null,
   "document_format": "cbor",
   "offloaded": true,
   "seed": 372184594,
@@ -952,6 +2494,72 @@
   ],
   "metadata_cbor_base64": "p2NyYXdEAAH+/2VlbXB0eaBlZmxhZ3OD9fT2aG5lZ2F0aXZlOwAAAP//////aHNlcXVlbmNlGCppZGV2aWNlX2lkZWZiLTA3bXJlY29yZGluZ191aWTYJVASNFZ4EjRCNII0EjRWeJq8",
   "metadata_name": "ascii",
+  "metadata_description": {
+   "type": "map",
+   "entries": [
+    {
+     "key": "device_id",
+     "value": {
+      "type": "text",
+      "value": "fb-07"
+     }
+    },
+    {
+     "key": "sequence",
+     "value": {
+      "type": "integer",
+      "value": "42"
+     }
+    },
+    {
+     "key": "negative",
+     "value": {
+      "type": "integer",
+      "value": "-1099511627776"
+     }
+    },
+    {
+     "key": "flags",
+     "value": {
+      "type": "array",
+      "items": [
+       {
+        "type": "boolean",
+        "value": true
+       },
+       {
+        "type": "boolean",
+        "value": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    {
+     "key": "recording_uid",
+     "value": {
+      "type": "uuid",
+      "value": "12345678-1234-4234-8234-123456789abc"
+     }
+    },
+    {
+     "key": "raw",
+     "value": {
+      "type": "bytes",
+      "base64": "AAH+/w=="
+     }
+    },
+    {
+     "key": "empty",
+     "value": {
+      "type": "map",
+      "entries": []
+     }
+    }
+   ]
+  },
   "document_format": "cbor",
   "offloaded": true,
   "seed": 3189390975,

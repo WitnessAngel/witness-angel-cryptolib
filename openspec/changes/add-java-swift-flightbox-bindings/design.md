@@ -2,7 +2,7 @@
 
 See proposal.md (Why) for the motivation, including the part that is an assumption, and the author's two decisions of 2026-11-22 that frame this change. Those decisions close two routes: Java, Kotlin or Swift reimplementations, and a Kotlin library. This design only settles how to do the bindings well.
 
-Facts marked **(verified)** were checked on 2026-11-22 against the source named. Facts marked **(verified by the obsolete change)** were checked the same day by `add-kotlin-swift-flightbox-bindings` and are reused as such. Facts marked **(unverified)** come from memory or from secondary sources, and task 1.2 re-checks them before they are relied on.
+Facts marked **(verified)** were checked on 2026-11-22 against the source named. Facts marked **(verified by the obsolete change)** were checked the same day by `add-kotlin-swift-flightbox-bindings` and are reused as such. Facts marked **(unverified)** come from memory or from secondary sources, and task 1.2 re-checks them before they are relied on. Facts marked **(checked 2026-11-23)** were re-checked by task 1.2 against the source named; "Implementation notes (2026-11-23)" at the end of Decisions lists every mark and its outcome.
 
 **The Rust library** (`reimplementations/rust/`, change `add-rust-flightbox-encryptor`, implemented, not archived; read in the worktree):
 - `wa_flightbox` is `no_std`, `#![forbid(unsafe_code)]`, and generic over a `CryptoBackend` trait. `wa_flightbox_backend_rustcrypto` is the pure-Rust default backend.
@@ -40,7 +40,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
   - `register_native_methods` is `unsafe fn`, and `native_method!` builds compile-time type-checked `NativeMethod`s;
   - `get_direct_buffer_address` is safe but returns a raw pointer, and `new_direct_byte_buffer` is `unsafe`;
   - `byte_array_from_slice` is safe;
-  - the `Env` array region and element functions are deprecated since 0.22.0, the replacements being on the array types **(their exact names are unverified)**.
+  - the `Env` array region and element functions are deprecated since 0.22.0, the replacements being on the array types: `JPrimitiveArray::get_region(&self, env, start, buf)`, `set_region(&self, env, start, buf)` and `len(&self, env)`, `Env::get_byte_array_region` carrying the note "use JByteArray::get_region instead" **(checked 2026-11-23: the jni 0.22.4 sources from crates.io, `src/objects/jprimitive_array.rs` and `src/env.rs`; Context7 has no entry for jni-rs)**.
 - **Foreign Function and Memory API**: final in JDK 22 (JEP 454) **(verified: openjdk.org)**. Android does not offer it: `developer.android.com/reference/java/lang/foreign/package-summary` returns 404 **(verified)**, and PanamaPort, a third-party reimplementation for Android 8.0 (API 26) and later, exists to fill that gap **(verified: its GitHub page)**.
 - **uniffi-bindgen-java** (IronCore Labs; verified: docs.rs for 0.5.2):
   - 0.5.2 of 2026-09-24, over UniFFI 0.32;
@@ -55,23 +55,23 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 
 **Android** (verified on developer.android.com unless noted):
 - `java.lang.ref.Cleaner` is API 33. `Reference.reachabilityFence` is API 28. The `reachabilityFence` API note states that enclosing every access in `synchronized (this)` blocks also ensures reachability.
-- NDK r30 (clang-r574158c, sysroots up to API 37) **(verified: the r30 changelog)**. Its NDK version string `30.0.16248370` comes from the obsolete change. The NDK minimum API has been 21 since r26, and the r30 changelog mentions no change **(unverified for r30, to be read in `meta/platforms.json`)**.
+- NDK r30 (clang-r574158c, sysroots up to API 37) **(verified: the r30 changelog)**. Its NDK version string `30.0.16248370` comes from the obsolete change. The NDK minimum API is 21 and the maximum 37 **(checked 2026-11-23: `meta/platforms.json` of the installed NDK, whose `source.properties` gives `Pkg.Revision = 30.0.16248370`)**.
 - 16 KB pages **(verified by the obsolete change)**:
   - apps targeting API 35 or higher must support them on 64-bit devices, and Google Play blocks non-compliant updates from 2027-02-01;
   - NDK r28 and later align to 16 KB by default, and the `GNU_RELRO` end must be aligned too;
   - AGP 8.5.1 or later packages libraries uncompressed and aligned.
 - AGP 9.5.1 (Gradle 9.6.0, JDK 17 to run) **(verified by the obsolete change)**.
 - Rust targets `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android` are tier 2 **(verified by the obsolete change)**.
-- `java.nio.file` is API 26 **(unverified, from memory)**, so a minSdk 24 library uses `java.io.File`.
+- `java.nio.file` is API 26 **(checked 2026-11-23: developer.android.com, the package reference)**, so a minSdk 24 library uses `java.io.File`.
 
 **Kotlin** (verified: kotlinlang.org "What's new in 2.1.0" and "Calling Java from Kotlin", through search results):
 - Since Kotlin 2.1.0, JSpecify nullness mismatches are errors by default.
 - Types in `@NullMarked` code are seen as non-null or nullable Kotlin types, not platform types.
-- Whether Kotlin needs the JSpecify JAR on the compile class path to read the annotations is **(unverified)**.
+- Whether Kotlin reads the JSpecify annotations of a library whose JSpecify dependency is `compileOnly` is **(checked 2026-11-23, unresolved)**: neither the Kotlin documentation nor jspecify.dev states it, and Spring's migration guidance makes JSpecify a transitive dependency of its JARs. D11 keeps the `api` dependency, and task 4.15 can settle the question by compiling the Kotlin check against a `compileOnly` variant.
 
 **Apple** (verified: developer.apple.com "SDKs and system requirements", and the GitHub runner-images README):
 - Xcode 27.2 is the latest stable release (Swift 6.4), with deployment targets iOS 15–27 and macOS 12–27. Xcode 26.x (Swift 6.2 to 6.3) supports iOS 15 and macOS 11 and later.
-- `macos-26` (arm64, also `macos-latest`) has Xcode 26. Xcode 27 is a preview image (`xcode-27`).
+- `macos-26` (arm64, also `macos-latest`) has Xcode 26, 26.6 by default **(checked 2026-11-23: the `actions/runner-images` readme of the macos-26 image, its 20260729 release notes and issue 14344, which switched the default from 26.5 to 26.6)**. Xcode 27 is a preview image (`xcode-27`).
 - `ubuntu-24.04-arm` and `windows-11-arm` runners exist.
 - App Store uploads must target iOS 13 or later since 2026-09-09, and iOS 15 from April 2027 **(secondary source: MacObserver)**.
 - Rust Apple targets respect `IPHONEOS_DEPLOYMENT_TARGET` and `MACOSX_DEPLOYMENT_TARGET` **(verified by the obsolete change)**.
@@ -79,7 +79,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 **Other tools**:
 - cbindgen 0.29.4 (2026-06-09, MPL-2.0, MSRV 1.74) **(verified: crates.io API)**.
 - `getrandom` 0.4.3, the version in the Rust `Cargo.lock`, uses the `getrandom` system call or `/dev/urandom` on Android, `CCRandomGenerateBytes` on iOS and `getentropy` on macOS **(verified by the obsolete change)**.
-- JSpecify 1.0.0, Apache-2.0 **(unverified, from memory)**.
+- JSpecify 1.0.0 (July 2024), Apache-2.0 **(checked 2026-11-23: jspecify.dev and central.sonatype.com, which also list 1.0.1)**.
 
 ## Goals / Non-Goals
 
@@ -146,7 +146,7 @@ Confidence: high (about 90%) that JNI is right for Android. About 80% that Rust 
 | Limits as options | run-time values (`EncryptorLimits`) | compile-time macros: one build per set of limits |
 | Toolchain on Android and Apple | rustup targets and the NDK linker; Xcode for the XCFramework | the NDK's CMake and Xcode natively; Mbed TLS fetched at configure time, or vendored |
 | Crypto backend in release | RustCrypto: pure Rust, constant-time software AES (fixsliced) | Mbed TLS 3.6 (Apache-2.0 or GPL-2.0+), mlkem-native |
-| Binary size per ABI (estimate, **unverified**) | about 0.5 to 1 MB stripped, with `std` and `jni` | about 0.15 to 0.3 MB |
+| Binary size per ABI (measured on `arm64-v8a` on 2026-11-23, task 3.9) | 766,848 bytes stripped, with `std` and `jni` | 189,960 bytes stripped (Mbed TLS backend, no JNI glue) |
 | Parity | byte-identical to C under the deterministic generator (tested) | byte-identical to Rust (tested) |
 | Allocation failure | small allocations abort (as an app's own Java or Swift code would) | always reported |
 
@@ -181,7 +181,7 @@ Confidence: about 85%.
 
 The crate `wa_flightbox_ffi` (`crate-type = ["cdylib", "staticlib", "rlib"]`) has three modules:
 - **`binding_core`** (no `unsafe`, `#![deny(unsafe_code)]` at the crate root):
-  - `Profile` wraps an `Arc<DeviceProfile>`;
+  - `Profile` wraps an `Arc<DeviceProfile>` (implemented as `LoadedProfile`, without `Arc`: the encryptor keeps no reference to the profile, see Implementation notes);
   - `Encryptor` wraps a `Mutex<State>`, `State` being `Open { encryptor, pending_output }`, `Finished { remaining_payload, cryptainer }` or `Failed`;
   - the OS hooks (D8), the error mapping (D9) and the metadata decoding (D12).
 
@@ -302,7 +302,7 @@ Changed from the obsolete change: the release check. JNI methods registered with
   A forgotten encryptor is therefore wiped at the next creation after it has been collected, or never, if none follows. The documentation says that `close()` (try-with-resources, `use {}`) is required for prompt wiping.
 
   Rejected:
-  - `Object.finalize()`, deprecated for removal since JDK 18 (JEP 421, **unverified**);
+  - `Object.finalize()`, deprecated for removal since JDK 18 (JEP 421, **checked 2026-11-23: openjdk.org/jeps/421**);
   - `Cleaner` behind an API-level check: two code paths for a safety net;
   - no safety net at all: native memory leaks with secrets in it.
 - **References.** No global reference other than the cached classes. Local references are bounded per call, since the windowed copy reuses one scratch buffer.
@@ -320,7 +320,7 @@ Changed from the obsolete change: the release check. JNI methods registered with
     2. `System.loadLibrary`;
     3. the resource `org/witnessangel/flightbox/native/<os>-<arch>/<file>` from the desktop natives JAR, extracted into `Files.createTempDirectory` (mode 0700 on POSIX) and loaded with `System.load`.
   - The extraction path uses `java.nio.file`, which Android lint flags above minSdk. It is never reached on Android, so the lint suppression is local and commented (Java spec, "Java language level and platform APIs").
-  - The host tools' launch scripts pass `--enable-native-access=ALL-UNNAMED`. Whether JDK 17 accepts that option is **(unverified)**. Task 1.2 checks it, and otherwise the scripts pass it on JDK 22 and later only.
+  - The host tools' launch scripts pass `--enable-native-access=ALL-UNNAMED`. JDK 17 accepts that option, which JEP 412 (JDK 17) introduced with the value `ALL-UNNAMED` **(checked 2026-11-23: openjdk.org/jeps/412; JDK 21 accepted it in the smoke run of task 3.3)**. JDK 11, on which the JVM tests also run, predates the option, so the scripts pass it on JDK 17 and later only.
 
 ### D11. The Java API
 
@@ -448,7 +448,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   The AAR carries the wrapper's classes itself, rather than depending on the JAR, so that a local AAR works alone without Maven metadata. Both are built from one source set, never two copies.
 - **No desktop natives.** The AAR contains no desktop native library, which would end up in APKs.
 - **The ABIs.** `x86` is dropped, as in the obsolete change (Open Question 6).
-- **Native builds.** `build_native_libraries.sh` calls `cargo build --release --features jni` for each Android target, with the NDK's clang as the linker (`CARGO_TARGET_<TRIPLE>_LINKER`) and `-C link-arg=-Wl,-z,max-page-size=16384` in explicit `RUSTFLAGS`. It does not use cargo-ndk, to spare a tool.
+- **Native builds.** `build_native_libraries.sh` calls `cargo build --release --features jni` for each Android target, with the NDK's clang as the linker (`CARGO_TARGET_<TRIPLE>_LINKER`) and `-C link-arg=-Wl,-z,max-page-size=16384` in explicit `RUSTFLAGS`, plus `-z common-page-size=16384`, without which lld ends `GNU_RELRO` on a 4 KB boundary (Implementation notes). It does not use cargo-ndk, to spare a tool.
 - **Alignment check.** A Gradle task wired into `check` runs `llvm-readelf -l` on every packaged 64-bit library, requiring LOAD alignment `2**14` and a 16 KB-aligned `GNU_RELRO` end. There is no third-party native library to check, since there is no JNA.
 - **minSdk 24 (Android 7.0)** is an assumption (Open Question 6). Nothing in the native layer needs more, the wrapper avoids API 26+ calls, and the floor is set by keeping the instrumented tests on an API 24 emulator.
 
@@ -471,8 +471,8 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 - **Privacy manifest.** It declares no tracking and no collected data. Task 5.6 audits the linked symbols against Apple's required-reason APIs: whether `std` or the file helper use `stat` or file timestamps is **(unverified)**.
 
 **Size and reproducibility:**
-- **Binary size** is **(unverified)**, estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"`, LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measures and records the sizes, and compares them with a C library build for the same ABI (D3).
-- **Reproducible builds.** The toolchains are pinned (`rust-toolchain.toml`, the NDK version, the Xcode version in CI), with `--remap-path-prefix` for the workspace and the cargo home, `SOURCE_DATE_EPOCH` and `codegen-units = 1`. The spec requires reproducible native libraries, not reproducible AARs, JARs or XCFrameworks, whose archive metadata depend on Gradle and Xcode. Whether rustc's `ar` archives are deterministic on Apple targets is **(unverified)**; task 3.10 checks it with a double build.
+- **Binary size** was estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"`, LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measured 0.50 to 0.84 MiB per Android ABI, against 0.18 MiB for a C library build on `arm64-v8a` (Implementation notes, and the table in `bindings/README.md`).
+- **Reproducible builds.** The toolchains are pinned (`rust-toolchain.toml`, the NDK version, the Xcode version in CI), with `--remap-path-prefix` for the workspace and the cargo home, `SOURCE_DATE_EPOCH` and `codegen-units = 1`. The spec requires reproducible native libraries, not reproducible AARs, JARs or XCFrameworks, whose archive metadata depend on Gradle and Xcode. Whether rustc's `ar` archives are deterministic on Apple targets is **(unverified: no macOS host was available on 2026-11-23)**; task 3.10 checks it with a double build. The build script builds from a staged copy of the sources, since `--remap-path-prefix` alone left the Android libraries dependent on the checkout directory (Implementation notes).
 
 ### D16. Tests, golden cases, and the Java host tools in the interop suite
 
@@ -498,7 +498,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   - For Java, the CLI tests and the cryptainer tests driven through the CLI already do this.
   - For Swift, and for the Android instrumented tests, the tests write cryptainers created with OS randomness into the directory named by `WA_BINDING_OUTPUTS_DIR`, with a `manifest.json` listing the cryptainer files, the optional payload files and the SHA-256 of each expected payload. The pytest check `bindings/tests/test_binding_outputs_decryption.py`, shared with the WebAssembly bindings, decrypts them with the corpus key pools under strict validation.
 - **Device tests.**
-  - Android instrumented tests run on an x86_64 emulator with an API 24 image and with a 16 KB page image of the latest stable API level (at least API 35; task 1.2 checks which images exist), plus the R8 release test app.
+  - Android instrumented tests run on an x86_64 emulator with an API 24 image and with a 16 KB page image of the latest stable API level (at least API 35), plus the R8 release test app. The 16 KB images are `system-images;android-35;google_apis_ps16k;x86_64`, the same for android-36, and 37.1 and 37.2 images that exist only with 16 KB pages; the API 35 image is reported to crash at random and the API 37 ones to be unstable in CI, so API 36 is the one to use **(checked 2026-11-23 through web search results: developer.android.com, the 16 KB page size guide, and reports in the issues of `ReactiveCircus/android-emulator-runner`; task 4.13 confirms it by running the image)**.
   - iOS tests run on a simulator through `xcodebuild test`, and an arm64 device build is linked.
   - A manual test on one physical phone of each platform is listed (task 7.4).
 
@@ -508,7 +508,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 - **Gradle.**
   - Gradle 9.6 with AGP 9.5.1, versions in a version catalog with dependency locking.
   - JDK 17 runs Gradle.
-  - The JVM tests run on JDK 11 and on JDK 25 (the current LTS, **unverified**) through Gradle toolchains.
+  - The JVM tests run on JDK 11 and on JDK 25 through Gradle toolchains. JDK 25 is the current LTS, generally available since 2025-09-16, JDK 27 of 2026-09 not being an LTS release **(checked 2026-11-23: openjdk.org/projects/jdk/25, and web search results for the LTS status)**.
 - **tox `java_flightbox`** (Linux, macOS or Windows), which does not need the Android SDK:
   1. the Rust FFI tests;
   2. the header freshness check, when cbindgen is installed;
@@ -524,7 +524,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
     - `cargo deny`, the lockfile comparison, the `unsafe` placement check, Miri, and cbindgen 0.29.4 installed with `--locked` for the header check;
     - the tox environment;
     - the AAR build with the alignment, `NewApi` and release-marker checks;
-    - the emulator tests on API 24 and on the latest stable 16 KB image (emulator action version **unverified**);
+    - the emulator tests on API 24 and on the latest stable 16 KB image, through `reactivecircus/android-emulator-runner` v2.38.0, which accepts the target `google_apis_ps16k` since v2.35.0 **(checked 2026-11-23: the action's GitHub releases and readme)**;
     - the R8 test app;
     - the JVM tests under `-Xcheck:jni`.
   - `java-flightbox-hosts`, a matrix over `ubuntu-24.04-arm`, `macos-26` and `windows-latest`: the host native build and the JVM tests, which checks the loader and the libraries on each desktop platform.
@@ -546,7 +546,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 - **Dependencies.**
   - `jni`, `getrandom` and the RustCrypto crates are MIT or Apache-2.0.
   - JSpecify is Apache-2.0. Apache-2.0 is compatible with GPL-3.0, which "or later" allows, as `deny.toml` already notes.
-  - cbindgen (MPL-2.0) is a build tool whose output, the header, is not a derivative of it **(unverified legal reading)**.
+  - cbindgen (MPL-2.0) is a build tool whose output, the header, is not a derivative of it **(unverified legal reading: a legal question for the author, with Open Question 3, which no technical check settles)**.
   - No LGPL or MPL code is linked, since there is no JNA and no UniFFI.
 
 This change only states the situation, in the READMEs. The author decides (Open Question 3).
@@ -604,6 +604,170 @@ What it does not guarantee:
 - **Forgotten encryptors.** An encryptor that is never closed is wiped only after collection and a later creation, or never.
 - **Process memory.** Swapping, core dumps and memory compression are not controlled by the library, as for every implementation (§8 of the encryptor specification).
 - **Public data.** The profile, the metadata and every output are public data by the specification. The metadata is in clear in the cryptainer.
+
+### Implementation notes (2026-11-23)
+
+These notes cover tasks 1.1 to 3.11: the crate `wa_flightbox_ffi` in `bindings/rust_ffi/`, the golden case extension and the native build script. Where the implementation departs from a decision above, the decision is kept and this list says what was done instead, and why.
+
+**Task 1.1: the Rust library at `a1692f8`.** Every item listed in Context was found. Points that the list leaves open:
+- `CryptainerEncryptor::create` and `create_offloaded` take `hooks: &mut dyn PlatformHooks`. The binding core therefore has one creation function, which receives either the operating-system hooks or `DeterministicHooks`, without a generic parameter.
+- `CryptainerEncryptor<B, S>` has no lifetime parameter, so it keeps no reference to the `DeviceProfile` it was created from.
+- `finalize(self)` returns `Result<FinishedCryptainer>`, whose `write_cryptainer(&self, &mut impl OutputSink)` writes the document.
+- **Finding in the Rust library, not fixed here**, since its crates are outside this change. The doc comment of `decode_document_from_cbor` (`wa_flightbox/src/encoding/wacbor_subprofile_decoder.rs`, line 277) gives `ErrorKind::InvalidProfile` for Extended JSON keyword maps. The decoder returns `ErrorKind::DecodingError` (line 174), as the C library does. The specs of this change follow the code: the keyword map scenarios of the ffi and Swift specs expect the decoding error.
+
+**Task 1.2.** Each fact that was checked carries its source in place, marked **(checked 2026-11-23)**: in Context, D3, D10, D15, D16 and D17. The marks that remain, each with its reason:
+- whether Kotlin reads JSpecify annotations from a `compileOnly` dependency: no documentation states it; task 4.15 can settle it;
+- whether `std` or the file helper use `stat` or file timestamps (D15, privacy manifest): task 5.6, on macOS;
+- whether Apple static archives are deterministic (D15): no macOS host was available, so task 3.10 stays open for them;
+- the JVM start-up estimate (D16): task 6.4 measures it;
+- the legal readings of D18: they are questions for the author.
+
+**Task 1.3.** No answer from the author was received, so the assumptions recorded under Open Questions stand. The native layer uses those of question 6:
+- Android API 24, through the NDK drivers `aarch64-linux-android24-clang`, `armv7a-linux-androideabi24-clang` and `x86_64-linux-android24-clang`;
+- no `x86` ABI;
+- `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `MACOSX_DEPLOYMENT_TARGET=12.0`;
+- the desktop platforms of D15.
+
+Questions 1, 4 and 5 concern the Java layer (groups 4 to 6) and change nothing in the crate.
+
+**D5 and task 2.4: no `Arc`.** The encryptor keeps no reference to the profile (task 1.1), so `LoadedProfile` holds the `DeviceProfile` and its `EncryptorLimits` by value, and the edges box it. An encryptor outlives its profile without shared ownership. The unit test `a_profile_released_before_its_encryptor_is_not_needed`, and the C ABI test `a_profile_released_before_its_encryptor`, cover that order. The ffi spec does not mention `Arc`, so it is unchanged.
+
+**D7: the pull model.**
+- The offloaded payload sink is a `PayloadCiphertextQueue`, an `Arc<Mutex<Vec<u8>>>` that the library encryptor writes to as its sink, and that the binding core drains into the output of each call.
+- A queue buffer of more than 1 MiB is released after the call rather than kept, so that one large chunk does not pin its output's memory for the encryptor's lifetime.
+- A unit test over 64 MiB checks that the pending output stays bounded.
+
+**D7 and secret hygiene: the scratch buffer.**
+- The buffer is 64 KiB, a `Zeroizing<Box<[u8]>>` allocated at the first copied chunk.
+- After each copied call, only its first `min(chunk length, 64 KiB)` bytes are wiped, since a call writes nothing beyond them. `Zeroizing` wipes the whole buffer on release, in every state.
+- Wiping all 64 KiB after each call cost 10.0 % at 4 KiB chunks in the benchmark of task 3.11. The partial wipe costs 1.7 %.
+- The spec's requirement, a buffer holding only zeros when the call returns, still holds: the test-support native `scratchBufferHoldsOnlyZeros` checks the whole buffer.
+
+**D7 and D9: the C ABI conventions,** as documented in `c_abi.rs` and the header:
+- Every function returns an `int32_t` status with the values of `wa_status_t`, except the release functions and the constant getters.
+- A null handle gives the invalid-argument status, and releasing a null handle does nothing.
+- A byte input is a pointer and a length. A null pointer with length 0 is empty; a null pointer with any other length gives the invalid-argument status.
+- `wa_ffi_encryptor_create` takes `has_metadata`. When it is false, `metadata_cbor` must be null with length 0, and anything else gives the invalid-argument status. This distinguishes "no metadata" from metadata given as empty bytes, which is invalid WA-CBOR.
+- Byte outputs are lent, the pointer being null when the length is 0. Chunk outputs stay valid until the next call on the encryptor; `finish` outputs stay valid until release.
+- A failed load or creation writes the error location into `error_location`, when it is not null, NUL-terminated and truncated to `error_location_capacity`. A successful one writes an empty string.
+- The limits and options are passed as structs by value, `wa_ffi_encryptor_limits_t` and `wa_ffi_encryptor_options_t`, whose defaults come from `wa_ffi_default_encryptor_limits()` and `wa_ffi_default_encryptor_options()`.
+- The test-support functions are declared under `#if defined(WA_FFI_TEST_SUPPORT)`:
+  - `wa_ffi_test_encryptor_create_deterministic`, with a seed and a start time;
+  - `wa_ffi_test_encryptor_trigger_panic`;
+  - `wa_ffi_test_live_profile_count` and `wa_ffi_test_live_encryptor_count`;
+  - the macro `WA_FFI_TEST_DEFAULT_START_TIME`.
+
+**D9: panic output.** A caught panic still prints its message to the standard error stream ("thread ... panicked at ..."), from the default panic hook. The crate does not replace the hook, which belongs to the application. On Android the standard error stream goes nowhere unless redirected.
+
+**D10: the native methods.** All are `static`. The Java names are the lowerCamelCase forms of the Rust function names, which `native_method!` derives. `NativeBridge` (`org/witnessangel/flightbox/NativeBridge`):
+
+| Method | JNI signature | Behaviour |
+|---|---|---|
+| `loadProfile(byte[] profileCbor, int maxKeyCipherNestingDepth, int maxCborNestingDepth, int maxRsaModulusBits)` | `([BIII)J` | a profile handle |
+| `releaseProfile(long profileHandle)` | `(J)V` | 0 does nothing |
+| `createEncryptor(long profileHandle, byte[] metadataCbor, int documentFormat, int payloadProcessingSliceSize, boolean offloaded)` | `(J[BIIZ)J` | an encryptor handle; `metadataCbor` null for no metadata |
+| `encryptChunkFromArray(long encryptorHandle, byte[] chunk, int offset, int length)` | `(J[BII)[B` | copied in windows of at most 64 KiB |
+| `encryptChunkFromDirectBuffer(long encryptorHandle, ByteBuffer chunk, int position, int length)` | `(JLjava/nio/ByteBuffer;II)[B` | read in place; a heap buffer gives the invalid-argument status |
+| `finishEncryptor(long encryptorHandle)` | `(J)[B` | the remaining payload ciphertext |
+| `finishedCryptainer(long encryptorHandle)` | `(J)[B` | the cryptainer document, after `finishEncryptor` |
+| `releaseEncryptor(long encryptorHandle)` | `(J)V` | 0 does nothing; wipes in every state |
+| `statusName(int status)` | `(I)Ljava/lang/String;` | `WA_STATUS_...`, null for an unknown value |
+| `statusDescription(int status)` | `(I)Ljava/lang/String;` | null for an unknown value |
+| `cryptainerSuffix(int documentFormat)` | `(I)Ljava/lang/String;` | `.crypt.json` or `.crypt.cbor`, null for an unknown value |
+| `offloadedPayloadSuffix()` | `()Ljava/lang/String;` | `.payload` |
+| `defaultEncryptorLimits()` | `()[I` | `[8, 64, 4096]` |
+| `defaultEncryptorOptions()` | `()[I` | `[1, 4096]`: document format code, slice size |
+| `buildInformation()` | `()Ljava/lang/String;` | JSON: `library`, `version`, `backend`, `document_formats`, `edges`, `test_support` (plus `test_support_marker` in test builds) |
+
+Rules shared by these methods:
+- Document format codes are 1 (Extended JSON) and 2 (WA-CBOR), as in the C header.
+- Byte outputs are new arrays, or null when empty.
+- A zero handle, a null array, a negative value or a range outside the array gives the invalid-argument status, before the encryptor is touched.
+- Errors are thrown as `FlightboxException(int status, String location)`. A JNI failure, such as a failed array allocation with no exception pending, is thrown with the internal-error status and an empty location.
+
+`NativeTestSupportBridge` (`org/witnessangel/flightbox/NativeTestSupportBridge`) is registered by test-support builds when the class is present:
+
+| Method | JNI signature |
+|---|---|
+| `createDeterministicEncryptor(long profileHandle, byte[] metadataCbor, int documentFormat, int payloadProcessingSliceSize, boolean offloaded, long seed, long startTime)` | `(J[BIIZJJ)J`; the seed is the bit pattern of the unsigned 64-bit seed, the start time a non-negative count of ten-thousandths of a second |
+| `triggerPanic(long encryptorHandle)` | `(J)V` |
+| `liveProfileCount()`, `liveEncryptorCount()` | `()J` |
+| `scratchBufferLength(long encryptorHandle)` | `(J)I`; 0 before the first copied chunk and once the encryptor is no longer open |
+| `scratchBufferHoldsOnlyZeros(long encryptorHandle)` | `(J)Z` |
+
+**D10: load failures.**
+- When `FlightboxException` or `NativeBridge` is missing, or the constructor or a method does not match, `JNI_OnLoad` leaves a `NoClassDefFoundError` or a `NoSuchMethodError` pending and returns `JNI_ERR`.
+- HotSpot (JDK 21, the Android Studio runtime) then throws that error from `System.load`. With a mismatched declaration the error was `java.lang.NoSuchMethodError: Method org.witnessangel.flightbox.NativeBridge.encryptChunkFromArray(J[BII)[B not found`.
+- ART's behaviour in the same case is not checked yet. Task 4.13 checks it.
+
+**Task 3.3 and 3.4: the JVM smoke check.** The Java tests of groups 4 to 7 do not exist yet. A scratch program without Gradle (`javac` and `java` of JDK 21, `-Xcheck:jni`) exercised both edges and printed no JNI warning:
+- 37 checks passed with a test-support library;
+- 31 checks passed with a release library, the test-support natives being unbound;
+- the load failure above occurred with a mismatched `NativeBridge`.
+
+**D15: 16 KB alignment.** With only `-z max-page-size=16384`, lld aligned every LOAD segment to `2**14` but ended `GNU_RELRO` at `0xbe000`, a 4 KB boundary. `-z common-page-size=16384` moves the end to `0xc0000`, and the build script passes both. The alignment check of the script failed on the first library and passes on the second.
+
+**D15 and task 3.10: reproducibility.**
+- With `--remap-path-prefix` alone, two Android release builds from copies of the sources in two directories differed for all three ABIs, and two builds from one directory were identical.
+- The cause was the one that the WebAssembly bindings found (their D7). Cargo hashes the absolute path of a path dependency outside the workspace root into the crate's `-C metadata`, and under LTO that changes the code.
+- `build_native_libraries.sh` therefore builds from a staged copy of the sources, laid out as in the repository, under a generated workspace manifest at its root (`target/native-staged-workspace/`). The copy is mapped to the same prefix as the repository.
+- Two release builds in directories of different depths then gave identical libraries, with no path of the build machine in them. The SHA-256 digests began with `1078c0ef24d59594` (arm64-v8a), `3acd941864246cce` (armeabi-v7a) and `a5902f83f5bb4f1c` (x86_64), with `SOURCE_DATE_EPOCH=1795392000`.
+- The subcommand `build_native_libraries.sh check-reproducibility [--android] [--desktop] [--apple]` makes the same comparison, for CI and for the Apple libraries on macOS. Run with `--android` on Windows, it passed for the three libraries.
+
+**Task 3.9: sizes.** The sizes are in bytes, from the release profile (`opt-level = "s"`, LTO, one codegen unit, `strip = "symbols"`) built from the staged workspace. They are recorded in `bindings/README.md`.
+- Release libraries: arm64-v8a 766,704, armeabi-v7a 528,588 and x86_64 876,624.
+- Desktop libraries: windows-x86_64 653,824 and linux-x86_64 855,904, the latter built in WSL (Ubuntu 24.04), where `check-reproducibility --desktop` also passed.
+- The C library for arm64-v8a is 189,960 bytes. It was built with Mbed TLS 3.6.8 and mlkem-native (`WA_LIBRARY_ONLY=ON`, `MinSizeRel`, NDK r30, API 24), linked into a stripped shared library with `--whole-archive` of `libwa_flightbox.a` and `--gc-sections`, with the same page size flags. It has no JNI glue and no operating-system hooks.
+- The Rust library is therefore about four times larger, at 0.73 MiB. That is well below the 2 MB threshold of D3, which stands.
+
+**Task 3.11: the benchmark.**
+- `cargo bench --bench chunk_encryption_overhead` encrypts 64 MiB, 7 runs, and compares three paths:
+  - the Rust library directly, into a counting sink;
+  - the binding core in place;
+  - the binding core through the copied path.
+- It ran on Windows (AMD Ryzen 7 7700X), offloaded, with the default options (Extended JSON, 4096-byte slices). Each figure is the best of the 7 runs.
+- Figures in MiB/s for the library, and the overhead of the two binding paths against it:
+
+| Profile | Chunk | Library | In place | Copied |
+|---|---|---|---|---|
+| `empty_plaintext_signatures` (one `AES_CBC` layer) | 4 KiB | 537.0 | +0.6 % | +3.1 % |
+| | 64 KiB | 534.7 | +0.8 % | +3.6 % |
+| | 1 MiB | 536.1 | +1.6 % | +3.8 % |
+| `nested_all_layer_kinds` | 4 KiB | 210.5 | +0.5 % | +1.7 % |
+| | 64 KiB | 208.9 | +0.1 % | +1.0 % |
+| | 1 MiB | 210.9 | +2.1 % | +1.5 % |
+
+- Every overhead is below the 5 % expected at 64 KiB.
+- The copied path costs one memcpy and one partial wipe per chunk. Its relative cost is highest over the fastest profile.
+
+**D16 and task 3.7: `metadata_description`.**
+- The field is `null` for the 24 cases without metadata. Every other field and case of `cases.json` is unchanged, and the committed cases regenerated byte-identically before the field was added.
+- A description is a JSON object with a `type` and, by type:
+  - `null`;
+  - `boolean`, with `value`;
+  - `integer`, with `value` as a decimal string, so that 64-bit values survive JSON readers;
+  - `text`, with `value`;
+  - `bytes`, with `value` in base64;
+  - `uuid`, with `value` in canonical text form;
+  - `array`, with `items`;
+  - `map`, with `entries`, a list of `{"key": text, "value": description}` in the order of the Python dictionary, the encoders sorting the keys.
+- The freshness test builds the tree of each description, encodes it with wacryptolib's `dump_to_cbor_bytes`, and compares the result with `metadata_cbor_base64`, for the 24 cases with metadata.
+
+**Spec corrections, in `specs/rust-flightbox-ffi/spec.md` and `specs/swift-flightbox-bindings/spec.md`:**
+- An unknown `device_profile_format` is reported with the location `device_profile_format`, not an empty location, as the Rust library does.
+- The missing-public-key scenario names the shared sample `missing_public_key_in_shard` and its real location, `cryptoconf.payload_cipher_layers[1].key_cipher_layers[1].key_shared_secret_shards[1].key_cipher_layers[0]`, so that the tests of every layer use a shared sample.
+- A keyword map in metadata gives the decoding error, the Rust decoder refusing it as invalid WA-CBOR, as the C library does (task 1.1).
+
+**Task 2.1: `cargo deny`.**
+- `deny.toml` is the embedded policy unchanged. `cargo-deny 0.22.0 --all-features check` passes: advisories, bans, licences and sources.
+- It reports two warnings:
+  - two versions of `syn`, 2.0 for `thiserror` 2.0.21 and 3.0 for the `jni` macros;
+  - the ISC licence being allowed but not used.
+- As in the Rust workspace, the licences of development dependencies (`serde_json`, `wa_flightbox_backend_conformance`) are not checked.
+
+**Linux.**
+- In WSL (Ubuntu 24.04, x86_64), the crate built and its tests passed with each feature set.
+- Clippy found three `unsafe` blocks without a `SAFETY` comment, and an unevenly grouped literal, in the allocator of the test `secret_wiping_on_release`. They are fixed, without a change of behaviour.
 
 ## Risks / Trade-offs
 

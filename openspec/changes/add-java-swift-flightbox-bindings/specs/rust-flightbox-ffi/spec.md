@@ -83,7 +83,7 @@ The FFI layer SHALL offer a JVM native interface, used only by the Java wrapper 
 
 #### Scenario: Error raised as the wrapper exception
 - **WHEN** a profile whose `device_profile_format` is unknown is loaded through the JVM native interface
-- **THEN** the wrapper's exception is raised with the unsupported-format status and an empty location, and no other exception is pending
+- **THEN** the wrapper's exception is raised with the unsupported-format status and the location `device_profile_format`, and no other exception is pending
 
 ### Requirement: Operating-system randomness and clock
 In every build, the FFI layer SHALL take all randomness of a cryptainer from the cryptographically secure generator of the operating system, and the clock from the system wall clock, through the platform hooks of the Rust library. The public interfaces of a release build SHALL NOT let the caller supply randomness, a seed or a clock. A failure of the operating-system generator SHALL abort the creation with the randomness error, without falling back to another source and without returning any output.
@@ -128,8 +128,8 @@ Every fallible operation SHALL report failures with one documented set of catego
 A Rust panic during an operation SHALL be reported as the internal error, and the encryptor concerned SHALL then refuse every further operation. Release builds of the native library SHALL be compiled so that panics can be caught at the boundary. An allocation failure that the Rust library does not report as an error MAY abort the process, which the documentation SHALL state.
 
 #### Scenario: Missing public key
-- **WHEN** a profile whose second key cipher layer of the first payload layer references a trustee without public key entry is loaded
-- **THEN** the error has the missing-public-key category, the status name `WA_STATUS_MISSING_PUBLIC_KEY` and the location `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`
+- **WHEN** the device profile sample `missing_public_key_in_shard` of the shared test vectors, whose key cipher layer inside the second shard of the second key cipher layer of the second payload layer references a trustee without public key entry, is loaded
+- **THEN** the error has the missing-public-key category, the status name `WA_STATUS_MISSING_PUBLIC_KEY` and the location `cryptoconf.payload_cipher_layers[1].key_cipher_layers[1].key_shared_secret_shards[1].key_cipher_layers[0]`
 
 #### Scenario: Every category mapped
 - **WHEN** an error of each category of the Rust library is converted to the FFI error set
@@ -151,7 +151,7 @@ An encryptor SHALL accept chunks until it is finalized, and SHALL be finalized a
 - **THEN** the second call fails with the wrong-state error and returns no bytes
 
 ### Requirement: Cryptainer metadata at the boundary
-The FFI layer SHALL take metadata as WA-CBOR bytes, or none, decoded by the Rust library within the device profile sub-profile and its nesting limit. Decoded metadata SHALL be checked by the rules of the Rust library before any random draw: a map at the top, no single-key map whose key is an Extended JSON keyword, the nesting limit.
+The FFI layer SHALL take metadata as WA-CBOR bytes, or none, decoded by the Rust library within the device profile sub-profile and its nesting limit. Metadata SHALL be checked by the rules of the Rust library before any random draw: its decoder refuses a single-key map whose key is an Extended JSON keyword as invalid WA-CBOR, as the C library does, and creation requires a map at the top and applies the nesting limit at the depth of metadata in cryptainers.
 
 #### Scenario: Metadata in the cryptainer
 - **WHEN** a cryptainer is created with metadata encoding `{"device_id": "fb-07", "sequence": 42, "session": UUID}` and one `RSA_OAEP` layer
@@ -159,7 +159,7 @@ The FFI layer SHALL take metadata as WA-CBOR bytes, or none, decoded by the Rust
 
 #### Scenario: Keyword map rejected
 - **WHEN** the metadata holds the map `{"$uuid": "0123"}`
-- **THEN** creation fails with the invalid-profile error before any random draw
+- **THEN** creation fails with the decoding error before any random draw
 
 #### Scenario: Metadata outside the sub-profile
 - **WHEN** the metadata holds a float

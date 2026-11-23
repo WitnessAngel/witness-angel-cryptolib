@@ -69,3 +69,39 @@ def test_comparison_names_the_changed_case():
     cryptainer[len(cryptainer) // 2] ^= 0x01
     edited[3]["cryptainer_base64"] = generate_golden_cases.encode(bytes(cryptainer))
     assert compare_cases(cases, edited) == ["case %s: field cryptainer_base64 differs" % cases[3]["name"]]
+
+
+def _build_metadata_tree(description):
+    """The Python metadata tree of a metadata_description node, for wacryptolib's encoder."""
+    import uuid
+
+    node_type = description["type"]
+    if node_type == "null":
+        return None
+    if node_type in ("boolean", "text"):
+        return description["value"]
+    if node_type == "integer":
+        return int(description["value"])
+    if node_type == "bytes":
+        return generate_golden_cases.base64.b64decode(description["base64"])
+    if node_type == "uuid":
+        return uuid.UUID(description["value"])
+    if node_type == "array":
+        return [_build_metadata_tree(item) for item in description["items"]]
+    if node_type == "map":
+        return {entry["key"]: _build_metadata_tree(entry["value"]) for entry in description["entries"]}
+    raise AssertionError("unknown node type %r" % node_type)
+
+
+def test_metadata_descriptions_encode_to_the_metadata_bytes():
+    # The descriptions that the Java and Swift encoders replay give wacryptolib's bytes of the case
+    from wacryptolib.utilities import dump_to_cbor_bytes
+
+    cases = json.loads(generate_golden_cases.CASES_PATH.read_text(encoding="utf8"))
+    described_cases = [case for case in cases if case["metadata_description"] is not None]
+    assert len(described_cases) == 24
+    for case in cases:
+        assert (case["metadata_description"] is None) == (case["metadata_cbor_base64"] is None), case["name"]
+    for case in described_cases:
+        metadata_cbor = dump_to_cbor_bytes(_build_metadata_tree(case["metadata_description"]))
+        assert generate_golden_cases.encode(metadata_cbor) == case["metadata_cbor_base64"], case["name"]

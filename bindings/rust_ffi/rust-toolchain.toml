@@ -1,0 +1,19 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[toolchain]
+channel = "1.96.1"
+components = ["rustfmt", "clippy"]
+# Android (arm64-v8a, armeabi-v7a, x86_64) and Apple (iOS devices, iOS simulators, macOS) targets of design D15; the
+# desktop libraries are built for the host target
+targets = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "x86_64-apple-ios",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]

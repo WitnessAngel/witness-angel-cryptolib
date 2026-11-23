@@ -102,7 +102,7 @@ Alternative considered: one package with everything exported from the root. Reje
 - **Minimum Go 1.26** (`go 1.26.0` in `go.mod`, no `toolchain` line), because of `mlkemtest` and `fips140.Enforced()`. CI tests the oldest and newest supported releases (1.26.x and 1.27.x). The minimum is raised when a release leaves support, in a CHANGELOG entry.
 - **Standard library first.** Beyond it, the build graph (the packages actually compiled, `go list -deps`, not the whole `go list -m all` module graph, which includes test-only requirements of `x/crypto`) may only contain:
   - `golang.org/x/crypto` (`chacha20`, `poly1305`, `internal/alias`), BSD-3-Clause, maintained by the Go team;
-  - `golang.org/x/sys` (`cpu`, pulled by `x/crypto` for feature detection), BSD-3-Clause;
+  - `golang.org/x/sys` (`cpu`, pulled by `x/crypto` for feature detection; `windows`, for the write-through renaming of the encrypt-file tool, added on 2026-11-23), BSD-3-Clause;
   - `filippo.io/bigmod`, BSD-3-Clause, a re-export of the standard library's internal `bigmod` by its author, the former Go security lead.
 
   The exact list is confirmed at implementation time (task 2.1) and written to `dependency_allowlist.txt`; a script fails when `go list -deps -f '{{.Module}}'` shows anything else (D16).
@@ -221,7 +221,7 @@ Timing: the AES of `crypto/aes` is constant-time only with hardware AES (the doc
 
 ### D15. Host tools and the interop suite
 
-`cmd/wa_flightbox_test_driver` and `cmd/wa_flightbox_encrypt_file_cli` implement the protocol of the C tools: same subcommands and arguments (`build-info`, `symmetric-encrypt`, `hpke-seal`, `ml-kem-encapsulate`, `cbor-decode`, `serialize`, `wrap-key`, `load-profile`, `encrypt-cryptainer` with `--seed` and `--time`), hex arguments or `@FILE`, one JSON object on stdout with lowercase hex and the C status names, exit codes 0, 1 and 2; the CLI's naming, `--force` replacement once complete, refusal of outputs that are inputs, payload-first write order and cleanup. Arguments are parsed with `os.Args` by hand rather than `flag`, whose syntax and messages differ from the C tools'. The driver reimplements the C driver's splitmix64 generator and its clock incremented per call. `build-info` gives `"implementation": "go"`, `"backend": "GO_CRYPTO"`, both formats, and `"fips140_enabled"` and `"go_version"` as extra fields, which the suite ignores.
+`cmd/wa_flightbox_test_driver` and `cmd/wa_flightbox_encrypt_file_cli` implement the protocol of the C tools: same subcommands and arguments (`build-info`, `symmetric-encrypt`, `hpke-seal`, `ml-kem-encapsulate`, `cbor-decode`, `serialize`, `wrap-key`, `load-profile`, `encrypt-cryptainer` with `--seed` and `--time`), hex arguments or `@FILE`, one JSON object on stdout with lowercase hex and the C status names, exit codes 0, 1 and 2; the CLI's naming, `--force` replacement once complete, refusal of outputs that are inputs, payload-first write order and cleanup (and, since 2026-11-23, the output file handling of the fixed C tool, described in "Alignment with the pending C and Rust fixes" below). Arguments are parsed with `os.Args` by hand rather than `flag`, whose syntax and messages differ from the C tools'. The driver reimplements the C driver's splitmix64 generator and its clock incremented per call. `build-info` gives `"implementation": "go"`, `"backend": "GO_CRYPTO"`, both formats, and `"fips140_enabled"` and `"go_version"` as extra fields, which the suite ignores.
 
 The suite needs no logic change: Go tool directories are listed in `WA_FLIGHTBOX_C_BUILD_DIR` beside C and Rust ones; the identity ("go", "GO_CRYPTO") makes the parity test compare Go with every other build; the allocator assertions are already C-only. Docstrings and the "not found" message of `c_flightbox_interop_support.py` are updated to name Go.
 
@@ -272,6 +272,45 @@ Left to the author, as they are shared with the other implementations:
 
 - The quadratic map building of the C and Rust decoders (finding 4): the C decoder took 5.1 s and the Rust debug build 38 s on 1 MB of metadata with 100k descending keys, through their host tools.
 - With `--force`, the host tool renames the payload file, then the cryptainer file: if the second rename fails, the old cryptainer is left beside the new payload. The Rust tool commits in the same order.
+
+## Alignment with the pending C and Rust fixes, 2026-11-23
+
+Five fix branches of the C and Rust encryptors answer the findings C-1 to C-18 and RS-1 to RS-22 of their code reviews: `fix/c-cli-file-handling`, `fix/c-core-library-robustness`, `fix/rust-backends-zeroization-and-build`, `fix/rust-core-decoder-robustness` and `fix/rust-host-tools-file-handling`. Each finding was checked against the Go module. Each fix made in Go has a test that fails before it and passes after; findings that already held in Go are pinned by a test where one was missing. The two items left to the author above are now addressed: the C and Rust decoders build maps in O(n log n) (C-7, RS-3), and the three host tools put the previous payload file back when the cryptainer cannot be replaced (C-1, RS-1).
+
+Where the fixed C and Rust tools differ, the Go tool follows the C one, except for RS-6, which only Rust fixed. The interop suite of the fix branches runs its file handling tests on the three tools, and skips the C-only checks (permissions, read-only payload) for Rust and Go.
+
+| Finding | Applies to Go | What was done |
+|---|---|---|
+| C-1, C-11, RS-1, RS-5, RS-20: forced replacement leaving an old cryptainer beside a new payload; `--bundle` ignoring a previous payload file | Yes | `commitOutputs` of the encrypt-file tool follows `wa_cli_commit_outputs`: with `--force`, read-only outputs are refused on Windows, the previous payload file is moved aside to `<payload>.old-NNN` (name reserved by exclusive creation), the new payload then the new cryptainer are renamed into place, and on failure the previous payload is put back; if that fails too, nothing is deleted and every file is listed. With `--bundle`, an existing `<cryptainer>.payload` is refused, or deleted with `--force`, and is checked against the inputs. Tests in `encrypt_file_cli_output_files_test.go`, with failures injected through the `replaceFile`, `moveFileAside`, `removeFile` and `syncDirectoryOfFile` variables. |
+| C-10: outputs not synchronized before they are renamed or reported | Yes | `FileSink.Close` flushes, calls `File.Sync` and closes; on POSIX systems the directory is synchronized once the outputs are in place, also without `--force`, and a failure fails the run. On Windows the renamings go through `MoveFileEx` with `MOVEFILE_WRITE_THROUGH` (`golang.org/x/sys/windows`, now a direct dependency). |
+| C-12: permissions of replaced outputs lost | Yes | On POSIX systems the temporary file takes the permission bits of the file it replaces (`permissionsOfReplacedFile`, then `Chmod`, so that the umask does not apply). The Rust tool does not keep them. |
+| RS-6: payload file created before the encryptor | Yes | The payload file is opened once `NewEncryptor` succeeds, so refused metadata leaves no file. The C tool still opens it just before the encryptor. |
+| C-6: file names outside the ANSI code page on Windows | Already held | Go uses the UTF-16 APIs of Windows, and gives an unpaired surrogate of the command line as WTF-8, which `utf8.ValidString` refuses with exit status 2. Pinned by `TestOutputNamesOutsideASCII` and `TestArgumentsThatAreNotValidUnicodeAreRefused`. |
+| C-3: map keys put unescaped in error locations | Yes | `common.AppendEscapedLocationKey` writes every byte outside 0x21 to 0x7E, and `.`, `[`, `]` and backslash, as `\xNN`; used by the cryptoconf validation and the native metadata conversion. Tests `TestLocationKeysAreEscaped`, `TestUnknownCryptoconfKeyIsReportedEscaped`, and the "dotted key" case of the metadata tests. The Rust library does not escape these keys. |
+| C-14: writers encoding the rest of a document after the sink failed | Yes | The Extended JSON and WA-CBOR writers stop walking the tree, and the base64 encoder stops, once the sink has failed. Tests `TestWritersStopWalkingTheTreeOnceTheSinkHasFailed` (it panicked before) and `TestBase64EncodingStopsOnceTheSinkHasFailed`. |
+| C-17: empty shard list reported at the threshold | Yes | Reported at `key_shared_secret_shards`, whatever the threshold. Test `TestAnEmptyShardListIsReportedAtTheList`. The Rust library still reports the threshold. |
+| RS-15: refused ML-KEM-768 encapsulation key given as a key constraint violation | Yes | `crypto/mlkem` refusing the key now gives the crypto backend failure, as the C and Rust backends; the profile loader still reports an unreduced key as a key constraint violation (`CheckMLKEM768PublicKey`). Test in `asymmetric_primitives_test.go`. |
+| C-4: finished encryptor broken by a late chunk or a second finalization | Already held | Pinned by `TestAFinishedCryptainerStaysWritableAfterLateCalls`. |
+| C-16: empty inputs given as NULL | Already held | Nil slices are empty ones. Pinned by `TestShamirSplitsANilSecretAsAnEmptyOne` and `TestNilChunksChangeNothingInTheStreams`. |
+| RS-3: duplicate keys missed in some key orders, verdict precedence | Already held | The tests of the Rust fix are ported: `TestDuplicateKeysAreFoundInAnyKeyOrder`, `TestADuplicateKeyIsReportedBeforeTheFaultsThatFollowIt`. |
+| RS-4: claimed container sizes reserved before decoding | Already held | Reservations are capped at 64 entries (finding 6 of the review above). |
+| RS-9: profile limit beyond what the crypto backend computes | No | `NewLimits` refuses moduli above 8192 bits, and `crypto/internal/fips140/bigmod` computes any size. Pinned by `TestRSARawOperationComputesAtTheLargestAcceptedModulusSize` (8192-bit modulus against `math/big`). |
+| C-18: closed maps of the profile loader checked by hand | Already held | Go uses one `checkAllowedKeys` for every closed map. |
+| C-8: payload secrets kept until the encryptor is freed | Already held | Symkeys are wiped once the pipeline has started, and the pipeline on every outcome (design D13). |
+| C-7: quadratic map building in the C decoder | Already done | Fixed in Go before (finding 4 of the review above). |
+| C-9, RS-7, RS-8: nesting beyond a decoder limit, lower bound of key cipher nesting caps | No | Documents only: Go reports items nested beyond its limit as nesting too deep, and accepts caps from 1 to 64. |
+| C-2: allocations of the crypto libraries outside the allocator hooks | No | Go has no allocator hooks. |
+| C-5: payload sink pointer kept by the encryptor | No | The garbage collector keeps the sink alive. |
+| C-13: driver command lines beyond the Windows limit | No | Interop test support only, shared by every implementation. |
+| C-15, RS-11, RS-16, RS-17: MinGW headers, wolfCrypt call, UNC include paths, build script reruns | No | Specific to the C or Rust builds. |
+| RS-2: build with the declared minimum toolchain | Checked | The Go analog is the `go 1.26.0` line of `go.mod`: the tests pass with Go 1.26.11. |
+| RS-10: allocation failures | No | Go aborts on allocation failure; there is no error to report. |
+| RS-12, RS-13, RS-14: secret temporaries left unwiped | Already held | Go works in place where it owns the buffers; design D13 lists what the standard library keeps and cannot be wiped. |
+| RS-18, RS-21: documentation of the decoder and API | Already held | The Go documents state the same behaviour as the code. |
+| RS-19: footprint probe diagnostics | No | The Go build script steps print their own diagnostics. |
+| RS-22: duplicated code | No | Rust cleanups. |
+
+Other differences between the three tools after these fixes: an argument that is not valid Unicode exits with status 2 in Go and Rust, and with status 1 in C ("cannot read the command line"); on Windows the C and Go tools refuse a read-only output with `--force`, where the Rust tool replaces a read-only payload file and warns that it cannot delete the previous one; the Rust tool neither keeps permissions nor synchronizes the directory.
 
 ## Migration Plan
 

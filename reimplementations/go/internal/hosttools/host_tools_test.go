@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
@@ -133,5 +134,126 @@ func TestOutputFilesAreCreatedExclusivelyUnlessForced(t *testing.T) {
 	_ = forced.Close()
 	if content, _ := ReadFile(path); len(content) != 0 {
 		t.Fatal("not truncated")
+	}
+}
+
+// The previous payload file is moved aside to a new name, reserved by an empty file that the renaming replaces.
+func TestMoveFileAsideUsesANewName(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "out.crypt.json.payload")
+	if err := os.WriteFile(path, []byte("previous"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".old-000", []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backupPath, ok := MoveFileAside(path)
+	if !ok || backupPath != path+".old-001" {
+		t.Fatalf("%q %v", backupPath, ok)
+	}
+	if FileExists(path) {
+		t.Fatal("still at its path")
+	}
+	if content, _ := ReadFile(backupPath); string(content) != "previous" {
+		t.Fatal(string(content))
+	}
+	if content, _ := ReadFile(path + ".old-000"); string(content) != "other" {
+		t.Fatal("an existing file was replaced")
+	}
+	if _, ok := MoveFileAside(path); ok {
+		t.Fatal("a missing file was moved aside")
+	}
+	if FileExists(path + ".old-002") {
+		t.Fatal("the reserved name of a failed move is left")
+	}
+	if err := RemoveFile(backupPath); err != nil || FileExists(backupPath) {
+		t.Fatal("RemoveFile")
+	}
+}
+
+// A file cannot replace a directory, which is left as it is.
+func TestReplaceFileRefusesADirectoryDestination(t *testing.T) {
+	directory := t.TempDir()
+	source := filepath.Join(directory, "source")
+	destination := filepath.Join(directory, "destination")
+	if err := os.WriteFile(source, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(destination, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceFile(source, destination); err == nil {
+		t.Fatal("a directory was replaced")
+	}
+	if information, err := os.Stat(destination); err != nil || !information.IsDir() || !FileExists(source) {
+		t.Fatal("files changed")
+	}
+}
+
+// On POSIX systems, a temporary output file has the permission bits of the regular file it replaces, whatever the
+// umask, and the default ones otherwise.
+func TestTemporaryOutputFilesKeepThePermissionsOfTheReplacedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits on Windows")
+	}
+	directory := t.TempDir()
+	path := filepath.Join(directory, "out.crypt.json")
+	file, temporaryPath, ok := OpenTemporaryOutputFile(path)
+	if !ok {
+		t.Fatal("temporary file")
+	}
+	_ = file.Close()
+	information, _ := os.Stat(temporaryPath)
+	defaultPermissions := information.Mode().Perm()
+	if defaultPermissions&^defaultOutputPermissions != 0 {
+		t.Fatalf("default permissions %v", defaultPermissions)
+	}
+	for _, permissions := range []os.FileMode{0o600, 0o640, 0o664, 0o666, 0o700} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, permissions); err != nil {
+			t.Fatal(err)
+		}
+		file, temporaryPath, ok := OpenTemporaryOutputFile(path)
+		if !ok {
+			t.Fatal("temporary file")
+		}
+		_ = file.Close()
+		if information, _ := os.Stat(temporaryPath); information.Mode().Perm() != permissions {
+			t.Fatalf("%v, expected %v", information.Mode().Perm(), permissions)
+		}
+		_ = os.Remove(temporaryPath)
+	}
+}
+
+// Only Windows has read-only files that cannot be replaced; directories and missing files are not such files.
+func TestReadOnlyFilesAreSeenOnWindowsOnly(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "file")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if FileIsReadOnly(path) || FileIsReadOnly(directory) || FileIsReadOnly(path+".missing") {
+		t.Fatal("writable file")
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o644)
+	if FileIsReadOnly(path) != (runtime.GOOS == "windows") {
+		t.Fatal("read-only file")
+	}
+}
+
+func TestDirectoryOfAFileIsSynchronized(t *testing.T) {
+	directory := t.TempDir()
+	if err := SyncDirectoryOfFile(filepath.Join(directory, "file")); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := SyncDirectoryOfFile(filepath.Join(directory, "missing", "file")); err == nil {
+			t.Fatal("a missing directory was synchronized")
+		}
 	}
 }

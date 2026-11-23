@@ -9,9 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/testsupport"
@@ -286,6 +288,43 @@ func TestSinkFailureIsWrapped(t *testing.T) {
 	}
 }
 
+// Once the sink has failed, the writers stop walking their tree (C-14 of the pending C fixes, design.md): the nil
+// item placed after a value long enough to make the sink fail is never reached, while a writer still walking would
+// dereference it.
+func TestWritersStopWalkingTheTreeOnceTheSinkHasFailed(t *testing.T) {
+	failure := errors.New("disk full")
+	for _, format := range []common.DocumentFormat{common.FormatExtendedJSON, common.FormatCBOR} {
+		for _, longValue := range []*Value{NewBytes(make([]byte, 4*bufferedSinkWriterSize)),
+			NewText(strings.Repeat("x", 4*bufferedSinkWriterSize))} {
+			tree := NewMapValue(NewMap(MapEntry{"a", NewArray(longValue, nil)}))
+			err := WriteDocument(tree, format, failingWriter{failure})
+			if !errors.Is(err, common.ErrSinkWriteFailure) || !errors.Is(err, failure) {
+				t.Errorf("%v: %v", format, err)
+			}
+		}
+	}
+}
+
+// Once the sink has failed, the base64 encoder of Extended JSON stops at the next group: a large byte string is
+// then abandoned in far less time than it takes to encode it into a working sink.
+func TestBase64EncodingStopsOnceTheSinkHasFailed(t *testing.T) {
+	tree := NewBytes(make([]byte, 24<<20))
+	start := time.Now()
+	if err := WriteDocument(tree, common.FormatExtendedJSON, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	encodingDuration := time.Since(start)
+	start = time.Now()
+	err := WriteDocument(tree, common.FormatExtendedJSON, failingWriter{errors.New("disk full")})
+	failingDuration := time.Since(start)
+	if !errors.Is(err, common.ErrSinkWriteFailure) {
+		t.Fatal(err)
+	}
+	if failingDuration*10 > encodingDuration {
+		t.Fatalf("%v to abandon a byte string that takes %v to encode", failingDuration, encodingDuration)
+	}
+}
+
 type failingWriter struct{ err error }
 
 func (writer failingWriter) Write([]byte) (int, error) { return 0, writer.err }
@@ -327,8 +366,10 @@ func TestNativeMetadataConversion(t *testing.T) {
 		"struct":         {map[string]any{"s": struct{}{}}, common.ErrUnsupportedType, "s"},
 		"other map type": {map[string]any{"m": map[string]string{}}, common.ErrUnsupportedType, "m"},
 		"invalid UTF-8":  {map[string]any{"t": "\xff"}, common.ErrInvalidProfile, "t"},
-		"invalid key":    {map[string]any{"\xff": nil}, common.ErrInvalidProfile, "\xff"},
-		"keyword map":    {map[string]any{"x": map[string]any{"$uuid": "0123"}}, common.ErrInvalidProfile, "x"},
+		// Keys are escaped in locations as in device profiles (C-3 of the pending C fixes, design.md)
+		"invalid key": {map[string]any{"\xff": nil}, common.ErrInvalidProfile, `\xFF`},
+		"dotted key":  {map[string]any{"a.b c": map[string]any{"d": 1.5}}, common.ErrUnsupportedType, `a\x2Eb\x20c.d`},
+		"keyword map": {map[string]any{"x": map[string]any{"$uuid": "0123"}}, common.ErrInvalidProfile, "x"},
 	}
 	for name, sample := range rejected {
 		_, err := ConvertNativeMetadata(sample.native, 63)

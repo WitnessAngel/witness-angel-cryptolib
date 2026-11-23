@@ -6,7 +6,8 @@ package encoding
 
 // Conversion between cryptainer metadata given as native Go values and value trees (design D11). Accepted types:
 // nil, bool, every signed and unsigned integer type within the signed 64-bit range, string (valid UTF-8), []byte
-// (copied), common.UUID, []any and map[string]any. Anything else gives the unsupported-type error at its location.
+// (copied), common.UUID, []any and map[string]any. Anything else gives the unsupported-type error at its location,
+// whose keys are escaped as in device profile locations (common.AppendEscapedLocationKey).
 // Arrays and maps are nested at most maximumDepth levels, which also stops a self-containing map or slice with the
 // nesting-too-deep error. A map or slice referenced several times is converted at each reference, so that the result
 // is a tree: the conversion counts the nodes it creates and stops beyond MaxMetadataNodeCount with the out-of-memory
@@ -118,7 +119,7 @@ func (conversion *nativeConversion) convert(native any, depth int) (*Value, erro
 			if pathLength > 0 {
 				conversion.path = append(conversion.path, '.')
 			}
-			conversion.path = append(conversion.path, key...)
+			conversion.path = common.AppendEscapedLocationKey(conversion.path, key)
 			if !validUTF8(key) {
 				return nil, conversion.failure(common.ErrInvalidProfile)
 			}

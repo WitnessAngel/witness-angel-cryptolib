@@ -189,3 +189,30 @@ func TestValidateCryptoconfAppliesTheNestingLimit(t *testing.T) {
 		t.Fatalf("9 levels with a limit of 9: %v", err)
 	}
 }
+
+// An empty list of shards is the fault, reported at the list whatever the threshold, as the C library does since
+// its pending fixes (C-17, design.md): previously, the threshold was reported, as above the shard count.
+func TestAnEmptyShardListIsReportedAtTheList(t *testing.T) {
+	for _, threshold := range []int64{0, 1, 2} {
+		cryptoconf := encoding.NewMapValue(encoding.NewMap(
+			encoding.MapEntry{Key: "keychain_uid", Value: encoding.NewUUID(samplesRootKeychainUID)},
+			encoding.MapEntry{Key: "payload_cipher_layers", Value: encoding.NewArray(encoding.NewMapValue(
+				encoding.NewMap(
+					encoding.MapEntry{Key: "key_cipher_layers", Value: encoding.NewArray(encoding.NewMapValue(
+						encoding.NewMap(
+							encoding.MapEntry{Key: "key_cipher_algo", Value: encoding.NewText(SharedSecretAlgoMarker)},
+							encoding.MapEntry{Key: "key_shared_secret_shards", Value: encoding.NewArray()},
+							encoding.MapEntry{Key: "key_shared_secret_threshold",
+								Value: encoding.NewInteger(threshold)})))},
+					encoding.MapEntry{Key: "payload_cipher_algo", Value: encoding.NewText("AES_CBC")},
+					encoding.MapEntry{Key: "payload_ciphertext_signatures", Value: encoding.NewArray()},
+				)))},
+		))
+		err := ValidateCryptoconf(cryptoconf, common.DefaultLimits())
+		assertKind(t, err, common.ErrInvalidProfile, "empty shard list")
+		expected := "payload_cipher_layers[0].key_cipher_layers[0].key_shared_secret_shards"
+		if location := common.LocationOf(err); location != expected {
+			t.Errorf("threshold %d: location %q, expected %q", threshold, location, expected)
+		}
+	}
+}

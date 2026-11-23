@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +209,59 @@ func TestNestedClaimedCountsDoNotAmplifyAllocations(t *testing.T) {
 		// Each level reserves at most 64 entries: far below the size of the input, allowed for runtime noise
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(len(document)) {
 			t.Fatalf("%s: %d bytes allocated for an input of %d bytes", container.name, allocated, len(document))
+		}
+	}
+}
+
+// Duplicate keys in any position of the key order, ported from the Rust decoder tests of the pending fixes (RS-3,
+// design.md); a key and one of its prefixes are different keys.
+func TestDuplicateKeysAreFoundInAnyKeyOrder(t *testing.T) {
+	for _, document := range []string{"\xA3\x61b\x00\x61a\x00\x61b\x00", "\xA4\x61c\x00\x61a\x00\x61b\x00\x61a\x00",
+		"\xA4\x61a\x00\x61b\x00\x61c\x00\x61c\x00"} {
+		if _, err := DecodeWACBORSubprofileDocument([]byte(document), 64); kindOf(err) != common.ErrDecodingError {
+			t.Errorf("%x: %v", document, err)
+		}
+	}
+	decoded, err := DecodeWACBORSubprofileDocument([]byte("\xA3\x62ab\x00\x61a\x01\x60\x02"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := decoded.Map.Entries()
+	if len(entries) != 3 || entries[0].Key != "" || entries[0].Value.Integer != 2 || entries[1].Key != "a" ||
+		entries[1].Value.Integer != 1 || entries[2].Key != "ab" || entries[2].Value.Integer != 0 {
+		t.Fatalf("entries %v", entries)
+	}
+}
+
+// A duplicate key is the fault reported when it is read before another fault, whatever the kind of the latter: the
+// order of the checks is part of the verdicts shared with the C and Rust decoders (RS-3, ported from Rust).
+func TestADuplicateKeyIsReportedBeforeTheFaultsThatFollowIt(t *testing.T) {
+	const halfFloat = "\xF9\x3C\x00"
+	tooDeep := strings.Repeat("\x81", 70)
+	for _, test := range []struct {
+		name, document string
+		kind           common.ErrorKind
+	}{
+		{"duplicate before a half float", "\xA2\x61a\x00\x61a" + halfFloat, common.ErrDecodingError},
+		{"duplicate before a later half float", "\xA4\x61a\x00\x61b\x00\x61a\x00\x61c" + halfFloat,
+			common.ErrDecodingError},
+		{"duplicate before an indefinite-length key", "\xA4\x61a\x00\x61b\x00\x61a\x00\x7F\x61c\xFF\x00",
+			common.ErrDecodingError},
+		{"duplicate before a map holding a half float", "\xA2\x61a\x00\x61a\xA1\x61x" + halfFloat,
+			common.ErrDecodingError},
+		{"duplicate above a too deep value", "\xA2\x61a\x00\x61a" + tooDeep, common.ErrDecodingError},
+		{"duplicate cut after its key", "\xA2\x61a\x00\x61a", common.ErrDecodingError},
+		{"duplicate before a missing entry", "\xA3\x61a\x00\x61a\x00", common.ErrDecodingError},
+		{"half float before a duplicate", "\xA3\x61a\x00\x61b" + halfFloat + "\x61a\x00", common.ErrUnsupportedType},
+		{"map holding a half float before a duplicate", "\xA3\x61a\x00\x61b\xA1\x61x" + halfFloat + "\x61a\x00",
+			common.ErrUnsupportedType},
+		{"too deep value before a duplicate", "\xA3\x61a\x00\x61b" + tooDeep + "\x61a\x00", common.ErrNestingTooDeep},
+		{"indefinite-length key without duplicate", "\xA2\x61a\x00\x7F\x61c\xFF\x00", common.ErrUnsupportedType},
+		{"duplicate inside an inner map", "\xA2\x61m\xA2\x61a\x00\x61a" + halfFloat + "\x61z" + halfFloat,
+			common.ErrDecodingError},
+	} {
+		if _, err := DecodeWACBORSubprofileDocument([]byte(test.document), 64); kindOf(err) != test.kind {
+			t.Errorf("%s: %v, expected %s", test.name, err, test.kind.StatusName())
 		}
 	}
 }

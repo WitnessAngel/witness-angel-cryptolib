@@ -473,7 +473,11 @@ func TestMLKEM768KnownAnswers(t *testing.T) {
 	unreducedKey := append([]byte(nil), vector.PublicKey...)
 	unreducedKey[0], unreducedKey[1] = 0xff, unreducedKey[1]|0x0f
 	_, _, err = MLKEM768EncapsulateDerandomized(unreducedKey, vector.Coins)
-	assertKind(t, err, common.ErrKeyConstraintViolation, "ML-KEM-768 key with an unreduced coefficient")
+	// The modulus check belongs to profile loading (CheckMLKEM768PublicKey): a key failing it that crypto/mlkem refuses
+	// is a backend failure, as for the Rust backends since their pending fixes (RS-15, design.md)
+	assertKind(t, err, common.ErrCryptoBackendFailure, "ML-KEM-768 key with an unreduced coefficient")
+	assertKind(t, CheckMLKEM768PublicKey(unreducedKey), common.ErrKeyConstraintViolation,
+		"modulus check of an unreduced ML-KEM-768 key")
 }
 
 // Task 4.7: Shamir over GF(2^128)
@@ -653,6 +657,30 @@ func TestShamirShardsRecombineFromAnyThresholdOfThem(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A nil secret is split as an empty one (C-16 of the pending C fixes, design.md, where a NULL empty secret reached
+// memcpy).
+func TestShamirSplitsANilSecretAsAnEmptyOne(t *testing.T) {
+	fromNil, err := ShamirSplitSecretIntoShards(testsupport.NewDeterministicHooks(12, 0), nil, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromEmpty, err := ShamirSplitSecretIntoShards(testsupport.NewDeterministicHooks(12, 0), []byte{}, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nilShards, emptyShards := shardsOf(fromNil), shardsOf(fromEmpty)
+	if len(nilShards) != 3 || len(emptyShards) != 3 {
+		t.Fatal("shard count")
+	}
+	for index := range nilShards {
+		assertBytes(t, nilShards[index], emptyShards[index], "shard of a nil secret")
+	}
+	recombined := recombine(t, []indexedShard{{1, nilShards[0]}, {3, nilShards[2]}})
+	if len(recombined) != 0 {
+		t.Fatalf("recombined %x", recombined)
 	}
 }
 
@@ -978,6 +1006,31 @@ func TestShamirRefusesShardsBeyondTheIntRange(t *testing.T) {
 }
 
 // The RSA-OAEP chunk count, computed without an addition that could exceed the int maximum.
+// The raw RSA operation computes at the largest modulus size that profile loading accepts (8192 bits, the bound of
+// common.NewLimits), so that a profile loaded with it cannot fail later at its RSA operation, which the Rust library
+// now checks against its backend (RS-9 of the pending Rust fixes, design.md).
+func TestRSARawOperationComputesAtTheLargestAcceptedModulusSize(t *testing.T) {
+	modulus := bytes.Repeat([]byte{0xff}, 8192/8)
+	modulus[len(modulus)-1] = 0xfd // 2^8192 - 3: odd, and not divisible by 3
+	publicExponent := []byte{0x01, 0x00, 0x01}
+	if err := CheckRSAPublicKey(modulus, publicExponent, 8192); err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewRSAPublicKey(modulus, publicExponent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := bytes.Repeat([]byte{0x5a, 0xc3}, len(modulus)/2)
+	input[0] = 0x7f
+	output, err := key.RawPublicOperation(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := new(big.Int).Exp(new(big.Int).SetBytes(input), new(big.Int).SetBytes(publicExponent),
+		new(big.Int).SetBytes(modulus)).FillBytes(make([]byte, len(modulus)))
+	assertBytes(t, output, expected, "8192-bit raw RSA operation")
+}
+
 func TestRSAOAEPChunkCountDoesNotOverflow(t *testing.T) {
 	for length, count := range map[int]int{0: 0, 1: 1, 59: 1, 60: 1, 61: 2, 120: 2, 121: 3,
 		math.MaxInt: math.MaxInt/RSAOAEPChunkSize + 1, math.MaxInt - 7: (math.MaxInt - 7) / RSAOAEPChunkSize} {

@@ -364,6 +364,43 @@ func TestSymmetricCipherdictsAndStreams(t *testing.T) {
 	}
 }
 
+// Nil chunks, at the start, between pieces and before Finish, change nothing in any cipher stream (C-16 of the
+// pending C fixes, design.md, where a NULL empty input reached memcpy).
+func TestNilChunksChangeNothingInTheStreams(t *testing.T) {
+	plaintext := []byte("seventeen bytes!!")
+	for _, algo := range []SymmetricCipherAlgo{AESCBC, AESEAX, ChaCha20Poly1305} {
+		symkey, ok := SymkeyFromParts(algo, make([]byte, 32), make([]byte, algo.IVOrNonceLength()))
+		if !ok {
+			t.Fatal("symkey refused")
+		}
+		expectedCiphertext, expectedTag := encryptInPieces(t, symkey, plaintext, []int{len(plaintext)})
+		stream, err := StartSymmetricCipherStream(symkey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ciphertext []byte
+		output := make([]byte, 64)
+		for _, chunk := range [][]byte{nil, plaintext[:5], nil, nil, plaintext[5:], nil} {
+			written, err := stream.Encrypt(chunk, output)
+			if err != nil {
+				t.Fatalf("%v: %v", algo, err)
+			}
+			ciphertext = append(ciphertext, output[:written]...)
+		}
+		var finalOutput [AESBlockSize]byte
+		finalLength, tag, err := stream.Finish(&finalOutput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ciphertext = append(ciphertext, finalOutput[:finalLength]...)
+		assertBytes(t, ciphertext, expectedCiphertext, "ciphertext with nil chunks")
+		if tag != nil {
+			assertBytes(t, tag[:], expectedTag, "tag with nil chunks")
+		}
+		stream.Wipe()
+	}
+}
+
 func TestPayloadMACs(t *testing.T) {
 	var tag [AEADTagSize]byte
 	tag[0] = 9

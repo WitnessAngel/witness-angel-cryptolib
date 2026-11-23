@@ -1,0 +1,48 @@
+// This file is part of Witness Angel Cryptolib
+// SPDX-FileCopyrightText: Copyright Prolifik SARL
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//go:build !windows
+
+package hosttools
+
+// What output files need on POSIX systems, as in the C tools (wa_tool_common.c).
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+func replaceFile(sourcePath, destinationPath string) error {
+	return os.Rename(sourcePath, destinationPath)
+}
+
+// fileIsReadOnly is always false: replacing or deleting a file only needs a writable directory.
+func fileIsReadOnly(string) bool {
+	return false
+}
+
+func syncDirectoryOfFile(path string) error {
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	// EINVAL: a file system whose directories cannot be synchronized, having nothing to synchronize
+	if err := directory.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	return nil
+}
+
+// permissionsOfReplacedFile gives the permission bits of the regular file at finalPath, and true, or the default
+// permissions and false when there is no such file.
+func permissionsOfReplacedFile(finalPath string) (os.FileMode, bool) {
+	information, err := os.Stat(finalPath)
+	if err != nil || !information.Mode().IsRegular() {
+		return defaultOutputPermissions, false
+	}
+	return information.Mode().Perm(), true
+}

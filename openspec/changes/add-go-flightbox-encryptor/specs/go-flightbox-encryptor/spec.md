@@ -282,11 +282,19 @@ Every fallible operation SHALL return an error value, never panic on any input o
 - invalid argument;
 - a call made in the wrong state or on a failed encryptor.
 
-Each kind SHALL map to the status name of the C library (for instance `WA_STATUS_INVALID_PROFILE`). A human-readable description SHALL be available for each error, and writer failures SHALL wrap the writer's own error. Profile and metadata errors SHALL carry the location of the faulty item, as a path such as `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. After a failed call, an encryptor SHALL refuse every further operation with the wrong-state error, and write nothing more.
+Each kind SHALL map to the status name of the C library (for instance `WA_STATUS_INVALID_PROFILE`). A human-readable description SHALL be available for each error, and writer failures SHALL wrap the writer's own error. Profile and metadata errors SHALL carry the location of the faulty item, as a path such as `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. A location SHALL be printable ASCII without spaces, as in the C library: in a map key, every byte outside the printable ASCII range, and the space, `.`, `[`, `]` and backslash characters, SHALL be written `\xNN` with two uppercase hexadecimal digits. An empty list of shards SHALL be reported at the list itself, whatever the threshold. After a failed call, an encryptor SHALL refuse every further operation with the wrong-state error, and write nothing more.
 
 #### Scenario: Error location
 - **WHEN** a profile's second key cipher layer of the first payload layer references a trustee without public key
 - **THEN** loading returns the missing-public-key error, with the location `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`
+
+#### Scenario: Escaped location key
+- **WHEN** a cryptoconf holding the unknown key `x.y` followed by a newline is validated
+- **THEN** validation returns the invalid-profile error, with a location ending in `x\x2Ey\x0A`
+
+#### Scenario: Empty shard list
+- **WHEN** a shared secret layer has an empty list of shards, with a threshold of 0, 1 or 2
+- **THEN** loading returns the invalid-profile error, with the location `cryptoconf.payload_cipher_layers[0].key_cipher_layers[0].key_shared_secret_shards`
 
 #### Scenario: Write after finalization
 - **WHEN** a program writes a payload chunk to an encryptor it has already finalized
@@ -345,7 +353,13 @@ The file encryption tool SHALL name its outputs like `flightbox encrypt`:
 - a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix of the basename, in any letter case, is stripped;
 - the lowercase suffix of the chosen format is then appended, plus a `.payload` file named after the cryptainer when offloaded.
 
-It SHALL refuse to overwrite existing output files unless a `--force` option is given, replace forced outputs only once their new versions are complete, refuse outputs that are one of its inputs, write the payload file before the cryptainer file, and on error exit with a non-zero status, print the error description and location, and leave no file it created behind.
+It SHALL refuse to overwrite existing output files unless a `--force` option is given, replace forced outputs only once their new versions are complete, refuse outputs that are one of its inputs, write the payload file before the cryptainer file, and on error exit with a non-zero status, print the error description and location, and leave no file it created behind. It SHALL also handle its output files as the C tool does:
+- the payload file is created only once the encryptor exists, so that a profile or metadata refused at creation leaves no file;
+- each output is flushed to its storage device before it is renamed or reported, and on POSIX systems the directory is synchronized once the outputs are in place;
+- with `--force`, the previous payload file is moved aside and put back if the cryptainer cannot be replaced; if it cannot be put back, nothing is deleted and the files are listed;
+- replaced outputs keep their permission bits on POSIX systems, and read-only outputs are refused on Windows before anything is moved;
+- with `--bundle`, an existing `<cryptainer file>.payload` is refused, or deleted with `--force`, and an input file is never deleted;
+- output file names may hold any Unicode characters, also on Windows, and an argument that is not valid Unicode is a usage error.
 
 #### Scenario: Encrypt a file from the command line
 - **WHEN** the tool is run with a device profile exported from the compatibility corpus and a payload file, in offloaded mode with 4096-byte chunks, once per document format
@@ -358,6 +372,22 @@ It SHALL refuse to overwrite existing output files unless a `--force` option is 
 #### Scenario: Existing output refused
 - **WHEN** `<output>.crypt.json` already exists and the tool is run without `--force`
 - **THEN** it exits with a non-zero status before encrypting anything, and leaves the existing file unchanged
+
+#### Scenario: Previous payload put back
+- **WHEN** the tool is run with `--force` over previous outputs, and the cryptainer file cannot be replaced
+- **THEN** it exits with a non-zero status, the previous payload and cryptainer files are as they were, and no temporary or moved-aside file is left
+
+#### Scenario: Previous payload beside a bundled cryptainer
+- **WHEN** `<output>.crypt.json.payload` already exists and the tool is run with `--bundle`
+- **THEN** it exits with a non-zero status without `--force`, and with `--force` it writes the bundled cryptainer and deletes that payload file
+
+#### Scenario: Directory that cannot be synchronized
+- **WHEN** the directory of the outputs cannot be synchronized once they are in place
+- **THEN** the tool exits with a non-zero status and reports that it cannot synchronize the directory
+
+#### Scenario: Refused metadata leaves no file
+- **WHEN** the tool is run with a metadata file that the encryptor refuses
+- **THEN** it exits with a non-zero status, reports the metadata error, and no output file is created
 
 #### Scenario: Driver identifies its build
 - **WHEN** the test driver of a Go build is asked for its build information

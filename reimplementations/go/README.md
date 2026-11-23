@@ -108,8 +108,11 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.Format().Cryptaine
 - **Errors** are `*flightbox.Error` values carrying an `ErrorKind`, tested with `errors.Is`:
   `errors.Is(err, flightbox.ErrMissingPublicKey)`. `ErrorKind.StatusName()` gives the C name
   (`WA_STATUS_MISSING_PUBLIC_KEY`). Profile and metadata errors carry the `Location` of the fault, such as
-  `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. `Unwrap` gives the error of the writer or of the
-  hook. Messages never contain secret bytes.
+  `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. A location is printable ASCII without spaces, as in
+  the C library: in a map key, the bytes other than printable ASCII characters, and the space, `.`, `[`, `]` and
+  backslash characters, are written `\xNN` (two uppercase hexadecimal digits), so that the key `a.b` gives
+  `a\x2Eb`; the keys of the profile grammar are written as they are. `Unwrap` gives the error of the writer or of
+  the hook. Messages never contain secret bytes.
 - **Panics**: none on any input. The library does not `recover()` at its boundary: a panic would be a bug.
 
 ### Metadata
@@ -262,7 +265,7 @@ the build graph may only contain the modules of [`dependency_allowlist.txt`](dep
 | Module | Version | Licence | Use |
 |---|---|---|---|
 | `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause | `chacha20` and `poly1305`, composed into a streamed ChaCha20-Poly1305 (the standard library does not export one) |
-| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto` |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto`; `windows.MoveFileEx` for the write-through renaming of the encrypt-file tool on Windows |
 | `filippo.io/bigmod` | v0.1.0 | BSD-3-Clause | Constant-time modular exponentiation for the raw RSA operation, a re-export of the standard library's internal `bigmod` |
 
 `go.sum` is committed; build with `GOFLAGS=-mod=readonly` and `GOTOOLCHAIN=local`.
@@ -293,7 +296,14 @@ Same input, same cryptainers, same validation rules and error names. What differ
 - The test driver does not report allocator statistics (`peak_allocated_bytes` and the like), which only the C
   allocator hooks can measure; `build-info` reports `"implementation": "go"`, `"backend": "GO_CRYPTO"`, and the
   extra fields `fips140_enabled`, `fips140_version` and `go_version`.
-- The host tools take their arguments as UTF-8 strings: an argument that is not valid UTF-8 is a usage error.
+- The host tools take their arguments as UTF-8 strings: an argument that is not valid UTF-8 is a usage error
+  (exit status 2), also on Windows for an unpaired surrogate, which Go gives in WTF-8. The Rust tool does the
+  same; the C tool exits with status 1 ("cannot read the command line").
+- With `--force`, the encrypt-file tool refuses a read-only cryptainer or payload file on Windows, as the C tool
+  does; the Rust tool replaces a read-only payload file and warns that it cannot delete the previous one. The C
+  and Go tools keep the permission bits of replaced outputs and synchronize the directory on POSIX systems; the
+  Rust tool does neither. The Go and Rust tools create the payload file once the encryptor exists; the C tool
+  creates it just before.
 
 ## Building and testing
 
@@ -320,6 +330,21 @@ Host CLI (encrypts a file with the operating system's randomness):
 build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor recording.bin
 # -> recording.bin.crypt.cbor and recording.bin.crypt.cbor.payload
 ```
+
+It handles its output files as the C tool of the same name does:
+
+- Existing outputs are refused without `--force`, and an output that is one of the input files always is. With
+  `--bundle`, an existing `<cryptainer file>.payload`, which would pass for the payload of the new cryptainer, is
+  refused as well, and deleted with `--force`.
+- The payload file is created once the encryptor exists, so that a profile or metadata refused at creation leaves no
+  file. It is written first and the cryptainer last; the files created are deleted on failure.
+- Each output is flushed to its storage device before it is renamed or reported, and on POSIX systems the directory
+  is synchronized once the outputs are in place (on Windows renamings are written through instead).
+- With `--force`, the new outputs are written to `<output>.tmp-NNN` files, which keep the permission bits of the
+  files they replace on POSIX systems. The previous payload file is moved aside to `<payload>.old-NNN`, put back if
+  the cryptainer cannot be replaced, and deleted once both outputs are in place. If it cannot be put back, nothing
+  is deleted and the previous and new files are listed. Read-only outputs are refused on Windows before anything is
+  moved.
 
 Fuzzing, beyond the smoke runs of the script (a failing input is saved under `testdata/fuzz/` of the package,
 where it becomes a regression test):

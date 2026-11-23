@@ -237,6 +237,9 @@ func validateSharedSecretLayer(layer *encoding.Value, nestingLevel int, limits c
 	}
 	shards := layer.Get("key_shared_secret_shards").Items
 	previousLength := location.pushKey("key_shared_secret_shards")
+	if len(shards) == 0 {
+		return common.ErrInvalidProfile // An empty list is the fault, whatever the threshold, as in the C library
+	}
 	for shardIndex, shard := range shards {
 		shardPreviousLength := location.pushIndex(shardIndex)
 		if kind := checkMap(shard); kind != ok {

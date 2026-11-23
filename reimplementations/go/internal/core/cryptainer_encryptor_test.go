@@ -363,6 +363,54 @@ func TestWrongStateAfterFinalizationAndClose(t *testing.T) {
 	}
 }
 
+// A late Write or Finalize on a finished encryptor leaves its cryptainer complete and writable, as the C library does
+// since its pending fixes (C-4, design.md), in both formats and both ciphertext locations.
+func TestAFinishedCryptainerStaysWritableAfterLateCalls(t *testing.T) {
+	profile := loadSample(t, "nested_all_layer_kinds")
+	for _, format := range bothFormats {
+		for _, isOffloaded := range []bool{false, true} {
+			var payloadSink bytes.Buffer
+			options := EncryptorOptions{Format: format, Hooks: newHooks(86)}
+			if isOffloaded {
+				options.PayloadSink = &payloadSink
+			}
+			encryptor, err := NewEncryptor(profile, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := encryptor.Write(buildPayload(1000)); err != nil {
+				t.Fatal(err)
+			}
+			finished, err := encryptor.Finalize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before bytes.Buffer
+			if _, err := finished.WriteTo(&before); err != nil {
+				t.Fatal(err)
+			}
+			_, err = encryptor.Write([]byte("too late"))
+			assertKind(t, err, common.ErrWrongState, "write after finalization")
+			_, err = encryptor.Finalize()
+			assertKind(t, err, common.ErrWrongState, "second finalization")
+			var after bytes.Buffer
+			if _, err := finished.WriteTo(&after); err != nil {
+				t.Fatalf("written after late calls: %v", err)
+			}
+			if !bytes.Equal(before.Bytes(), after.Bytes()) || before.Len() == 0 {
+				t.Fatal("the finished cryptainer changed after late calls")
+			}
+			if encryptor.Close() != nil {
+				t.Fatal("Close")
+			}
+			after.Reset()
+			if _, err := finished.WriteTo(&after); err != nil || !bytes.Equal(before.Bytes(), after.Bytes()) {
+				t.Fatalf("written after Close: %v", err)
+			}
+		}
+	}
+}
+
 // The scenario "Random hook failure": a failure at each call of the random hook aborts the creation with the
 // randomness error, and nothing was written anywhere.
 func TestARandomHookFailureAtAnyCallAbortsTheCreation(t *testing.T) {

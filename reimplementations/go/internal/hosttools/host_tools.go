@@ -46,37 +46,95 @@ func FilesAreSame(pathA, pathB string) bool {
 	return errA == nil && errB == nil && os.SameFile(statusA, statusB)
 }
 
+// defaultOutputPermissions are the permission bits of a created output file (POSIX systems; the umask narrows them).
+const defaultOutputPermissions os.FileMode = 0o644
+
 // OpenOutputFile creates an output file: only if nothing exists at path, unless force is set (the file is then
 // truncated).
 func OpenOutputFile(path string, force bool) (*os.File, error) {
+	return openOutputFileWithPermissions(path, force, defaultOutputPermissions)
+}
+
+func openOutputFileWithPermissions(path string, force bool, permissions os.FileMode) (*os.File, error) {
 	flags := os.O_WRONLY | os.O_CREATE
 	if force {
 		flags |= os.O_TRUNC
 	} else {
 		flags |= os.O_EXCL
 	}
-	return os.OpenFile(path, flags, 0o644)
+	return os.OpenFile(path, flags, permissions)
 }
 
-// OpenTemporaryOutputFile creates a new file next to finalPath, named finalPath.tmp-NNN, to be renamed over it once
-// complete; it returns the file and its path, or false.
-func OpenTemporaryOutputFile(finalPath string) (*os.File, string, bool) {
+// openNewSiblingFile creates exclusively a new file next to path, named path.KIND-NNN (kind being 3 letters), and
+// returns it with its path, or false.
+func openNewSiblingFile(path, kind string, permissions os.FileMode) (*os.File, string, bool) {
 	for attempt := 0; attempt < 1000; attempt++ {
-		temporaryPath := fmt.Sprintf("%s.tmp-%03d", finalPath, attempt)
-		file, err := OpenOutputFile(temporaryPath, false)
+		siblingPath := fmt.Sprintf("%s.%s-%03d", path, kind, attempt)
+		file, err := openOutputFileWithPermissions(siblingPath, false, permissions)
 		if err == nil {
-			return file, temporaryPath, true
+			return file, siblingPath, true
 		}
-		if !FileExists(temporaryPath) {
+		if !FileExists(siblingPath) {
 			break // Not a name clash: the directory is not writable
 		}
 	}
 	return nil, "", false
 }
 
-// ReplaceFile moves a complete file to its final path, replacing what is there.
+// OpenTemporaryOutputFile creates a new file next to finalPath, named finalPath.tmp-NNN, to be renamed over it once
+// complete; it returns the file and its path, or false. On POSIX systems, the file which replaces an existing
+// regular file keeps its permission bits (not its owner), as with the C tools: a private file must not become
+// readable by others. It is created with them at most, the umask narrowing them, then given exactly them.
+func OpenTemporaryOutputFile(finalPath string) (*os.File, string, bool) {
+	permissions, isReplacing := permissionsOfReplacedFile(finalPath)
+	file, temporaryPath, ok := openNewSiblingFile(finalPath, "tmp", permissions)
+	if ok && isReplacing {
+		if err := file.Chmod(permissions); err != nil {
+			_ = file.Close()
+			_ = os.Remove(temporaryPath)
+			return nil, "", false
+		}
+	}
+	return file, temporaryPath, ok
+}
+
+// ReplaceFile moves a complete file to its final path, replacing what is there. On Windows the renaming is written
+// through to the storage device before it returns, a directory being impossible to synchronize there.
 func ReplaceFile(sourcePath, destinationPath string) error {
-	return os.Rename(sourcePath, destinationPath)
+	return replaceFile(sourcePath, destinationPath)
+}
+
+// MoveFileAside renames the file at path to a new name next to it, path.old-NNN, which it returns, or false. The
+// name is reserved by an empty file, which the renaming replaces.
+func MoveFileAside(path string) (string, bool) {
+	reservingFile, backupPath, ok := openNewSiblingFile(path, "old", defaultOutputPermissions)
+	if !ok {
+		return "", false
+	}
+	_ = reservingFile.Close()
+	if ReplaceFile(path, backupPath) != nil {
+		_ = os.Remove(backupPath)
+		return "", false
+	}
+	return backupPath, true
+}
+
+// RemoveFile deletes a file.
+func RemoveFile(path string) error {
+	return os.Remove(path)
+}
+
+// FileIsReadOnly reports whether path is a file that cannot be replaced for its read-only attribute: only on
+// Windows, replacing or deleting a file needing only a writable directory on POSIX systems.
+func FileIsReadOnly(path string) bool {
+	return fileIsReadOnly(path)
+}
+
+// SyncDirectoryOfFile flushes to its storage device the directory holding path, so that the files created, renamed
+// and deleted there survive a power loss: on POSIX systems, a file system whose directories cannot be synchronized
+// (EINVAL) having nothing to synchronize. On Windows it does nothing, renamings being written through.
+func SyncDirectoryOfFile(path string) error {
+	return syncDirectoryOfFile(path)
 }
 
 // FileSink is a buffered output file.
@@ -95,12 +153,17 @@ func (sink *FileSink) Write(p []byte) (int, error) {
 	return sink.writer.Write(p)
 }
 
-// Close writes what is still buffered and closes the file, returning the first error.
+// Close writes what is still buffered, flushes the file down to its storage device, and closes it, returning the
+// first error: a file is only renamed, or reported as written, when it would survive a power loss.
 func (sink *FileSink) Close() error {
 	flushError := sink.writer.Flush()
+	syncError := sink.file.Sync()
 	closeError := sink.file.Close()
 	if flushError != nil {
 		return flushError
+	}
+	if syncError != nil {
+		return syncError
 	}
 	return closeError
 }
@@ -193,6 +256,8 @@ func ParseUnsigned(text string) (uint64, bool) {
 }
 
 // CommandLineArguments returns the arguments after the program name, or false if one of them is not valid UTF-8.
+// On Windows, Go gives the unpaired surrogates of the UTF-16 command line in WTF-8, which is not valid UTF-8: they
+// are refused too, as the C and Rust tools refuse them.
 func CommandLineArguments() ([]string, bool) {
 	arguments := os.Args[1:]
 	for _, argument := range arguments {

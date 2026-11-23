@@ -5,7 +5,8 @@
 package core
 
 // Location of a fault inside a device profile, for error reports: map keys joined with dots, array indices in
-// brackets, as in cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo.
+// brackets, as in cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo. Keys are escaped as
+// the C library escapes them, a location being printable ASCII without spaces.
 //
 // Validation functions push a component before descending and pop it when the subtree is valid: when one fails, the
 // path is left pointing at the fault. They return the kind of the fault, or ok.
@@ -23,13 +24,14 @@ type errorLocationPath struct {
 	text []byte
 }
 
-// pushKey appends a map key, and returns the previous length of the path, for pop.
+// pushKey appends a map key, escaped as common.AppendEscapedLocationKey says (the keys of the profile grammar are
+// written as they are), and returns the previous length of the path, for pop.
 func (path *errorLocationPath) pushKey(key string) int {
 	previousLength := len(path.text)
 	if previousLength > 0 {
 		path.text = append(path.text, '.')
 	}
-	path.text = append(path.text, key...)
+	path.text = common.AppendEscapedLocationKey(path.text, key)
 	return previousLength
 }
 

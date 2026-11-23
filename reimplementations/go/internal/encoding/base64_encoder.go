@@ -30,6 +30,10 @@ func writeBase64(writer *bufferedSinkWriter, bytes []byte) {
 	var group [4]byte
 	index := 0
 	for ; index+3 <= len(bytes); index += 3 {
+		if writer.failure != nil {
+			clear(group[:])
+			return // The rest of a large content would be encoded for nothing
+		}
 		bits := uint32(bytes[index])<<16 | uint32(bytes[index+1])<<8 | uint32(bytes[index+2])
 		group = [4]byte{base64Symbol(bits >> 18), base64Symbol(bits >> 12), base64Symbol(bits >> 6), base64Symbol(bits)}
 		writer.write(group[:])

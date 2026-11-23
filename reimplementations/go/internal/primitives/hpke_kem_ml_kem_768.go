@@ -21,14 +21,15 @@ import (
 )
 
 // MLKEM768EncapsulateDerandomized returns the ciphertext and shared secret of the encapsulation to publicKey with the
-// given 32 bytes of randomness. A public key that crypto/mlkem refuses gives the key-constraint error.
+// given 32 bytes of randomness. The modulus check of the key belongs to profile loading (CheckMLKEM768PublicKey): a
+// key failing it that crypto/mlkem refuses gives the crypto-backend error, as the Rust backends do.
 func MLKEM768EncapsulateDerandomized(publicKey, coins []byte) (ciphertext, sharedSecret []byte, err error) {
 	if len(publicKey) != MLKEM768PublicKeySize || len(coins) != MLKEM768CoinsSize {
 		return nil, nil, invalidArgument()
 	}
 	encapsulationKey, err := mlkem.NewEncapsulationKey768(publicKey)
 	if err != nil {
-		return nil, nil, common.NewError(common.ErrKeyConstraintViolation)
+		return nil, nil, cryptoBackendFailure(err)
 	}
 	sharedSecret, ciphertext, err = mlkemtest.Encapsulate768(encapsulationKey, coins)
 	if err != nil {

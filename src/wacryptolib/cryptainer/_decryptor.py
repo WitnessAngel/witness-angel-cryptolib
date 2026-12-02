@@ -413,8 +413,11 @@ class CryptainerDecryptor(CryptainerBase):
 
         payload_current = _get_cryptainer_inline_ciphertext_value(cryptainer)
 
-        # Non-emptiness of this was checked by validator
+        # Non-emptiness of this was checked by validator, but a validated token may have been mutated since (a caller
+        # bug which is not detected by default), and no layer would return the ciphertext as plaintext: check it again
         payload_cipher_layer_count = len(cryptainer["payload_cipher_layers"])
+        if not payload_cipher_layer_count:
+            raise SchemaValidationError("Cryptainer has no payload cipher layers")
 
         for payload_cipher_layer_idx, payload_cipher_layer in enumerate(
             reversed(cryptainer["payload_cipher_layers"]), start=1
@@ -623,11 +626,22 @@ class CryptainerDecryptor(CryptainerBase):
 
             shard_ciphertexts = key_cipherdict["shard_ciphertexts"]
 
+            # The cryptainer validation only checked the shard count of readable cipherdicts, not of those revealed by
+            # the decryption of outer layers, and zip() would pair ciphertexts with wrong confs, or drop some
+            if len(shard_ciphertexts) != len(key_shared_secret_shards):
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,  # Like the other shared secret errors
+                    entry_message="Shared secret has %d shard ciphertexts for %d configured shards"
+                    % (len(shard_ciphertexts), len(key_shared_secret_shards)),
+                    entry_criticity=DecryptionErrorCriticity.ERROR,
+                    entry_exception=None,
+                )
+                return None
+
             with operation_report.operation_section(
                 "Deciphering %d shards of shared secret (threshold: %d)"
                 % (len(shard_ciphertexts), key_shared_secret_threshold)
             ):
-                # Shard counts were checked by the cryptainer validation, since shard ciphertexts are readable
                 for shard_idx, (shard_ciphertext, key_shared_secret_shard_conf) in enumerate(
                     zip(shard_ciphertexts, key_shared_secret_shards), start=1
                 ):
@@ -874,11 +888,13 @@ class CryptainerDecryptor(CryptainerBase):
         trustee_id = get_trustee_id(trustee)
         passphrases = self._get_passphrases(trustee_id)
         common_passphrases = self._get_passphrases(None)
+        common_passphrases_withheld = False
 
         if trustee.get("trustee_type") == CRYPTAINER_TRUSTEE_TYPES.JSONRPC_API_TRUSTEE:
             if common_passphrases:
                 # COMMON passphrases are NEVER sent over the network, since they might protect unrelated keys
                 logger.debug("Common passphrases are not sent to remote trustee %s", trustee_id)
+                common_passphrases_withheld = True
         else:
             passphrases += common_passphrases
 
@@ -936,8 +952,14 @@ class CryptainerDecryptor(CryptainerBase):
             except KeyLoadingError as exc:
                 operation_report.add_entry(
                     entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                    entry_message="Could not load private key %s/%s (missing passphrase?)"
-                    % (cipher_algo, keychain_uid),
+                    entry_message="Could not load private key %s/%s (missing passphrase?%s)"
+                    % (
+                        cipher_algo,
+                        keychain_uid,
+                        " common passphrases are not sent to remote trustees, give them for this trustee ID"
+                        if common_passphrases_withheld
+                        else "",
+                    ),
                     entry_exception=exc,
                 )
 
@@ -987,7 +1009,7 @@ class CryptainerDecryptor(CryptainerBase):
             public_key = load_asymmetric_key_from_pem_bytestring(
                 key_pem=public_key_pem, key_algo=payload_signature_algo
             )
-        except KeyLoadingError as exc:
+        except (KeyLoadingError, AlgorithmNotSupported) as exc:  # E.g. ML_DSA_65 on the fallback crypto backend
             message = "Failed loading signature key from pem bytestring (%s)" % payload_signature_algo
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import copy
+import functools
 import logging
 import os
 import random
@@ -1311,6 +1312,52 @@ def test_cryptainer_decryption_with_malformed_revealed_key_cipherdicts():
         )
 
 
+def test_cryptainer_decryption_with_revealed_shared_secret_of_wrong_shard_count():
+    # The shared secret cipherdict is only revealed by the decryption of the outer RSA_OAEP layer
+    rsa_layer = dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+    cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="AES_CBC",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                        key_shared_secret_threshold=1,
+                        key_shared_secret_shards=[dict(key_cipher_layers=[rsa_layer])] * 2,
+                    ),
+                    rsa_layer,
+                ],
+                payload_ciphertext_signatures=[],
+            )
+        ]
+    )
+    payload = b"some secret payload"
+    cryptainer = encrypt_payload_into_cryptainer(payload=payload, cryptoconf=cryptoconf, cryptainer_metadata=None)
+    assert decrypt_payload_from_cryptainer(cryptainer)[0] == payload
+
+    for alter_shard_ciphertexts, expected_counts in [
+        (lambda shard_ciphertexts: shard_ciphertexts[:1], (1, 2)),  # zip() would just decrypt the first shard
+        (lambda shard_ciphertexts: shard_ciphertexts + shard_ciphertexts[:1], (3, 2)),  # Or ignore the extra one
+    ]:
+
+        def _alter_shared_secret_cipherdict(key_struct_bytes):
+            key_struct = load_from_json_bytes(key_struct_bytes)
+            key_cipherdict = load_from_json_bytes(key_struct["key_bytes"])
+            key_cipherdict["shard_ciphertexts"] = alter_shard_ciphertexts(key_cipherdict["shard_ciphertexts"])
+            return _forge_key_struct_bytes(dump_to_json_bytes(key_cipherdict))
+
+        with _patch_trustee_decryption_results({1: _alter_shared_secret_cipherdict}):
+            result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer)
+        assert result_payload is None
+        _check_operation_report_entry(
+            operation_report=operation_report,
+            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+            entry_criticity=DecryptionErrorCriticity.ERROR,
+            entry_msg_match="Shared secret has %d shard ciphertexts for %d configured shards" % expected_counts,
+            exception_class=None,
+        )
+
+
 def _forge_key_struct_bytes(key_bytes):
     return dump_to_json_bytes(dict(key_bytes=key_bytes, cryptainer_metadata=None))
 
@@ -1775,6 +1822,32 @@ def test_common_passphrases_are_not_sent_to_jsonrpc_trustees():
             )
 
     assert sent_passphrases == [["remote_pass"], ["local_pass", "common_pass"]]
+
+    # The report of a passphrase failure tells why common passphrases didn't help, only when they were withheld
+    class FakeProxyWithProtectedKeys:
+        def decrypt_with_private_key(self, **kwargs):
+            raise KeyLoadingError("fake")
+
+    for trustee, passphrase_mapper, withheld in [
+        (jsonrpc_trustee, mapper, True),
+        (jsonrpc_trustee, {get_trustee_id(jsonrpc_trustee): ["remote_pass"]}, False),
+        (local_trustee, mapper, False),
+    ]:
+        decryptor = CryptainerDecryptor(keystore_pool=InMemoryKeystorePool(), passphrase_mapper=passphrase_mapper)
+        operation_report = OperationReport()
+        with patch("wacryptolib.cryptainer._decryptor.get_trustee_proxy", return_value=FakeProxyWithProtectedKeys()):
+            decryptor._decrypt_with_asymmetric_cipher(
+                cipher_algo="RSA_OAEP",
+                keychain_uid=uuid.uuid4(),
+                cipherdict={},
+                trustee=trustee,
+                cryptainer_metadata=None,
+                operation_report=operation_report,
+                key_ciphertext_format="json",
+            )
+        (error_entry,) = operation_report.get_error_entries()
+        assert "missing passphrase?" in error_entry["entry_message"]
+        assert ("common passphrases are not sent to remote trustees" in error_entry["entry_message"]) == withheld
 
 
 # Cryptoconf with 1 payload_cipher_layer containing 1 key_cipher_layer managed by an authenticator
@@ -3807,6 +3880,67 @@ def test_pq_hybrid_cryptainer_with_corrupted_ml_dsa_signature():
         exception_class=SignatureVerificationError,
     )
     assert operation_report.get_error_count() == 1
+
+
+@pytest.mark.requires_pycryptodome
+def test_post_quantum_branches_are_only_lost_on_fallback_crypto_backend():
+    """A backend lacking post-quantum algorithms (the fallback one) only loses the shards and signatures using them."""
+    from conftest import import_crypto_backend
+    import wacryptolib.keygen
+
+    skip_if_fallback_backend("ML-KEM/ML-DSA")  # To build the cryptainer
+    fallback = import_crypto_backend("fallback")
+    keystore_pool = InMemoryKeystorePool()
+
+    def _shard(key_cipher_algo):
+        return dict(key_cipher_layers=[dict(key_cipher_algo=key_cipher_algo, key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)])
+
+    cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="AES_CBC",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                        key_shared_secret_threshold=2,
+                        key_shared_secret_shards=[_shard("ML_KEM_768"), _shard("RSA_OAEP"), _shard("RSA_OAEP")],
+                    )
+                ],
+                payload_signatures=[
+                    dict(
+                        payload_digest_algo="SHA256",
+                        payload_signature_algo="ML_DSA_65",
+                        payload_signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+                    )
+                ],
+            )
+        ]
+    )
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"abc", cryptoconf=cryptoconf, cryptainer_metadata=None, keystore_pool=keystore_pool
+    )
+    keychain_uid = cryptainer["keychain_uid"]
+
+    registry = wacryptolib.keygen.ASYMMETRIC_KEY_ALGOS_REGISTRY
+    with mock.patch.dict(
+        registry["ML_KEM_768"], pem_import_function=functools.partial(fallback.import_pq_key_from_pem, "ML_KEM_768")
+    ), mock.patch.dict(
+        registry["ML_DSA_65"], pem_import_function=functools.partial(fallback.import_pq_key_from_pem, "ML_DSA_65")
+    ):
+        result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+        assert result_payload == b"abc"  # The 2 RSA shards suffice
+        error_messages = [entry["entry_message"] for entry in operation_report.get_error_entries()]
+        assert "Algorithm not supported by trustee (ML_KEM_768)" in error_messages
+        assert "Failed loading signature key from pem bytestring (ML_DSA_65)" in error_messages
+
+        trustee_api = TrusteeApi(keystore=keystore_pool.get_local_keyfactory())
+        keypair_identifiers = [
+            dict(keychain_uid=keychain_uid, key_algo="ML_KEM_768"),
+            dict(keychain_uid=keychain_uid, key_algo="RSA_OAEP"),
+        ]
+        result = trustee_api.request_decryption_authorization(keypair_identifiers, request_message="")
+        assert result["keypair_statuses"]["missing_private_key"] == keypair_identifiers[:1]
+        assert result["keypair_statuses"]["accepted"] == keypair_identifiers[1:]
 
 
 def test_cryptainer_suffix_helpers():

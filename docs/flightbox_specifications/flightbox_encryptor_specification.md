@@ -549,8 +549,10 @@ check every key before encrypting anything.
 cap it, to bound recursion or stack use, and MUST then reject deeper cryptoconfs at validation time, with a
 dedicated error (§5.5), never fail half-way. The depth unit is the **key cipher nesting level**: the
 `key_cipher_layers` list of a payload layer is at level 1, and the list inside a symmetric key layer or a
-shard is one level deeper than the list holding that layer. A cap MUST be at least 8 (the C
-implementation's default); the cryptoconfs of the compatibility corpus reach level 3. Such a cap only
+shard is one level deeper than the list holding that layer. A cap SHOULD be at least 8 (the default
+of the C and Rust implementations, which both accept caps from 1 to 64): an encryptor with a lower cap
+remains conformant, but refuses cryptoconfs which other encryptors accept, so that its cap SHOULD be
+documented. The cryptoconfs of the compatibility corpus reach level 3. Such a cap only
 restricts what an encryptor accepts to produce: decryptors and other readers of cryptainers MUST accept
 any nesting depth, within the item nesting limit of their document format (§5.4).
 
@@ -605,14 +607,14 @@ implementation uses (status names in parentheses, informative) and which its int
 
 | Category | Raised for | C status |
 |---|---|---|
-| decoding error | input bytes that are not a well-formed document (WA-CBOR rules, Extended JSON keyword maps, excessive item nesting) | `DECODING_ERROR` |
+| decoding error | input bytes that are not a well-formed document (WA-CBOR rules, Extended JSON keyword maps), excessive item nesting excepted | `DECODING_ERROR` |
 | unsupported format | unknown or missing format marker (e.g. `device_profile_format`) | `UNSUPPORTED_FORMAT` |
 | unsupported type | valid document items the implementation doesn't handle (floats, datetimes, bignums...) | `UNSUPPORTED_TYPE` |
 | invalid input | any schema violation of §5.1 and §5.2: unknown or missing keys, wrong types, unknown algo names, empty lists, bad threshold, both signature keys, metadata that is not a map or null, duplicate key entries | `INVALID_PROFILE` |
 | unsupported feature | valid input outside the implemented subset: signatures, a disabled document format, an algorithm not built in | `UNSUPPORTED_SIGNATURE`, `UNSUPPORTED_FEATURE`, `UNSUPPORTED_ALGORITHM` |
 | missing public key | an asymmetric layer resolving to no key (§5.3) | `MISSING_PUBLIC_KEY` |
 | key constraint violation | a public key outside §11.2 (or the stricter device profile rules), an all-zero X25519 shared secret | `KEY_CONSTRAINT_VIOLATION` |
-| nesting too deep | key cipher layers or metadata beyond the limits above | `NESTING_TOO_DEEP` |
+| nesting too deep | key cipher layers or metadata beyond the limits above, and document items nested deeper than the decoder's item nesting limit (64 levels at most in WA-CBOR), although such bytes are not a well-formed document either | `NESTING_TOO_DEEP` |
 | platform failure | out of memory, randomness source failure, crypto library failure, output write failure | `OUT_OF_MEMORY`, `RANDOMNESS_FAILURE`, `CRYPTO_BACKEND_FAILURE`, `SINK_WRITE_FAILURE` |
 | usage error | invalid arguments, calls in the wrong state (e.g. a chunk after finalization) | `INVALID_ARGUMENT`, `WRONG_STATE` |
 
@@ -1189,7 +1191,7 @@ where implementations have to decide:
 | Subset | rejecting unsupported features at validation time (§5.5) | any subset of algos, trustee types, signatures, formats | no signatures, root `keychain_uid` mandatory | same as C |
 | Key ciphertext format `F` | §2 serializations; field written only for `"cbor"` | one or both of `J`, `C`; one `F` per cryptainer | `F` = file format | `F` = file format |
 | Extended JSON bytes | decodable relaxed Extended JSON (§2) | any key order, any whitespace | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) |
-| Key cipher nesting | rejecting too deep cryptoconfs at validation | any cap of at least 8 (§5.2) | 8 (compile-time option) | 8 (run-time limit) |
+| Key cipher nesting | rejecting too deep cryptoconfs at validation | any cap, at least 8 recommended (§5.2) | 8 (compile-time option) | 8 (run-time limit) |
 | Metadata | map or null, no keyword maps, WA-CBOR depth limit (§5.4) | refusing floats, datetimes, decimals, bignums | sub-profile types only | sub-profile types only |
 | Randomness | a CSPRNG for every draw (§3.1) | any draw order | §6.8 order, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook |
 | UUID0 prefix | 80 random bits | zero prefix without a clock (§3.2) | zero prefix when the clock hook is absent or fails | zero prefix when the clock hook returns none |

@@ -176,6 +176,15 @@ Development
   shared golden cases (`bindings/golden_cases/`), with its cryptainers decrypted by wacryptolib; the interop tests also
   run against a `wasm32-wasip1` build of the Rust host tools (`tox -e typescript_flightbox`, CI job
   `typescript-flightbox`)
+* Add a Go flightbox encryptor for Linux hosts and single-board computers (`reimplementations/go/`, see its
+  README.md), with the feature set of the C and Rust ones: a pure-Go module (no cgo, Go 1.26 or later) over the
+  standard library's crypto, `golang.org/x/crypto` for ChaCha20 and Poly1305 and `filippo.io/bigmod` for raw RSA;
+  a `flightbox` package taking native Go metadata and streaming through `io.Writer`, with every random draw through
+  a platform hook; both document formats; host tools following the command-line protocol of the C ones, so that the
+  same interop tests drive the three implementations and compare their outputs, byte-identical under the same random
+  bytes and clock, the encrypt-file tool handling its output files as the C one does (forced replacement putting the
+  previous payload file back on failure, outputs synchronized to storage, `--bundle` minding a previous payload
+  file); unit, race, 32-bit and fuzz tests, cross-builds and govulncheck (`tox -e go_flightbox`)
 
 
 Version 0.12

@@ -1,0 +1,10 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Modules allowed in the build graph of the Go flightbox encryptor (design D4), besides the standard library and this
+# module: one per line, "module licence reason". check_dependency_allowlist.sh fails when
+# `go list -deps -test ./...` compiles a package of any other module. Versions are pinned by go.mod and go.sum.
+golang.org/x/crypto BSD-3-Clause chacha20 and poly1305 for the streamed ChaCha20-Poly1305 (design D8), which the standard library does not export; chacha20poly1305 as a test oracle only
+golang.org/x/sys BSD-3-Clause cpu feature detection, pulled by golang.org/x/crypto; windows for the write-through renaming of the encrypt-file tool on Windows (MoveFileEx), which the standard library does not export
+filippo.io/bigmod BSD-3-Clause constant-time modular exponentiation for the raw RSA operation (design D7), a re-export of the standard library's internal bigmod

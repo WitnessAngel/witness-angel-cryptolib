@@ -8,11 +8,13 @@ corpus helpers.
 
 They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_encrypt_file_cli) of the builds
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): directories holding these two tools,
-that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, and cargo target directories
-of the Rust tools (such as reimplementations/rust/target/debug), or directories of the wasm32-wasip1 build of the
-Rust tools beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"). Each build reports its
-implementation ("c" when it does not say), its crypto backend, its document formats and its target architecture
-("native" when it does not say) ("build-info" driver subcommand). Every test is skipped when no build is given.
+that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, cargo target directories of
+the Rust tools (such as reimplementations/rust/target/debug), output directories of the Go tools (built by
+"go build -o DIR/ ./cmd/..." in reimplementations/go), or directories of the wasm32-wasip1 build of the Rust tools
+beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"). Each build reports its
+implementation ("c" when it does not say, "rust" or "go"), its crypto backend, its document formats and its target
+architecture ("native" when it does not say) ("build-info" driver subcommand). Every test is skipped when no build
+is given.
 
 Run from the repository root, e.g.:
     WA_FLIGHTBOX_C_BUILD_DIR=build_mbedtls:build_wolfcrypt pytest reimplementations/c-language/tests/interop
@@ -63,8 +65,8 @@ WASI_UNSUPPORTED_TESTS = {
 
 
 class CBuild:
-    """A build directory of the C library or of the Rust tools, with its tools, implementation ("c" or "rust"),
-    crypto backend and enabled document formats."""
+    """A build directory of the C library, or of the Rust or Go tools, with its tools, implementation ("c", "rust"
+    or "go"), crypto backend and enabled document formats."""
 
     def __init__(self, build_dir: Path):
         self.build_dir = build_dir
@@ -87,7 +89,8 @@ class CBuild:
         if launcher.is_file():
             return [os.environ.get(NODE_ENVIRONMENT_VARIABLE) or "node", "--no-warnings", str(launcher)]
         raise RuntimeError(
-            "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools)"
+            "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools; Go: "
+            "go build -o DIR/ ./cmd/... in reimplementations/go)"
             % (name, self.build_dir)
         )
 

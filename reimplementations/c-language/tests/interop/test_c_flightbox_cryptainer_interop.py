@@ -292,7 +292,7 @@ def encrypt_with_c_driver(c_build, profile_name, document_format, payload, metad
 
     output = c_build.run_driver(*arguments)
     assert output["status"] == "WA_STATUS_OK", output
-    # Allocator diagnostics of the C driver (the Rust one has no allocator hook to measure them with)
+    # Allocator diagnostics of the C driver (the Rust and Go ones have no allocator hook to measure them with)
     if c_build.is_c_implementation:
         assert output["leaked_block_count"] == 0, output
         assert output["unwiped_secret_release_count"] == 0, output

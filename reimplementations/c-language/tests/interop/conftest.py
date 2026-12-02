@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 """
-Interoperability tests of the flightbox encryptors, C and Rust, against wacryptolib (design D13).
+Interoperability tests of the flightbox encryptors, C, Rust and Go, against wacryptolib (design D13).
 
 They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_encrypt_file_cli) of the builds
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): CMake build directories of the C library
-configured with -DWA_BUILD_TOOLS=ON, and cargo output directories of the Rust host tools
-(reimplementations/rust/target/debug), which follow the same command-line protocol. Each build reports its
+configured with -DWA_BUILD_TOOLS=ON, cargo output directories of the Rust host tools
+(reimplementations/rust/target/debug) and output directories of the Go tools (go build -o DIR/ ./cmd/... in
+reimplementations/go), which follow the same command-line protocol. Each build reports its
 implementation (C when absent), crypto backend and document formats ("build-info" driver subcommand). Every test is
 skipped when no build is given.
 

@@ -102,6 +102,19 @@ fn to_c_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
+/// A canonical path as C compilers take it: Windows canonical paths start with `\\?\` (`\\?\C:\...`, or
+/// `\\?\UNC\server\share\...` for a network share), which they do not understand.
+fn to_c_include_path(canonical_path: &Path) -> String {
+    let path = to_c_path(canonical_path);
+    if let Some(share_path) = path.strip_prefix("//?/UNC/") {
+        format!("//{share_path}")
+    } else if let Some(local_path) = path.strip_prefix("//?/") {
+        local_path.to_owned()
+    } else {
+        path
+    }
+}
+
 fn main() {
     let manifest_directory = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let output_directory = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -158,9 +171,7 @@ fn main() {
             println!("cargo:rerun-if-changed={}", default_settings.display());
             let directory = output_directory.join("wa_wolfssl_settings");
             fs::create_dir_all(&directory).expect("creating the settings directory");
-            // Windows canonical paths start with \\?\, which C compilers do not take
-            let include_path = to_c_path(&default_settings);
-            let include_path = include_path.strip_prefix("//?/").unwrap_or(&include_path);
+            let include_path = to_c_include_path(&default_settings);
             fs::write(
                 directory.join("user_settings.h"),
                 format!(
@@ -190,6 +201,10 @@ fn main() {
         );
     }
 
+    // Rebuilt when the wolfSSL tree changes, once any rerun-if-changed is printed: its headers, and its sources,
+    // including those that the compiled ones include (misc.c)
+    println!("cargo:rerun-if-changed={}", wolfssl_directory.join("wolfssl").display());
+    println!("cargo:rerun-if-changed={}", wolfcrypt_source_directory.display());
     let mut wolfcrypt = cc::Build::new();
     wolfcrypt
         .define("WOLFSSL_USER_SETTINGS", None)

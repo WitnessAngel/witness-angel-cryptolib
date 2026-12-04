@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "vitest": "./tests/harness.ts",
+    "@std/testing": "jsr:@std/testing@1.0.21",
+    "@std/expect": "jsr:@std/expect@1.0.20"
+  },
+  "nodeModulesDir": "none",
+  "lock": { "path": "./deno.lock", "frozen": false }
+}

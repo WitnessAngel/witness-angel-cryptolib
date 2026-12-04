@@ -1249,7 +1249,36 @@ device profile, with the same validation rules and error names. What differs:
   only caller-sized buffers (inline ciphertexts, decoded inputs) returning an out-of-memory error;
 - a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default).
 
-### 10.4 Notes for new reimplementations
+### 10.4 Bindings over the Rust library
+
+Languages other than C, Rust and Go create cryptainers through bindings to the Rust library rather than through
+their own copy of the algorithm (`bindings/`, whose `README.md` lists them with their shared conventions). A binding
+has the feature set and the input of the Rust profile above, and reproduces its bytes: each one replays the shared
+golden cases byte for byte under a test-only deterministic generator, and its outputs made with platform randomness
+are decrypted by wacryptolib. Errors carry the status names of "Error categories" (section 5).
+
+**TypeScript** (`bindings/typescript/`): the Rust library and its RustCrypto backend compiled to a WebAssembly
+module (`wasm32-unknown-unknown`, through `wasm-bindgen`), with a TypeScript API for browsers, Workers, Node.js,
+Deno and Bun. What differs from the Rust profile:
+
+- outputs are returned by each call: a chunk call returns the payload ciphertext it produced, as a new
+  `Uint8Array`, and finalization returns the rest of it and the cryptainer document; a Web Streams adapter and a
+  Node.js file helper are built on these calls;
+- all randomness comes from `crypto.getRandomValues` and the clock from `Date.now()`; nothing in the release
+  module takes random bytes, a seed or a time;
+- metadata is given as WA-CBOR bytes or as a tree of JavaScript values, refused when it has a type outside the
+  sub-profile (floats among others);
+- a trap of the module (a bug, or an allocation that cannot fail gracefully) leaves its instance unusable, and every
+  later call of the page or Worker is refused;
+- the module is isolated from nothing in its JavaScript realm: any script of the page can read its memory, or
+  replace `crypto.getRandomValues`, so pages should load it from their own origin, under a content security policy,
+  preferably in a dedicated Worker; and WebAssembly engines give no constant-time guarantee.
+
+The interoperability suite (see "Interoperability testing") also runs against a 32-bit WebAssembly build of the Rust
+host tools (`wasm32-wasip1`, under Node.js's WASI), which puts the 32-bit code paths of the RustCrypto backend,
+used by the module and by no native build, through every interop test.
+
+### 10.5 Notes for new reimplementations
 
 A new implementation can be written from this specification, the WA-CBOR specification and, for
 embedded inputs, the device profile specification. The table sums up what is fixed by the cryptainer

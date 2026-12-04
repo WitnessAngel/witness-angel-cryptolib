@@ -1,0 +1,257 @@
+## Context
+
+See proposal.md for the motivation and its stated assumption. The algorithm is specified by `docs/flightbox_specifications/flightbox_encryptor_specification.md` ("the spec" below, with section numbers), the input by `docs/flightbox_specifications/flightbox_device_profile_specification.md`, and the documents by `docs/specifications/wa_cbor_document_format.md`. Two implementations of the same feature set exist: the C library (archived change `add-c-flightbox-encryptor`) and the Rust workspace (change `add-rust-flightbox-encryptor`, cited below as "R-D1" to "R-D14"). Both keep three layers, an algorithmic core, portable composite constructions, and a thin set of primitives fully determined by their inputs, all randomness coming from one platform hook. This port keeps that layering, for the reasons of R-D5 (byte parity), plus Go-specific ones given in D5.
+
+Constraints that shape the design, as verified on 2026-11-22 (sources at the end of this section):
+
+- **Go releases.** Go 1.26.0 was released on 2026-02-10 and Go 1.27.0 on 2026-08-19; the latest minor releases are 1.26.11 and 1.27.4 (2026-11-10). Each major release is supported until two newer ones are out, so Go 1.26 is supported until Go 1.28 (expected February 2027).
+- **What the standard library gives**, at Go 1.26/1.27: `crypto/aes` and `crypto/cipher` (CBC, CTR), `crypto/sha256`, `crypto/sha512`, `crypto/hmac`, `crypto/hkdf` (`Extract`, `Expand`, `Key`, generic over the hash), `crypto/ecdh` (X25519), `crypto/mlkem` (ML-KEM-768 and 1024), `crypto/mlkem/mlkemtest` (derandomized encapsulation, new in 1.26), `crypto/hpke` (new in 1.26), `crypto/rsa` with `EncryptOAEPWithOptions` (new in 1.26), `crypto/fips140` with `Enforced()` and `WithoutEnforcement()` (new in 1.26), and the experimental `runtime/secret` (1.26, behind `GOEXPERIMENT=runtimesecret`).
+- **What it does not give**: a public ChaCha20, Poly1305 or ChaCha20-Poly1305 (they live in `golang.org/x/crypto`; the proposal to move `chacha20poly1305` into the standard library, golang/go#76294, is not in the 1.27 release notes), EAX, CMAC, Shamir, a raw RSA public operation, or a constant-time big-integer type (`math/big` is variable-time; the constant-time `bigmod` is internal).
+- **Randomness in the standard library.** Since Go 1.26 the random parameter of `rsa.GenerateKey`, `rsa.EncryptPKCS1v15`, `ecdh.Curve.GenerateKey`, `ecdsa` signing and key generation, `dsa.GenerateKey` and `rand.Prime` is ignored, a secure source being always used; `testing/cryptotest.SetGlobalRandom(t *testing.T, seed uint64)` replaces every implicit source for the duration of a test, from a seed (not from a caller's reader), and its documentation warns that "the way cryptographic algorithms use randomness is generally not specified and may change over time". `rsa.EncryptOAEP` still honours its reader: in 1.26 and 1.27 it reads exactly `hash.Size()` bytes with `io.ReadFull` (`drbg.ReadWithReader`, no `randutil.MaybeReadByte` there), but only for exponents `E` that are odd and at most 2^31 − 1, `E` being an `int`. `crypto/hpke` draws its ephemeral X25519 key and calls `mlkem.EncapsulationKey768.Encapsulate()`, which takes no randomness argument; only unexported test hooks override them. `mlkemtest.Encapsulate768(ek, random)` takes the 32 bytes, is documented "It must only be used for known-answer tests", and returns an error in FIPS 140-only mode.
+- **`crypto/hpke` matches §3.5.** Its pure `MLKEM768()` KEM has identifier `0x0041`, `enc` is the ML-KEM ciphertext and the shared secret is the ML-KEM shared key without any KDF step, as pycryptodome 4.2 does; `DHKEM(ecdh.X25519())` is `0x0020`; `HKDFSHA256()` and `ChaCha20Poly1305()` are provided; `Seal(pk, kdf, aead, info, plaintext)` uses an empty AAD and returns `enc || ciphertext`. It can therefore open the library's seals in tests (D6), but cannot produce them deterministically.
+- **FIPS 140-3.** `GOFIPS140` selects a frozen Go Cryptographic Module (v1.0.0, CMVP certificate #5247; v1.26.0, certificate #5581, announced as available from Go 1.26.12 and 1.27.5, which were not yet released on 2026-11-22). `GODEBUG=fips140=only` makes non-approved algorithms return errors or panic, and is described by the Go team as "a best effort mode meant for testing [...] not intended to be used in production". In that mode `crypto/ecdh` refuses X25519 keys, `crypto/rsa` refuses readers other than `crypto/rand.Reader`, and `mlkemtest` refuses derandomized encapsulation.
+- **Timing.** `crypto/aes` documents that it is not constant-time except with hardware AES (AES-NI on amd64, MSA on s390x, as examples). `crypto/rsa` private-key operations are constant-time; its public operation uses `bigmod.ExpShortVarTime`, constant-time in the base. `x/crypto/chacha20` documents that `XORKeyStream`'s time depends on the counter value (public).
+- **The interop suite** (`reimplementations/c-language/tests/interop/`) is already implementation-aware: a build is any directory listed in `WA_FLIGHTBOX_C_BUILD_DIR` holding `wa_flightbox_test_driver` and `wa_flightbox_encrypt_file_cli`; its identity is (`implementation` from `build-info`, `backend`); the parity test compares one build per identity; allocator diagnostics are asserted for C builds only.
+- **Shared vectors.** `reimplementations/rust/test_vectors/` holds JSON vectors generated from wacryptolib, pycryptodome and the C generators (backend conformance, primitives, writer outputs, WA-CBOR specification vectors, device profile samples), kept fresh by a pytest check. One valid profile sample, `rsa_large_coprime_exponent`, has a 2047-bit public exponent.
+- **The development machine** is Windows; no Go toolchain is installed there at the time of writing, so nothing in this design was compiled or probed. CI is GitHub Actions running tox.
+
+Sources: go.dev/doc/go1.26, go.dev/doc/go1.27, go.dev/doc/devel/release, go.dev/doc/security/fips140, pkg.go.dev pages of `crypto/rsa`, `crypto/hpke`, `crypto/mlkem/mlkemtest`, `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/rand`, `crypto/fips140`, `runtime/secret`, `testing/cryptotest` (all at go1.27.4), `golang.org/x/crypto/chacha20` and `poly1305` (v0.59.0, 2026-11-11), `filippo.io/bigmod` (v0.1.0, 2025-05-08), and the sources on the `release-branch.go1.26` and `release-branch.go1.27` branches of `crypto/internal/fips140/drbg/rand.go`, `crypto/internal/fips140/rsa/{rsa,pkcs1v22}.go`, `crypto/internal/fips140/aes/ctr.go`, `crypto/rsa/fips.go`, `crypto/ecdh/x25519.go`, `crypto/hpke/pq.go`, `crypto/mlkem/mlkemtest/mlkemtest.go`.
+
+## Goals / Non-Goals
+
+**Goals:**
+- A library a Go program embeds, with idiomatic interfaces (`io.Writer`, `io.WriterTo`, `errors.Is`), that builds with `CGO_ENABLED=0` for every listed `GOOS`/`GOARCH`.
+- The same observable behaviour as the C and Rust libraries: same accepted profiles, same error categories and locations, same bytes under deterministic randomness.
+- The standard library for every primitive it has, and as few modules as possible beyond it.
+- Reuse of the existing assets (specifications, JSON vectors, interop suite) instead of new copies.
+
+**Non-Goals:**
+- A public crypto backend interface (R-D3). On the targeted hosts, hardware AES is reached through the standard library's own assembly; a pluggable backend would only add surface. The primitives stay behind one internal package, so that one can be added later.
+- Single-format builds (R-D12): their purpose is code size on microcontrollers; on a host the second writer costs a few tens of kilobytes in a multi-megabyte binary.
+- Using the standard library's composites (`rsa.EncryptOAEP`, `crypto/hpke`, `mlkem.Encapsulate`) on the production path (D5). They are used as test oracles.
+- Decryption, key generation, signatures, digests, a cryptoconf-and-PEM input (Open Questions), a FIPS-approved subset (D12), TinyGo.
+
+## Decisions
+
+### D1. A Go reimplementation, compared with the alternatives
+
+The author asked for a Go implementation; the alternatives were weighed honestly, against the use the proposal assumes (a Go program on a Linux host embedding the encryptor):
+
+| Option | For | Against |
+|---|---|---|
+| **Go reimplementation** (this change) | Native library, memory-safe parsing, static binaries for any `GOOS`/`GOARCH` with no C toolchain, standard-library crypto maintained by the Go security team, the interop suite reused as is | A third full implementation to maintain beside C and Rust (about 6,000 lines of Go and tests, estimate); `x/crypto` and one more module; AES not constant-time on cores without AES instructions (D13) |
+| **cgo over the C library** | No new crypto code; parity with C by construction; validated backends (wolfCrypt) available | Loses the main reason to use Go: cgo needs a C cross-compiler and C library per target, and binaries are no longer trivially static; the memory-unsafe C parser runs in the Go process; wolfCrypt brings GPL-3.0 or a commercial licence; two build systems |
+| **Shipping the Rust or C host tools** | Exists today, zero new code, already tested by the interop suite; Rust's `x86_64`/`aarch64`/`armv7` musl targets give static binaries | A command-line program, not a library: a Go program would spawn a process per recording and pass files; cross-building Rust for several Linux targets needs a linker per target (or `cross`); no Go API for metadata, errors or streaming from memory |
+| **CPython wacryptolib on the host** | The reference itself, already running on the Raspberry Pi Zero 2 W of the Witness Angel apps | A Python runtime and pycryptodome on the device; not embeddable in Go |
+
+The Go reimplementation is the only option that gives a Go library without cgo. If no Go program were going to embed the encryptor, shipping the Rust host tools would be cheaper. The author settled the question on 2026-11-22: Go gets a reimplementation, and is the only language to get one, the others (TypeScript through WebAssembly, Java and Kotlin through a thin Java wrapper, Swift) using bindings to the Rust or C library.
+
+### D2. Module layout and naming
+
+```
+reimplementations/go/
+  go.mod                  module github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go, go 1.26.0
+  go.sum                  committed
+  README.md               integration guide (D17)
+  dependency_allowlist.txt  modules allowed in the build graph, with licence and reason (D16)
+  flightbox/              the public package: DeviceProfile, Encryptor, FinishedCryptainer, options, limits,
+                          hooks, errors, metadata types, DocumentFormat and its suffix
+  internal/core/          the flightbox algorithm (spec §6-§9), no crypto code: base generation, key cipher layers,
+                          payload pipeline, finalization, cryptoconf validation, error locations
+  internal/encoding/      value tree, document tree constraints, WA-CBOR sub-profile decoder, device profile,
+                          WA-CBOR deterministic writer, Extended JSON writer, constant-time base64, UTF-8 checks
+  internal/primitives/    the only package importing crypto: AES-CBC with PKCS#7, CMAC, EAX, streamed
+                          ChaCha20-Poly1305, OAEP-SHA-512 and its chunking, raw RSA, HPKE seal with its two KEMs,
+                          Shamir GF(2^128), UUID0, symkey generation, public key constraints, secret buffers
+  internal/testsupport/   splitmix64 generator and incrementing clock of the C driver, vector file loaders
+  cmd/wa_flightbox_encrypt_file_cli/
+  cmd/wa_flightbox_test_driver/
+  build_and_test_go.sh    the whole matrix (D16)
+```
+
+Names follow the Rust tree where it maps to Go (files `cryptainer_base_generation.go`, `hpke_base_mode_seal.go`...), so that the three implementations read side by side, and source files carry the same spec section references. Go conventions apply to identifiers (`flightbox.LoadDeviceProfile`, `Encryptor.Finalize`). Commands keep the C tools' names, which the interop suite looks for. The module root holds no package: its last path element, `go`, is a keyword and cannot be a package name.
+
+Alternative considered: one package with everything exported from the root. Rejected: `internal/` keeps the primitives and codecs out of the supported API while letting the test driver reach them, which Rust needed a hidden `internals` module for (R-D14).
+
+### D3. Crypto per primitive
+
+| Primitive | Source | Randomness | Timing | In the Go Cryptographic Module |
+|---|---|---|---|---|
+| AES-256 block, CBC, CTR | `crypto/aes`, `crypto/cipher` (CTR wraps modulo 2^128 per `add128` in `fips140/aes/ctr.go`, as §3.4 needs) | none | constant-time only with AES instructions (D13) | yes |
+| CMAC, EAX | own code over `cipher.Block` and `cipher.NewCTR` | none | as AES | no (own code) |
+| ChaCha20, Poly1305 | `golang.org/x/crypto/chacha20` and `poly1305`, composed per RFC 8439 (D8) | none | constant-time ARX; time depends on the public counter | no |
+| SHA-256, SHA-512, HMAC-SHA256 | `crypto/sha256`, `crypto/sha512`, `crypto/hmac` | none | constant-time | yes |
+| HKDF-SHA256 | `crypto/hkdf.Extract` and `Expand` (info is a `string`, converted from the labeled bytes) | none | constant-time | yes |
+| X25519 | `ecdh.X25519().NewPrivateKey(32 hook bytes)`, `PrivateKey.PublicKey()`, `PrivateKey.ECDH()` (errors on an all-zero result) | injected through the scalar | constant-time Montgomery ladder over the fiat field | code inside, algorithm not approved; refused under `fips140=only` |
+| ML-KEM-768 encapsulation | `mlkem.NewEncapsulationKey768` then `mlkemtest.Encapsulate768(ek, 32 hook bytes)` (D9) | injected | constant-time | yes, but derandomized encapsulation refused under `fips140=only` |
+| RSA public operation | `filippo.io/bigmod`: `NewModulus(n)`, `Nat.Exp(m, e bytes, n)` (D7) | none | constant-time in the base (the OAEP block) and in the exponent value | no |
+| OAEP-SHA-512 encoding, 60-byte chunks | own code (§3.5 step by step), seeds from the hook | injected | constant-time apart from public lengths | no |
+| HPKE base-mode seal | own code (§3.5) over the rows above | through the KEMs | — | no |
+| Shamir over GF(2^128) | own code, branch-free shift-and-xor multiplication | injected coefficients | constant-time by construction (not guaranteed by the compiler) | no |
+| Public key checks | own code; `math/big` for `gcd(n, e)` on public values | none | variable-time, on public data | — |
+
+### D4. Dependency policy and minimum Go version
+
+- **Minimum Go 1.26** (`go 1.26.0` in `go.mod`, no `toolchain` line), because of `mlkemtest` and `fips140.Enforced()`. CI tests the oldest and newest supported releases (1.26.x and 1.27.x). The minimum is raised when a release leaves support, in a CHANGELOG entry.
+- **Standard library first.** Beyond it, the build graph (the packages actually compiled, `go list -deps`, not the whole `go list -m all` module graph, which includes test-only requirements of `x/crypto`) may only contain:
+  - `golang.org/x/crypto` (`chacha20`, `poly1305`, `internal/alias`), BSD-3-Clause, maintained by the Go team;
+  - `golang.org/x/sys` (`cpu`, pulled by `x/crypto` for feature detection), BSD-3-Clause;
+  - `filippo.io/bigmod`, BSD-3-Clause, a re-export of the standard library's internal `bigmod` by its author, the former Go security lead.
+
+  The exact list is confirmed at implementation time (task 2.1) and written to `dependency_allowlist.txt`; a script fails when `go list -deps -f '{{.Module}}'` shows anything else (D16).
+- **`x/crypto/poly1305` is deprecated** for general use ("a cryptographic building block that is not safe for general purpose use"): that is exactly the use made here, under `chacha20poly1305`-equivalent composition. The `staticcheck` deprecation warning, if `staticcheck` is used, is suppressed in that one file with a comment.
+
+Alternative considered: standard library only. Impossible without writing ChaCha20 and Poly1305 by hand (the standard library vendors `x/crypto/chacha20poly1305` for TLS and HPKE but does not export it) and a constant-time modular exponentiation. Writing ChaCha20 and Poly1305 is a few hundred lines, but replaces code the Go team maintains and fuzzes with code nobody else uses; rejected. Copying the standard library's `bigmod` into `internal/` (pure-Go `purego` variant, BSD-3-Clause) is the fallback if `filippo.io/bigmod` stops being maintained (Risks).
+
+### D5. Byte parity with C and Rust, and why the composites are written here
+
+Byte parity under the deterministic generator is a goal, as in R-D5: it is the strongest test that three implementations read the spec the same way, and the suite already has it. It needs every random value to come from the hook, in the order and sizes of the C library (spec requirement "Randomness under caller control"). The standard library's composites fail that test, each for its own reason:
+
+- `crypto/hpke`: the ephemeral X25519 key and the ML-KEM coins come from the runtime's source, injectable only by `cryptotest.SetGlobalRandom` inside a `go test` and from a seed, not from the C driver's splitmix64 stream. Unusable for the test driver, and the library could not honour its own hook.
+- `mlkem.EncapsulationKey768.Encapsulate()`: no randomness argument.
+- `rsa.EncryptOAEPWithOptions(SHA-512)`: does read exactly 64 bytes per call from the given reader in 1.26 and 1.27, so it would give parity today. It is still rejected, for two reasons: it refuses public exponents above 2^31 − 1, while the device profile capability accepts any odd `3 <= e < n` and the valid sample `rsa_large_coprime_exponent` would then be accepted at load and fail at encryption (or the Go loader would disagree with C and Rust); and Go 1.26 just made the reader of `EncryptPKCS1v15` and of every key generator ignored, with the explicit warning that the use of randomness "may change over time", so relying on the reader of `EncryptOAEP` would make parity depend on an unpromised behaviour.
+
+So the composites are written in `internal/primitives`, from the spec's step-by-step text, over primitives whose randomness is either absent or passed as bytes: OAEP over SHA-512 and the raw operation of D7; HPKE over `crypto/ecdh` with a given scalar, `crypto/hkdf` and the ChaCha20-Poly1305 of D8; ML-KEM through `mlkemtest` (D9). This is what C and Rust do too. The standard library's composites become oracles (D14): `rsa.DecryptOAEP` with SHA-512 opens our chunks, `hpke.Open` opens our seals, `x/crypto/chacha20poly1305` one-shot equals our streaming output.
+
+### D6. HPKE: hand-written, checked against `crypto/hpke`
+
+The seal of §3.5 is written once with a KEM interface of two implementations (DHKEM X25519 and ML-KEM-768), sharing the key schedule and the single `Seal` with sequence number 0, as R-D1's `hpke_base_mode_seal.rs`. The DHKEM checks the all-zero shared secret itself (as Rust does), in addition to `ECDH()`'s error, both mapped to the key-constraint error, which avoids the C/Rust discrepancy noted in R-D14 for keys that profiles cannot carry anyway.
+
+Facts checked against `crypto/hpke` (go1.27.4): KEM `0x0041` for `MLKEM768()`, `enc` = ML-KEM ciphertext, shared secret used as is; `0x0020` DHKEM(X25519, HKDF-SHA256). Since the ML-KEM KEM identifier comes from `draft-ietf-hpke-pq` and Go may follow later draft revisions while wacryptolib is pinned to pycryptodome 4.2's choices (§3.5), the oracle test is a cross-check, not the reference: the reference remains wacryptolib decrypting the output and the pycryptodome-derived vectors. If a future Go release changes `MLKEM768()`, the oracle test is the one that changes, not the library.
+
+### D7. Raw RSA through `filippo.io/bigmod`
+
+`n` is loaded with `bigmod.NewModulus(modulus bytes)` (rejecting even moduli, which the profile loader has already refused), the OAEP block with `Nat.SetBytes(em, n)` (which rejects `em >= n`; impossible since `em` starts with a zero byte), and the result is `Nat.Exp(m, exponent bytes, n).Bytes(n)`, which writes exactly `k` bytes, leading zeros kept (§11.1 rule 21). `Exp` is constant-time in the base and in the value of the exponent; it is slower than `ExpShortVarTime` for `e = 65537` by a small constant (3-byte exponent), which is negligible against the per-chunk SHA-512 work. The modulus is precomputed once per profile key and shared read-only between goroutines; whether `bigmod.Modulus` is safe for concurrent reads is checked in task 4.4 (the standard library shares it across `PublicKey` uses), else one is built per wrapping.
+
+Alternatives considered: `math/big.Int.Exp`, variable-time in the base, which is the secret OAEP block (rejected); `crypto/rsa` (D5); `cloudflare/circl` (no exported constant-time modular exponentiation for this use; not checked further); vendoring `bigmod` (the fallback of D4).
+
+### D8. Streamed ChaCha20-Poly1305
+
+`chacha20.NewUnauthenticatedCipher(key, nonce)`; block 0 gives the 32-byte Poly1305 key (`XORKeyStream` over 64 zero bytes, the last 32 discarded and wiped), then `SetCounter(1)`; ciphertext bytes are fed to `poly1305.New(&key)` as they are produced; at the end, zero padding to 16 bytes, then the little-endian 64-bit AAD length (0) and ciphertext length. Byte counts are `uint64` on every platform. Before each write, the layer checks that the total stays within (2^32 − 1) × 64 bytes, the RFC 8439 limit with the counter starting at 1, and returns the invalid-argument error otherwise, before `x/crypto` would panic on counter overflow. One-shot key wrapping and HPKE use the same code with a single update, so there is one ChaCha20-Poly1305 in the library; the oracle test compares it with `chacha20poly1305.New(key).Seal` on the RFC 8439 vector and on random lengths, including empty input and multi-update splits.
+
+### D9. ML-KEM encapsulation from hook coins through `mlkemtest`
+
+`mlkemtest.Encapsulate768` is `ML-KEM.Encaps_internal` with caller-given `m`, which is what FIPS 203 `ML-KEM.Encaps` does after drawing `m` from an approved RBG. Fed from a CSPRNG hook, it is cryptographically equivalent to `Encapsulate()`. Its documentation says it "must only be used for known-answer tests", which this use contradicts in letter; it is in the standard library, under the Go 1 compatibility promise, so it cannot disappear, and its only behavioural restriction is the FIPS 140-only refusal that D12 handles up front. The call is confined to one function of `internal/primitives`, with a comment stating the deviation, and the README states it.
+
+Alternatives considered:
+- `Encapsulate()` in production and `mlkemtest` in the test driver only: two code paths, the tested one not being the shipped one, and the library's hook would no longer govern every draw. Rejected.
+- `cloudflare/circl`'s ML-KEM, whose encapsulation takes a seed: a large extra dependency for one function, outside the standard library's audit and FIPS work. Kept as the fallback if the author refuses the `mlkemtest` deviation (Open Questions).
+
+### D10. Value tree and codecs
+
+The data model is a small sum type in `internal/encoding` (null, bool, int64, text, bytes, UUID, array, map with sorted entries), as R-D6, the cryptoconf being cloned into it, which gives the alias-free deep copy of §6.6. Public metadata is accepted as native Go values (D11) and converted into that tree once, with the type, UTF-8, keyword-map and depth checks; a cyclic native map is caught by the depth limit and reported as nesting too deep.
+
+Both writers stream to a buffered `io.Writer` and order keys their own way: code point order for Extended JSON, which is Go's native byte-wise string order of UTF-8 (unlike JavaScript, Java or C#, §2.1), and encoded-bytes order for WA-CBOR. The Extended JSON writer escapes as §2.1 (lowercase `\uXXXX`, surrogate pairs, `/` unescaped, ASCII output). The WA-CBOR sub-profile decoder is written by hand with the accepted, unsupported and invalid classes of the C decoder, lengths checked against the remaining input before any allocation (so a decoded profile allocates at most a constant factor of its size), and an explicit depth counter.
+
+Alternatives considered: `encoding/json` (writes non-ASCII raw, escapes `<`, `>`, `&` and U+2028/2029, compact separators: not byte-exact) and `fxamacker/cbor` (has core deterministic encoding, but the WA-CBOR rules and the C decoder's error categories would need as much code around it, for a dependency). Rejected, as in R-D6.
+
+### D11. Public API, lifecycle, errors, limits and memory
+
+```go
+limits := flightbox.DefaultLimits()                        // or flightbox.NewLimits(...) (error above 64 CBOR levels)
+profile, err := flightbox.LoadDeviceProfile(profileBytes, limits)   // immutable, safe for concurrent use
+
+encryptor, err := flightbox.NewEncryptor(profile, flightbox.EncryptorOptions{
+	Format:      flightbox.FormatCBOR,                     // default FormatExtendedJSON
+	Metadata:    map[string]any{"device_id": "fb-07", "sequence": int64(42)},  // or a decoded WA-CBOR map, or nil
+	PayloadSink: payloadFile,                              // io.Writer: offloaded; nil: inline
+	Hooks:       nil,                                      // nil: flightbox.SystemHooks (crypto/rand, time.Now)
+})                                                         // step 1: every random draw happens here
+if err != nil { return err }
+defer encryptor.Close()                                    // wipes secrets; idempotent; harmless after Finalize
+if _, err := io.Copy(encryptor, recording); err != nil {   // step 2: io.Writer and io.ReaderFrom
+	return err
+}
+finished, err := encryptor.Finalize()                      // end of step 2 and step 3
+if err != nil { return err }
+_, err = finished.WriteTo(cryptainerFile)                  // io.WriterTo
+flightbox.FormatCBOR.CryptainerSuffix()                    // ".crypt.cbor"
+```
+
+- **Hooks**: `type PlatformHooks interface { FillRandom(p []byte) error; UnixTimeInTenThousandthsOfSecond() (uint64, bool) }`. `SystemHooks` uses `crypto/rand.Read`, which, per its current documentation, never returns an error and crashes the program irrecoverably if the OS source fails; the hook therefore cannot report a randomness failure on the default path, which the README states. Hooks are only called inside `NewEncryptor`.
+- **Metadata types**: `nil`, `bool`, all signed and unsigned integer types within the signed 64-bit range, `string`, `[]byte` (copied), `flightbox.UUID` (`[16]byte`), `[]any`, `map[string]any`; anything else (floats, `time.Time`, structs, other map types) gives the unsupported-type error with its location. `flightbox.DecodeMetadataFromCBOR(bytes, limits)` returns such a map.
+- **Lifecycle**: Go cannot reject a write after `Finalize` at compile time, unlike R-D7; the encryptor has a state, and a call in the wrong state, or any call after a failure, returns the wrong-state error and writes nothing. `Write` processes data in internal slices of `PayloadProcessingSliceSize` bytes (default 4096, a multiple of 16) through preallocated buffers, so steady-state writes allocate nothing (`testing.AllocsPerRun` = 0) and offloaded memory is independent of the payload and of the write sizes. `ReadFrom` reads into the same buffers.
+- **Errors**: `type ErrorKind int` implementing `error`, with `StatusName()` giving the C name (`WA_STATUS_INVALID_PROFILE`); `type Error struct { Kind ErrorKind; Location string; Err error }` with `Is(target)` matching its kind and `Unwrap()` returning the writer's or hook's error. `errors.Is(err, flightbox.ErrMissingPublicKey)` is the documented test. The kinds are those of §5.5 and of the C library, except that Go cannot recover from allocation failure (the runtime aborts), so `ErrOutOfMemory` is only returned when an inline ciphertext would exceed the optional `MaxInlineCiphertextSize` (0, unlimited, by default), the README saying to use offloaded payloads beyond a few megabytes.
+- **Limits**: `Limits{MaxKeyCipherNestingDepth: 8 (1-64), MaxCBORNestingDepth: 64 (8-64), MaxRSAModulusBits: 4096 (2048-8192)}`, as in the Rust library.
+- **Concurrency**: no global mutable state; `DeviceProfile` immutable; an `Encryptor` is not safe for concurrent use, like `hash.Hash`, which the doc comment states.
+- **Panics**: none on any input; the library does not `recover()` at its boundary, since a panic would be a bug to fix, not an error to report; fuzzing (D14) checks the parsing code.
+
+### D12. FIPS 140-3 mode
+
+Of the required algorithms, only AES, SHA-2, HMAC, HKDF and ML-KEM run inside the Go Cryptographic Module, and ML-KEM only through the derandomized entry point that `fips140=only` refuses; X25519 is in the module's code but not approved; ChaCha20, Poly1305, EAX, CMAC, OAEP padding, the raw RSA operation and Shamir are outside it. A cryptainer therefore can never be a FIPS-approved product, and the library claims nothing.
+
+- `GODEBUG=fips140=only` (`fips140.Enforced()`): `NewEncryptor` fails with the unsupported-feature error before any draw. Failing later would surface as an error from `ecdh` or `mlkemtest` halfway through step 1, or not at all for the `x/crypto` and own code, which `fips140=only` does not see. Profile loading still works (it is parsing and public-key arithmetic).
+- `GODEBUG=fips140=on` or a `GOFIPS140` build: works as usual; the module's self-tests and DRBG apply to what runs inside it, and `SystemHooks` gets its bytes from the module's DRBG through `crypto/rand`. `build-info` reports `fips140.Enabled()` and `fips140.Version()`.
+
+Alternative considered: wrapping step 1 in `fips140.WithoutEnforcement`. Rejected: it would silently override an operator's explicit choice. A FIPS-approved subset (AES-CBC payloads, RSA-OAEP through `crypto/rsa` with `crypto/rand.Reader`, ML-KEM through `Encapsulate()`, no EAX, ChaCha20, X25519 nor Shamir) is possible but gives up the hook and parity, and wacryptolib cryptoconfs would have to be restricted to it; left to a later change if a customer needs it.
+
+### D13. Secret hygiene and side channels, as far as Go allows
+
+What the library does:
+- secrets live in fixed-size arrays or in a `secretBuffer` that never grows in place (a growth allocates, copies, `clear()`s the old block and drops it), and are cleared as soon as each layer is done, then at `Finalize`/`Close`, on every error path (`defer`);
+- Extended JSON serializations of symkeys and key structs, which contain base64 of secret bytes, are written into such buffers, through a branch-free arithmetic base64 encoder (the C and Rust encoders use a table lookup indexed by secret bits; this is a small improvement, not a parity issue since the output is identical);
+- no secret in error messages or `String()` methods; `flightbox.Encryptor` has no exported field.
+
+What Go does not allow, stated in the README:
+- the internal states of `cipher.Block` (AES key schedule), `hmac`, `chacha20.Cipher`, `poly1305.MAC`, `ecdh.PrivateKey`, `mlkem` and `bigmod` values cannot be wiped from outside; they become garbage and are reused or released by the runtime, which does not zero memory on free;
+- the compiler may copy values to the stack and registers, and stacks are moved on growth without wiping the old copy; `clear()` is not documented as immune to dead-store elimination, although the current compiler does not remove it on heap memory;
+- with `GOEXPERIMENT=runtimesecret` on `linux/amd64` and `linux/arm64`, step 1 and `Finalize` run inside `secret.Do`, which erases the registers and stack used and, once unreachable, the heap allocations made inside (so the AES schedules and key wrapping temporaries created in step 1 are covered); a `runtimesecret` build tag selects this, other builds call the function directly. The experiment is not under the Go 1 compatibility promise; CI builds and tests that variant on `linux/amd64`.
+
+Timing: the AES of `crypto/aes` is constant-time only with hardware AES (the documentation names amd64 with AES-NI and s390x as examples; arm64 with the ARMv8 Crypto Extensions has an assembly path too, which the documentation does not state, unverified); on 32-bit ARM, MIPS, RISC-V and on arm64 cores without the extensions (the BCM2710A1 of the Raspberry Pi Zero 2 W and Pi 3 is believed to lack them, unverified), it uses lookup tables, exposed to cache-timing attacks by code running on the same machine. The README states it; the library does not replace AES. Everything else on secret data is constant-time (D3).
+
+### D14. Tests
+
+- **Shared vectors**: the Go tests read the JSON files of `reimplementations/rust/test_vectors/` in place (backend conformance, primitives, writer outputs, WA-CBOR specification vectors, device profile samples), so the three implementations test against the same bytes, whose freshness the existing pytest check already guards. They are not copied into the Go tree.
+- **Primitive conformance**: SP 800-38A AES-256 CBC and CTR (with the counter wrap-around vector), SP 800-38B CMAC, the EAX reference outputs, RFC 8439 (single and multi-update, empty), FIPS 180-4, RFC 4231, RFC 5869, RFC 7748, RFC 9180 A.2.1, the fixed-seed OAEP vector, the raw RSA values (4096 bits included), the ML-KEM-768 known answers and pycryptodome encapsulations, Shamir with injected coefficients and a test-only recombination.
+- **Oracles** (D5): `rsa.DecryptOAEP(sha512)` on generated keys, with `rsa1024min` irrelevant at 2048 bits; `hpke.Open` for both KEMs; `chacha20poly1305` one-shot.
+- **Core**: validation rules with the error kinds and locations of the profile samples, the §6.7 nesting in each format read back with a test-only reader, field-by-field checks of created cryptainers, chunking equivalence for 1 to 3 mixed layers, the failed and wrong states, metadata conversion and copying, the recorded draw sequence of the spec scenario, white-box wiping checks, `testing.AllocsPerRun` on `Write`, and 16 parallel encryptors under `go test -race`.
+- **Fuzzing**: native `go test -fuzz` targets for the WA-CBOR decoder, the profile loader and the metadata converter, seeded with the WA-CBOR vectors and the profile samples; 60 s each in the script, longer runs by hand; a found input is committed under `testdata/fuzz/` and becomes a regression test automatically.
+- **Static checks**: `gofmt -l` empty, `go vet ./...`, `govulncheck ./...` (installed by `go install golang.org/x/vuln/cmd/govulncheck@<pinned version>` in the script, not as a `tool` directive, which would add `x/vuln` to the module graph), the allowlist check of D4.
+- **Platforms**: tests on `linux/amd64`, then `GOARCH=386 go test ./...` on the same machine (32-bit `int`, natively runnable on amd64 Linux); cross-builds of the tools for every pair of the spec with `CGO_ENABLED=0`; optionally `linux/arm` and `linux/arm64` test binaries under `qemu-user` when installed. The script compares the 386 and amd64 drivers' deterministic cryptainers with `cmp`, since the interop suite keeps one build per (implementation, backend).
+- **Interoperability**: the existing suite, unchanged in its assertions (D15).
+
+### D15. Host tools and the interop suite
+
+`cmd/wa_flightbox_test_driver` and `cmd/wa_flightbox_encrypt_file_cli` implement the protocol of the C tools: same subcommands and arguments (`build-info`, `symmetric-encrypt`, `hpke-seal`, `ml-kem-encapsulate`, `cbor-decode`, `serialize`, `wrap-key`, `load-profile`, `encrypt-cryptainer` with `--seed` and `--time`), hex arguments or `@FILE`, one JSON object on stdout with lowercase hex and the C status names, exit codes 0, 1 and 2; the CLI's naming, `--force` replacement once complete, refusal of outputs that are inputs, payload-first write order and cleanup. Arguments are parsed with `os.Args` by hand rather than `flag`, whose syntax and messages differ from the C tools'. The driver reimplements the C driver's splitmix64 generator and its clock incremented per call. `build-info` gives `"implementation": "go"`, `"backend": "GO_CRYPTO"`, both formats, and `"fips140_enabled"` and `"go_version"` as extra fields, which the suite ignores.
+
+The suite needs no logic change: Go tool directories are listed in `WA_FLIGHTBOX_C_BUILD_DIR` beside C and Rust ones; the identity ("go", "GO_CRYPTO") makes the parity test compare Go with every other build; the allocator assertions are already C-only. Docstrings and the "not found" message of `c_flightbox_interop_support.py` are updated to name Go.
+
+### D16. Build, CI and supply chain
+
+- `build_and_test_go.sh`: `gofmt`, `go vet`, the allowlist check, `go test ./...` and `-race`, `GOARCH=386` tests, the `runtimesecret` variant, fuzz smoke runs, cross-builds of the tools for every pair (sizes printed), the 386/amd64 parity `cmp`, `govulncheck`, then it writes the tool directory to `$WA_BUILD_ROOT/interop_build_dirs.txt`, appending the C and Rust tool directories that exist, as the Rust script does. It runs on Linux, WSL, macOS and Windows Git Bash (skipping `-race` without cgo, and `qemu`), skipping missing tools with a message unless `WA_REQUIRE_ALL_STEPS=1`.
+- tox: a `go_flightbox` environment running the script, then the interop pytest with the listed directories, passing `GOROOT`, `GOPATH`, `GOCACHE`, `GOFLAGS`, `GOTOOLCHAIN` and `WA_FUZZ_SECONDS`.
+- CI: a `go-flightbox` job on `ubuntu-latest` with `actions/setup-go` for each of the two supported Go releases, `gcc` for `-race` (cgo), and optionally `qemu-user-static`; it runs `tox -e go_flightbox` with `WA_REQUIRE_ALL_STEPS=1`. `GOTOOLCHAIN=local`, so that a `go.mod` change cannot silently download another toolchain.
+- Supply chain: `go.sum` committed, `GOFLAGS=-mod=readonly`, `go mod verify` in the script; the allowlist names each module, its licence and why it is needed.
+- **TinyGo is out of scope**: microcontrollers are served by the C and Rust libraries, and this design relies on `crypto/ecdh`, `crypto/mlkem/mlkemtest`, `crypto/fips140` and the race detector, whose TinyGo support was not evaluated.
+
+### D17. Documentation and licence
+
+- `reimplementations/go/README.md`: purpose and the D1 trade-off, layout, an API walkthrough compiled as a runnable `Example` test, the hook contract with the RNG warnings of the other READMEs (and the `crypto/rand.Read` crash behaviour), metadata types, limits, the FIPS behaviour of D12, the secret and timing limits of D13 per platform, the `mlkemtest` deviation of D9, dependencies and licences, building, cross-compiling and testing.
+- Encryptor specification, section 10: a "Go profile" subsection after the Rust one, and a "Go choice" column in the notes' table (input, public keys, subset, `F`, Extended JSON bytes, nesting cap, metadata, randomness, UUID0 prefix, payload, errors, secrets), the subsection numbers being settled with any other pending reimplementation change; references to the notes' section number updated across the repository.
+- `CHANGELOG` entry.
+- Licence: the Go code is GPL-2.0-or-later with SPDX headers like the rest of the repository; the standard library, `x/crypto`, `x/sys` and `bigmod` are BSD-3-Clause, compatible, and their notices must accompany distributed binaries (the README lists them, and how to collect them).
+
+## Risks / Trade-offs
+
+- [A third full implementation to maintain, with no Go consumer in the repository] → The core mirrors the Rust one module by module and shares its vectors and interop suite, so a spec change is applied three times but tested once. The author accepted that cost for Go alone (D1).
+- [`mlkemtest` used outside known-answer tests (D9)] → Confined to one function, documented, cryptographically equivalent with a CSPRNG hook; CIRCL is the drop-in fallback.
+- [`filippo.io/bigmod` is v0.x, last released 2025-05-08, "API is NOT stable", single maintainer] → Pinned in `go.sum`, covered by `govulncheck`, used through one function; the standard library's internal `bigmod` (BSD-3-Clause) can be vendored in pure-Go form if it is abandoned.
+- [Table-based AES on cores without AES instructions (D13)] → Documented per platform; the attack needs code running on the same device. Products on such cores that need more can use the Rust library, whose fixsliced AES is constant-time.
+- [Secrets copied by the runtime beyond the library's reach (D13)] → Stated plainly; `runtime/secret` on linux/amd64 and arm64 reduces it; no stronger claim is made than Go permits.
+- [A future Go release changes `ecdh` X25519 `NewPrivateKey` semantics or makes `mlkemtest` refuse more cases] → Both are covered by the parity and vector tests, run on the newest Go in CI, so a change shows as a failing test, not as silent non-determinism.
+- [The RFC 8439 check before `x/crypto`'s own counter panic] → Tested at the boundary with a preset byte count (spec scenario).
+- [`crypto/rand.Read` crashes instead of erroring] → Documented; callers needing to handle RNG failure pass their own hook.
+- [The vectors live in the Rust tree, whose change is not archived] → The Go tests depend on files, not on Rust code; moving them to a neutral directory is an open question shared with the Rust change.
+- [Go's `-race` needs cgo] → It runs in CI on Linux with `gcc`; the library itself never needs cgo.
+
+## Migration Plan
+
+Purely additive: a new directory, a tox environment, a CI job, documentation, and docstring updates in the interop support. Nothing changes for wacryptolib, the C library or the Rust library; rollback is a revert. Prerequisites: `add-rust-flightbox-encryptor` archived (its vectors and interop support are reused), and the section numbering of §10 agreed with the pending bindings changes.
+
+## Open Questions
+
+- **`mlkemtest` in production (D9)**: acceptable as documented, or CIRCL instead? Assumed acceptable.
+- **A host-oriented input**: an ordinary cryptoconf with PEM public keys or a keystore pool, which §10.4 allows and hosts may prefer to exporting a device profile. Assumed to be a later change, so that the loader keeps the C and Rust verdicts the suite checks.
+- Whether to move the shared JSON vectors and the interop suite to a neutral `reimplementations/` directory now that three implementations use them (also open in the Rust change).
+- Whether to add the architecture to the build identity of the interop suite, so that the parity test itself compares 32-bit and 64-bit Go builds, instead of the script's `cmp`.
+- Whether to publish the module (version tags `reimplementations/go/vX.Y.Z`, as Go requires for a module in a subdirectory). Nothing in this change depends on it.

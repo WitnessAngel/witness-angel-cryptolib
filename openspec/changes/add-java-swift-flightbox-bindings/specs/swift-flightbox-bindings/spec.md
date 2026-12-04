@@ -1,0 +1,108 @@
+## Purpose
+
+Lets iOS and macOS apps create Witness Angel cryptainers from Swift, through a thin Swift layer over the C-compatible interface of the native layer of the Rust flightbox encryptor, distributed as an XCFramework with a Swift package.
+
+## ADDED Requirements
+
+### Requirement: Swift encryptor API
+The Swift layer SHALL expose, over the C-compatible interface of the `rust-flightbox-ffi` capability, referred to below as "the FFI layer":
+- a device profile type, loaded from `Data`, with optional limits;
+- an encryptor created from a profile, optional metadata and options, with either an inline ciphertext or an offloaded ciphertext written to a caller-given `FileHandle` or passed to a caller-given throwing closure receiving `Data`;
+- chunk encryption from any contiguous bytes (`Data`, `[UInt8]`, `UnsafeRawBufferPointer`), read in place;
+- an operation named `finish`, as in the Java wrapper, which ends step 2 and runs step 3, delivers the remaining payload ciphertext, and returns a finished cryptainer;
+- a finished cryptainer whose document can be obtained as `Data` or written to a `FileHandle`, and whose document format and file suffix can be read;
+- a one-call operation encrypting a whole payload into an inline cryptainer document.
+
+The encryptor SHALL provide an explicit `close()`, allowed in any state, and SHALL behave as closed when deinitialized, wiping the secrets of an unfinished cryptainer. Limits and options SHALL be Swift structs with the defaults of the FFI layer. The Swift layer SHALL hold no cryptographic code, SHALL NOT re-validate what the FFI layer validates, and SHALL NOT close a file handle it was given.
+
+#### Scenario: Offloaded encryption into file handles
+- **WHEN** a Swift program loads a corpus-derived profile, creates an offloaded encryptor writing to a `FileHandle`, feeds a 1 MiB payload in 4096-byte `Data` chunks, finishes and writes the cryptainer to another `FileHandle`, in each document format
+- **THEN** wacryptolib decrypts the resulting cryptainer and payload file to the original payload
+
+#### Scenario: Slices of Data
+- **WHEN** chunks are given as `Data` slices whose start index is not zero
+- **THEN** exactly the bytes of each slice are encrypted, and the output equals that of the same bytes given as fresh `Data` values
+
+#### Scenario: Use after finish
+- **WHEN** a chunk is given to an encryptor already finished, or already closed
+- **THEN** the call throws the wrong-state error
+
+### Requirement: Swift errors
+Every error of the FFI layer SHALL be thrown as a value of one Swift error type, conforming to `LocalizedError` and exposing:
+- its status, a Swift enum with one case per error category of the FFI layer;
+- the status name (e.g. `WA_STATUS_INVALID_PROFILE`) and the description of the FFI layer;
+- the error location, an empty string when there is none.
+
+An error thrown by a caller's file handle or closure SHALL be propagated unchanged and SHALL put the encryptor in the failed state, every later call then throwing the wrong-state error. No error of the library SHALL be reported by a trap, a `fatalError` or a precondition failure.
+
+#### Scenario: Matching one status
+- **WHEN** a profile whose `device_profile_format` is unknown is loaded
+- **THEN** the error thrown has the unsupported-format status, and its status name is `WA_STATUS_UNSUPPORTED_FORMAT`
+
+#### Scenario: Failing payload destination
+- **WHEN** the payload closure throws during a chunk, and another chunk is then submitted
+- **THEN** the first call rethrows the closure's error, and the second throws the wrong-state error
+
+### Requirement: Swift metadata values
+The Swift layer SHALL take metadata as a recursive Swift enum with the cases null, boolean, signed 64-bit integer, text, bytes, `Foundation.UUID`, array and map with `String` keys, constructible from Swift literals, or as WA-CBOR `Data`, or none. Every rule on metadata SHALL be applied by the FFI layer.
+
+#### Scenario: Literal metadata decoded by wacryptolib
+- **WHEN** a cryptainer is created with the metadata literal `["device_id": "fb-07", "sequence": 42, "session": .uuid(someUUID)]`
+- **THEN** wacryptolib reads the same values, with a UUID, from `cryptainer_metadata`
+
+#### Scenario: Keyword map rejected
+- **WHEN** the metadata holds the map `["$uuid": "0123"]`
+- **THEN** creation throws the decoding error, the Rust library refusing keyword maps as invalid WA-CBOR
+
+### Requirement: Swift cryptainer files
+The Swift layer SHALL provide a helper creating a cryptainer file, and its payload file when offloaded, in a given directory URL from a given basename and a payload source, with the naming and ordering rules of sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification:
+- a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix of the basename, in any letter case, is stripped, and the lowercase suffix of the chosen format is appended, with `.payload` after it for the payload file;
+- existing files are never overwritten, files being created exclusively;
+- the payload file is complete and synchronized before the cryptainer file is created;
+- on any failure, the files the helper created are removed, and the error is thrown.
+
+#### Scenario: Files written in order
+- **WHEN** the helper encrypts a payload offloaded in Extended JSON with the basename `IMG_0001.MOV`
+- **THEN** it writes `IMG_0001.MOV.crypt.json.payload` then `IMG_0001.MOV.crypt.json`, and wacryptolib decrypts them
+
+#### Scenario: No partial files
+- **WHEN** reading the payload source fails midway through an offloaded encryption with the helper
+- **THEN** the error is thrown, and neither the payload file nor the cryptainer file exists afterwards
+
+### Requirement: Swift concurrency
+Device profiles, limits, options, metadata values, errors and finished cryptainers SHALL be `Sendable`. An encryptor SHALL be `Sendable` and safe to use from any thread or task, its calls being serialized, including `close()` racing with a chunk call. No call SHALL require the main actor, and the Swift layer SHALL start no thread or task of its own. The Swift layer SHALL compile without warnings in the Swift 6 language mode with complete concurrency checking. The documentation SHALL state that every call is synchronous and CPU-bound.
+
+#### Scenario: Encryptor used from several tasks
+- **WHEN** an encryptor is created in one task, fed chunks from a second and finished in a third
+- **THEN** the cryptainer is valid and wacryptolib decrypts it
+
+### Requirement: Apple packaging
+The Swift layer SHALL be distributed as an XCFramework holding the native library as a static library, with the C header and module map of the FFI layer, for:
+- iOS devices (arm64);
+- iOS simulators (arm64 and x86_64);
+- macOS (arm64 and x86_64).
+
+A Swift package SHALL declare it as a binary target and hold the Swift sources. The minimum deployment targets SHALL be iOS 15 and macOS 12. The package SHALL declare a privacy manifest. The build SHALL fail when a slice is missing or when a slice's minimum OS version differs from the declared one.
+
+#### Scenario: App build for a device and a simulator
+- **WHEN** a test app depending on the local Swift package is built for an iOS device and for an iOS simulator on Apple silicon and Intel
+- **THEN** each build links, and the simulator build runs the test suite
+
+#### Scenario: Minimum OS version
+- **WHEN** the deployment target recorded in each slice of the XCFramework is read
+- **THEN** it is iOS 15 for the iOS slices and macOS 12 for the macOS slice
+
+### Requirement: Swift tests
+The Swift layer SHALL have one test suite, run on macOS against the macOS slice and on an iOS simulator against the simulator slice. It SHALL cover:
+- the API, the errors with their statuses and locations, and the lifecycle and failed state;
+- file handles, closures and `Data` slices, metadata conversion and the file helper;
+- the golden parity cases of the FFI layer reproduced through Swift;
+- the writing of cryptainers that a pytest check then decrypts with wacryptolib.
+
+#### Scenario: Golden cases from Swift
+- **WHEN** the golden parity cases are run through the Swift API of a test build, on macOS and on an iOS simulator
+- **THEN** every cryptainer and payload ciphertext equals the golden bytes
+
+#### Scenario: Decryption of Swift outputs
+- **WHEN** the macOS test run writes cryptainers created with operating-system randomness from corpus-derived profiles, and the pytest check runs over them
+- **THEN** wacryptolib validates and decrypts each one to its recorded payload

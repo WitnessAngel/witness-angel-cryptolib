@@ -350,6 +350,13 @@ sizes), a nightly toolchain with `cargo-fuzz`, and `cargo-deny`. It skips, with 
 is missing, unless `WA_REQUIRE_ALL_STEPS=1`. When the C builds of `tox -e c_flightbox` exist, they join the
 interoperability run, which then compares Rust and C outputs.
 
+The host tools also build for `wasm32-wasip1` (`cargo build --release --target wasm32-wasip1 -p
+wa_flightbox_host_tools`), where their `build-info` reports `"target_architecture": "wasm32"`. The TypeScript
+bindings (`bindings/typescript/`, `tox -e typescript_flightbox`) run that build under Node.js's WASI, through the
+launchers of `bindings/typescript/interop/`, together with a native build in the interoperability tests. This puts
+the 32-bit code paths of the RustCrypto backend through the suite. Under WASI, the check that an output is not an
+input compares lexically normalized paths, since stable Rust gives no device and inode numbers there.
+
 Tests:
 
 - **Backend conformance**: published vectors for each primitive (SP 800-38A, RFC 8439, FIPS 180-4, RFC 4231,

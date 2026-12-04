@@ -1,0 +1,162 @@
+# Bindings over the Rust flightbox library
+
+Apart from the Go reimplementation, languages other than C and Rust create cryptainers through a binding to the
+Rust library of `reimplementations/rust/`, rather than through their own copy of the algorithm. Each binding wraps
+the library's public API unchanged and is tested against the same shared fixtures, so that every binding produces
+the bytes of the Rust library and its outputs are decrypted by wacryptolib.
+
+| Binding | Directory | Mechanism | Status |
+|---|---|---|---|
+| TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`) |
+| Java and Swift | [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) for the native layer; the language layers are not created yet | a native library over the Rust library, with a JNI edge for Java and a C ABI edge for Swift | native layer implemented, language layers planned (OpenSpec change `add-java-swift-flightbox-bindings`) |
+
+The encryptor specification describes each binding in its subsection "Bindings over the Rust library"
+(`docs/flightbox_specifications/flightbox_encryptor_specification.md`).
+
+## Conventions
+
+Every binding follows these rules, so that they can be compared and tested in the same way:
+
+- **Outputs are returned by each call.** A chunk call returns the payload ciphertext it produced, and finalization
+  returns the rest of the payload ciphertext and the cryptainer document. The binding holds no file or stream of the
+  caller, apart from optional helpers of its language (such as a file helper) built on top of these calls.
+- **Randomness comes from the operating system or the platform**, through the binding's random source (for
+  instance `crypto.getRandomValues` in JavaScript). A deterministic generator exists only in a test build, behind
+  the cargo feature `test-support`, which is off by default; each binding's release checks prove that its release
+  artifact does not contain it.
+- **Errors carry the status names of section 5.5** of the encryptor specification ("Error categories"), such as
+  `WA_STATUS_INVALID_PROFILE`, with the library's description and error location. Each binding maps every error
+  category of the library, and fails to build when the library adds one.
+- **The golden cases** of `golden_cases/cases.json` are reproduced byte for byte by every binding, in every
+  runtime it supports, with the test build's deterministic generator.
+- **The locked crate versions** shared with `reimplementations/rust/Cargo.lock` are the same: a binding with its
+  own cargo workspace and lockfile checks them with `scripts/compare_locked_crate_versions.py`.
+
+## Shared files
+
+| Path | Purpose |
+|---|---|
+| `golden_cases/generate_golden_cases.py` | Generates `cases.json` by running the native Rust test driver (`wa_flightbox_test_driver encrypt-cryptainer --seed ...`, `WA_RUST_TEST_DRIVER`) on device profiles built with the interop suite's helpers |
+| `golden_cases/cases.json` | The golden cases, a JSON list: `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format` (`"json"` or `"cbor"`), `offloaded`, `seed`, `start_time`, `cryptainer_base64`, `payload_ciphertext_base64`, and optional fields a binding may ignore |
+| `golden_cases/test_golden_cases_fresh.py` | Regenerates the cases into a temporary directory and compares them with `cases.json`, case by case |
+| `tests/test_binding_outputs_decryption.py` | Decrypts with wacryptolib, under strict validation, the cryptainers that a binding wrote with platform randomness into `WA_BINDING_OUTPUTS_DIR`, as listed by its `manifest.json` (cryptainer file, optional payload file, SHA-256 of the payload) |
+| `scripts/compare_locked_crate_versions.py` | Compares the versions of the crates common to `reimplementations/rust/Cargo.lock` and a given lockfile, naming each difference |
+
+The golden cases cover every payload cipher (`AES_CBC`, `AES_EAX`, `CHACHA20_POLY1305`), every asymmetric cipher
+(`RSA_OAEP`, `ECIES_X25519`, `ML_KEM_768`), Shamir shared secrets and nested symmetric layers, in both document
+formats, inline and offloaded, with and without metadata. Each case lists the chunk sizes to replay it with (0, the
+whole payload in one call, then 1, 16, 17 and 4099 bytes), all of which give the same bytes.
+
+To regenerate them, from the repository root, after building the Rust host tools
+(`cargo build -p wa_flightbox_host_tools` in `reimplementations/rust`), with wacryptolib importable:
+
+```
+PYTHONPATH=src python bindings/golden_cases/generate_golden_cases.py
+PYTHONPATH=src python -m pytest bindings/golden_cases bindings/tests
+```
+
+Each case with metadata also has `metadata_description`, `null` otherwise: a JSON description of the metadata tree,
+for bindings that encode metadata in their own language. A description is an object with a `type` and its content:
+`null`; `boolean`, `text` with a `value`; `integer` with a `value` as a decimal string; `bytes` with a `value` in
+base64; `uuid` with a `value` in canonical text form; `array` with `items`; `map` with `entries`, a list of
+`{"key": ..., "value": ...}`, whose order does not matter since the encoders sort the keys. The freshness check
+encodes every description with wacryptolib and compares the result with `metadata_cbor_base64`.
+
+## The native layer of the Java and Swift bindings
+
+`rust_ffi/` is a cargo workspace of its own holding the crate `wa_flightbox_ffi`, the one native library under the
+Java wrapper and the Swift layer (OpenSpec change `add-java-swift-flightbox-bindings`, design D2 to D10):
+
+- **`binding_core`**, safe Rust: profile loading with run-time limits, the encryptor state machine (open, finished,
+  failed) behind a mutex, the pull model, the operating-system randomness and clock, the metadata decoding and the
+  mapping of the library's error categories to the status values of the C library's `wa_status_t`.
+- **`c_abi`** (cargo feature `c-abi`), for Swift: the functions of `include/wa_flightbox_ffi.h`, generated by
+  cbindgen from the crate and committed, prefixed `wa_ffi_`, each returning an `int32_t` status.
+- **`jni_edge`** (cargo feature `jni`), for Java: `JNI_OnLoad` registers the static natives of
+  `org.witnessangel.flightbox.NativeBridge` with `RegisterNatives`, so that a wrapper whose declarations do not match
+  fails at load time, and throws every error as `org.witnessangel.flightbox.FlightboxException(int status, String
+  location)`.
+- **`test-support`** (cargo feature, tests only): deterministic creation from a seed and a start time, a panic entry
+  point, live object counters, and a marker string that the release checks look for.
+
+The crate uses only the public API of the Rust library, whose memory-safe decoder and validators parse the device
+profiles and metadata that an app receives from outside its own code; this is the reason for a binding rather than a
+Java or Swift reimplementation, or the C library (design D3). `unsafe` code exists only in the two edge modules,
+each block stating why it is sound.
+
+### Conventions of the edges
+
+- **Outputs.** Each chunk call returns the payload ciphertext it produced, and finalization the rest of the payload
+  ciphertext and then the cryptainer document. Through the C ABI the bytes are lent until the next call on the
+  encryptor (chunk calls) or its release (finalization). Through JNI they are new `byte[]`, or `null` when empty.
+- **Inputs.** Direct `ByteBuffer`s and Swift bytes are read in place. Java arrays are copied in windows of at most
+  64 KiB into a scratch buffer of the encryptor, wiped before the call returns.
+- **Metadata** is given as WA-CBOR bytes, or none, and decoded by the Rust library under the profile's limits.
+- **Concurrency.** Calls on one encryptor must not overlap: an overlapping call gives `WA_STATUS_WRONG_STATE`
+  instead of undefined behaviour. A handle must not be released while a call on it runs, which both language layers
+  guarantee with their own lock.
+- **Panics** are caught at both edges and reported as `WA_STATUS_INTERNAL_ERROR`; the encryptor concerned then
+  refuses every operation. The release profile of the workspace sets `panic = "unwind"` for this, which the build
+  script of the crate asserts. A caught panic still prints its message on the standard error stream.
+- **Aborts.** A second panic during the unwinding of a first one, or the failure of a small allocation inside the
+  Rust library, aborts the process. Only buffers sized by the caller report `WA_STATUS_OUT_OF_MEMORY`.
+
+### Native builds and sizes
+
+`rust_ffi/build_native_libraries.sh`, from Git Bash on Windows, Linux or macOS, builds the JNI library for the
+Android ABIs `arm64-v8a`, `armeabi-v7a` and `x86_64` (NDK r30, API level 24, 16 KB page alignment) and for the
+desktop host, plus on macOS the C ABI static libraries of the iOS device, iOS simulator and macOS slices (iOS 15,
+macOS 12). Each in a release and a test-support variant; release libraries must pass the release check, and the
+64-bit Android libraries the alignment check. The libraries are built from a staged copy of the sources, so that
+they do not depend on the directory of the checkout; `check-reproducibility` compares two builds made from two
+directories. `build_native_libraries.sh --help` lists the options.
+
+Stripped release library sizes, measured on 2026-11-23 (Rust 1.96.1, `opt-level = "s"`, LTO, one codegen unit):
+
+| Library | Release | Test-support |
+|---|---|---|
+| Android `arm64-v8a` | 766,704 bytes | 784,232 bytes |
+| Android `armeabi-v7a` | 528,588 bytes | 538,524 bytes |
+| Android `x86_64` | 876,624 bytes | 895,512 bytes |
+| Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 653,824 bytes | 675,840 bytes |
+| Desktop `linux-x86_64` | 855,904 bytes | 874,168 bytes |
+| Apple slices | not measured: no macOS host | |
+| C library, Android `arm64-v8a`, for comparison | 189,960 bytes | |
+
+The C library figure is a stripped shared library of `reimplementations/c-language/` with Mbed TLS 3.6.8 and
+mlkem-native (`MinSizeRel`), without JNI glue or operating-system hooks.
+
+### Checks
+
+From `bindings/rust_ffi/`:
+
+```
+cargo test --locked
+cargo test --locked --features c-abi,test-support      # C ABI tests, golden case replay, secret wiping
+cargo test --locked --features jni,test-support
+cargo clippy --locked --all-targets --features c-abi,jni,test-support
+cargo deny --all-features check
+python ../scripts/compare_locked_crate_versions.py Cargo.lock
+python check_header_freshness.py                       # cbindgen 0.29.4, from CBINDGEN or the PATH
+python check_unsafe_code_placement.py
+MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --features c-abi,test-support --test c_abi_boundary
+cargo bench --bench chunk_encryption_overhead
+bash build_native_libraries.sh
+```
+
+### Secret hygiene
+
+Keys, shards, ephemeral private keys, shared secrets and plaintext key structs are created, used and wiped in Rust,
+and never cross either edge; an encryptor released in any state wipes them, which a test checks under a scanning
+allocator. Nothing wipes what the app's runtime holds: the plaintext in the app's own buffers, copies made by the
+garbage collector or by copy-on-write, and an encryptor that is never closed, which the Java wrapper reclaims only at
+a later creation after collection. Process memory (swap, core dumps) is outside the library's control, as for every
+implementation.
+
+### Licence
+
+The repository is GPL-2.0-or-later, and an app linking the native library, dynamically through JNI or statically on
+Apple platforms, is a combined work under the GPL. The App Store's terms are widely held to conflict with GPL
+distribution; closed-source and App Store apps need another licence from the copyright holder. The crate's
+dependencies (`jni`, `getrandom`, the RustCrypto crates, `zeroize`) are MIT or Apache-2.0, checked by
+`cargo deny`; cbindgen (MPL-2.0) is a build tool, not linked.

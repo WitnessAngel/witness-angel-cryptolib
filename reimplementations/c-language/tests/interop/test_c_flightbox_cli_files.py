@@ -4,9 +4,10 @@
 
 """
 Output file handling of the C CLI: --force replaces existing outputs only once the new ones are complete (an
-existing recording is never lost on failure), files created by a failed run are deleted, outputs that are one of
-the input files are refused (whatever the spelling of their path), stdin is usable once, and chunk sizes are
-strict decimal numbers.
+existing recording is never lost on failure, a replaced payload file being put back when its cryptainer cannot be
+replaced), files created by a failed run are deleted, outputs that are one of the input files are refused (whatever
+the spelling of their path), files of any name are reachable, stdin is usable once, and chunk sizes are strict
+decimal numbers.
 
 Encryption failures after the outputs are created are provoked with a directory as input file, which opens but
 cannot be read on POSIX systems.
@@ -14,6 +15,7 @@ cannot be read on POSIX systems.
 
 import importlib.util
 import os
+import stat
 
 import pytest
 
@@ -109,6 +111,139 @@ def test_successful_forced_run_replaces_outputs(c_build, document_format, tmp_pa
     assert _list_files(tmp_path) == sorted([INPUT_FILENAME, PROFILE_FILENAME, cryptainer_name, payload_name])
 
 
+def _prepare_previous_outputs(c_build, document_format, work_dir):
+    """Outputs of a first run, then another input: (cryptainer name, payload name, their bytes, the files)."""
+    _prepare(work_dir)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    process = _encrypt(c_build, document_format, work_dir)
+    assert process.returncode == 0, process.stderr
+    (work_dir / INPUT_FILENAME).write_bytes(b"second recording, longer " * 300)
+    old_cryptainer = (work_dir / cryptainer_name).read_bytes()
+    old_payload = (work_dir / payload_name).read_bytes()
+    return cryptainer_name, payload_name, old_cryptainer, old_payload, _list_files(work_dir)
+
+
+def test_forced_run_unable_to_replace_cryptainer_restores_payload(c_build, document_format, tmp_path):
+    """The cryptainer is replaced after its payload: when it cannot be, the previous payload file is back."""
+    cryptainer_name, payload_name, _old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    # A file cannot be renamed over a directory, on any system
+    os.remove(tmp_path / cryptainer_name)
+    (tmp_path / cryptainer_name).mkdir()
+    (tmp_path / cryptainer_name / "kept").write_bytes(b"kept")
+
+    # With --bundle too, what is at the path of the payload file belongs to the cryptainer being replaced
+    for extra_arguments in [("--force",), ("--force", "--bundle")]:
+        process = _encrypt(c_build, document_format, tmp_path, *extra_arguments)
+        assert process.returncode == 1, process.stderr
+        assert b"cannot replace " + cryptainer_name.encode() in process.stderr, process.stderr
+        assert process.stdout == b""
+        assert (tmp_path / payload_name).read_bytes() == old_payload
+        assert _list_files(tmp_path / cryptainer_name) == ["kept"]
+        assert _list_files(tmp_path) == files_before  # Neither temporary nor backup file left
+
+    # Without a previous payload file, the new one does not stay next to what is not its cryptainer
+    os.remove(tmp_path / payload_name)
+    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    assert process.returncode == 1 and b"cannot replace " + cryptainer_name.encode() in process.stderr, process.stderr
+    assert _list_files(tmp_path) == sorted(set(files_before) - {payload_name})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Open files and read-only files can be replaced on POSIX systems")
+@pytest.mark.parametrize("locked_output", ["cryptainer", "payload"])
+@pytest.mark.parametrize("lock", ["open", "read-only"])
+def test_forced_run_keeps_previous_outputs_locked_on_windows(c_build, document_format, tmp_path, locked_output, lock):
+    if (locked_output, lock) == ("payload", "read-only") and not c_build.is_c_implementation:
+        # The Rust CLI moves it aside and replaces it, then warns that it cannot delete it
+        pytest.skip("Only the C CLI refuses to replace a read-only payload file")
+    cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    locked_path = tmp_path / (cryptainer_name if locked_output == "cryptainer" else payload_name)
+    if lock == "open":
+        with open(locked_path, "rb"):  # Not shared for deletion: the file can be neither renamed nor replaced
+            process = _encrypt(c_build, document_format, tmp_path, "--force")
+    else:
+        os.chmod(locked_path, stat.S_IREAD)
+        process = _encrypt(c_build, document_format, tmp_path, "--force")
+        os.chmod(locked_path, stat.S_IREAD | stat.S_IWRITE)
+    assert process.returncode == 1 and b"cannot replace " + locked_path.name.encode() in process.stderr, process.stderr
+    assert (tmp_path / cryptainer_name).read_bytes() == old_cryptainer
+    assert (tmp_path / payload_name).read_bytes() == old_payload
+    assert _list_files(tmp_path) == files_before
+
+    process = _encrypt(c_build, document_format, tmp_path, "--force")  # Replaceable once unlocked
+    assert process.returncode == 0, process.stderr
+    assert (tmp_path / cryptainer_name).read_bytes() != old_cryptainer
+    assert len((tmp_path / payload_name).read_bytes()) > len(old_payload)
+    assert _list_files(tmp_path) == files_before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
+@pytest.mark.parametrize("permissions", [0o600, 0o640, 0o664])
+def test_forced_run_keeps_permissions_of_replaced_outputs(c_build, document_format, tmp_path, permissions):
+    """A private output does not become readable by others when replaced, whatever the umask."""
+    if not c_build.is_c_implementation:
+        pytest.skip("Only the C CLI gives the permissions of a replaced output to its replacement")
+    cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    default_permissions = stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode)
+    os.chmod(tmp_path / cryptainer_name, permissions)
+    os.chmod(tmp_path / payload_name, permissions)
+
+    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    assert process.returncode == 0, process.stderr
+    assert (tmp_path / cryptainer_name).read_bytes() != old_cryptainer
+    assert (tmp_path / payload_name).read_bytes() != old_payload
+    assert stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode) == permissions
+    assert stat.S_IMODE(os.stat(tmp_path / payload_name).st_mode) == permissions
+
+    os.remove(tmp_path / payload_name)  # A file which replaces nothing has the default permissions
+    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    assert process.returncode == 0, process.stderr
+    assert stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode) == permissions
+    assert stat.S_IMODE(os.stat(tmp_path / payload_name).st_mode) == default_permissions
+    assert _list_files(tmp_path) == files_before
+
+
+def test_bundle_refuses_or_deletes_previous_payload_file(c_build, document_format, tmp_path):
+    """A bundled cryptainer is not left next to the payload file of a previous offloaded cryptainer of that name."""
+    cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    os.remove(tmp_path / cryptainer_name)  # The payload file alone is refused too
+    process = _encrypt(c_build, document_format, tmp_path, "--bundle")
+    assert process.returncode == 1, process.stderr
+    assert payload_name.encode() + b" already exists" in process.stderr, process.stderr
+    assert (tmp_path / payload_name).read_bytes() == old_payload
+    assert _list_files(tmp_path) == sorted(set(files_before) - {cryptainer_name})
+
+    (tmp_path / cryptainer_name).write_bytes(old_cryptainer)
+    process = _encrypt(c_build, document_format, tmp_path, "--bundle", "--force")
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode().split() == [cryptainer_name]
+    assert len((tmp_path / cryptainer_name).read_bytes()) > len(old_cryptainer) + len(old_payload)
+    assert _list_files(tmp_path) == sorted(set(files_before) - {payload_name})
+
+    process = _encrypt(c_build, document_format, tmp_path, "--bundle", "--force")  # Nothing to delete: fine
+    assert process.returncode == 0, process.stderr
+    assert _list_files(tmp_path) == sorted(set(files_before) - {payload_name})
+
+
+def test_bundle_never_deletes_an_input(c_build, document_format, tmp_path):
+    _prepare(tmp_path)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    original_input = (tmp_path / INPUT_FILENAME).read_bytes()
+    os.rename(tmp_path / INPUT_FILENAME, tmp_path / payload_name)
+    for extra_arguments in [("--bundle",), ("--bundle", "--force")]:
+        process = _encrypt(c_build, document_format, tmp_path, *extra_arguments, input_name=payload_name)
+        assert process.returncode == 1 and b"is the input file" in process.stderr, process.stderr
+        assert (tmp_path / payload_name).read_bytes() == original_input
+        assert _list_files(tmp_path) == sorted([PROFILE_FILENAME, payload_name])
+
+
 def test_outputs_being_inputs_refused(c_build, document_format, tmp_path):
     cryptainer_name, payload_name = _get_output_names("out", document_format)
     _prepare(tmp_path)
@@ -141,6 +276,44 @@ def test_outputs_being_inputs_refused(c_build, document_format, tmp_path):
     assert process.returncode == 1 and b"is the metadata file" in process.stderr, process.stderr
     assert (tmp_path / cryptainer_name).read_bytes() == VALID_PROFILE_BYTES
     assert _list_files(tmp_path) == sorted([INPUT_FILENAME, PROFILE_FILENAME, cryptainer_name, "linked_input.bin"])
+
+
+def test_non_ascii_paths(c_build, document_format, tmp_path):
+    """Every file is reachable under names outside ASCII, and outside the ANSI code page of Windows."""
+    directory_name = "répertoire 日本"
+    input_name = directory_name + "/enregistrement 日本 Ж.bin"
+    profile_name = directory_name + "/profil é日.cbor"
+    metadata_name = directory_name + "/métadonnées 本.cbor"
+    cryptainer_name, payload_name = _get_output_names(directory_name + "/sortie 日本 è", document_format)
+    try:
+        (tmp_path / directory_name).mkdir()
+        (tmp_path / input_name).write_bytes(b"first recording " * 100)
+    except (OSError, UnicodeError):
+        pytest.skip("File system without such names")
+    (tmp_path / profile_name).write_bytes(VALID_PROFILE_BYTES)
+    (tmp_path / metadata_name).write_bytes(bytes.fromhex("a1616101"))  # {"a": 1}
+    arguments = [input_name, "-p", profile_name, "-m", metadata_name, "--format", document_format]
+    arguments += ["-o", cryptainer_name[: -len(CRYPTAINER_SUFFIXES[document_format])]]
+
+    process = c_build.run_cli(*arguments, cwd=tmp_path)
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode("utf-8").splitlines() == [cryptainer_name, payload_name]
+    old_payload = (tmp_path / payload_name).read_bytes()
+    assert (tmp_path / cryptainer_name).is_file() and old_payload
+
+    process = c_build.run_cli(*arguments, cwd=tmp_path)  # Existing outputs are seen
+    assert process.returncode == 1 and b"already exists" in process.stderr, process.stderr
+    process = c_build.run_cli(payload_name, *arguments[1:], "--force", cwd=tmp_path)  # An output is the input
+    assert process.returncode == 1 and b"is the input file" in process.stderr, process.stderr
+    assert (tmp_path / payload_name).read_bytes() == old_payload
+
+    (tmp_path / input_name).write_bytes(b"second recording, longer " * 300)
+    process = c_build.run_cli(*arguments, "--force", cwd=tmp_path)  # And replaced
+    assert process.returncode == 0, process.stderr
+    assert len((tmp_path / payload_name).read_bytes()) > len(old_payload)
+    assert _list_files(tmp_path / directory_name) == sorted(
+        name.split("/")[1] for name in [input_name, profile_name, metadata_name, cryptainer_name, payload_name]
+    )
 
 
 def test_stdin_usable_once(c_build, tmp_path):

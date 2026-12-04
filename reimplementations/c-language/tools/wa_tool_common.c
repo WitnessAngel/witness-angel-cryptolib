@@ -5,6 +5,7 @@
 
 #include "wa_tool_common.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,12 +13,93 @@
 #include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
+#include <wchar.h>
 #include <windows.h>
+
+#include <shellapi.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+
+#if defined(_WIN32)
+/* Code page of the paths given to the functions of this file, all going through the wide-character APIs: the ANSI
+ * one, that of main()'s arguments, or UTF-8 once wa_tool_get_utf8_arguments() has replaced these arguments */
+static UINT wa_tool_path_code_page = CP_ACP;
+
+/* malloc()'d wide-character path; NULL on failure (invalid UTF-8 included) */
+static wchar_t *wa_tool_convert_path_to_wide(const char *path)
+{
+    DWORD flags = wa_tool_path_code_page == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+    int length = MultiByteToWideChar(wa_tool_path_code_page, flags, path, -1, NULL, 0);
+    wchar_t *wide_path;
+    if (length <= 0) {
+        return NULL;
+    }
+    wide_path = (wchar_t *)malloc((size_t)length * sizeof(wchar_t));
+    if (wide_path != NULL &&
+        MultiByteToWideChar(wa_tool_path_code_page, flags, path, -1, wide_path, length) != length) {
+        free(wide_path);
+        wide_path = NULL;
+    }
+    return wide_path;
+}
+#endif
+
+int wa_tool_get_utf8_arguments(int *argument_count, char ***arguments)
+{
+#if defined(_WIN32)
+    int wide_count = 0;
+    wchar_t **wide_arguments = CommandLineToArgvW(GetCommandLineW(), &wide_count);
+    char **utf8_arguments = NULL;
+    int index = 0;
+    if (wide_arguments != NULL && wide_count > 0) {
+        utf8_arguments = (char **)calloc((size_t)wide_count + 1u, sizeof(char *));
+    }
+    for (; utf8_arguments != NULL && index < wide_count; ++index) {
+        /* Unpaired surrogates are refused: they would name another file once converted */
+        int length =
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_arguments[index], -1, NULL, 0, NULL, NULL);
+        utf8_arguments[index] = length > 0 ? (char *)malloc((size_t)length) : NULL;
+        if (utf8_arguments[index] == NULL ||
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_arguments[index], -1, utf8_arguments[index],
+                                length, NULL, NULL) != length) {
+            break;
+        }
+    }
+    if (wide_arguments != NULL) {
+        (void)LocalFree(wide_arguments);
+    }
+    if (utf8_arguments == NULL || index < wide_count) {
+        for (; utf8_arguments != NULL && index >= 0; --index) {
+            free(utf8_arguments[index]);
+        }
+        free(utf8_arguments);
+        return 0;
+    }
+    wa_tool_path_code_page = CP_UTF8;
+    *argument_count = wide_count;
+    *arguments = utf8_arguments;
+    return 1;
+#else
+    (void)argument_count;
+    (void)arguments;
+    return 1;
+#endif
+}
+
+FILE *wa_tool_open_input_file(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    FILE *file = wide_path != NULL ? _wfopen(wide_path, L"rb") : NULL;
+    free(wide_path);
+    return file;
+#else
+    return fopen(path, "rb");
+#endif
+}
 
 const char *wa_tool_get_status_name(wa_status_t status)
 {
@@ -57,7 +139,7 @@ uint8_t *wa_tool_read_file(const char *path, size_t *length_out)
         (void)_setmode(_fileno(stdin), _O_BINARY);
     }
 #endif
-    file = is_stdin ? stdin : fopen(path, "rb");
+    file = is_stdin ? stdin : wa_tool_open_input_file(path);
     if (file == NULL) {
         return NULL;
     }
@@ -95,7 +177,10 @@ int wa_tool_file_exists(const char *path)
 {
 #if defined(_WIN32)
     struct _stat64 file_status;
-    return _stat64(path, &file_status) == 0;
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    int is_existing = wide_path != NULL && _wstat64(wide_path, &file_status) == 0;
+    free(wide_path);
+    return is_existing;
 #else
     struct stat file_status;
     return stat(path, &file_status) == 0;
@@ -113,8 +198,12 @@ int wa_tool_files_are_same(const char *path_a, const char *path_b)
     paths[1] = path_b;
     for (index = 0; index < 2; ++index) {
         BOOL is_read;
-        HANDLE handle = CreateFileA(paths[index], 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        wchar_t *wide_path = wa_tool_convert_path_to_wide(paths[index]);
+        HANDLE handle = wide_path == NULL
+                            ? INVALID_HANDLE_VALUE
+                            : CreateFileW(wide_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        free(wide_path);
         if (handle == INVALID_HANDLE_VALUE) {
             return 0;
         }
@@ -135,46 +224,179 @@ int wa_tool_files_are_same(const char *path_a, const char *path_b)
 #endif
 }
 
-FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out)
+#define WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS 0644u
+
+/* Like wa_tool_open_output_file(), with the permission bits of a created file (POSIX systems; the umask narrows
+ * them) */
+static FILE *wa_tool_open_output_file_with_permissions(const char *path, int force, unsigned int permissions);
+
+/* Exclusive creation of a new file next to `path`, named "<path>.<3-letter kind>-NNN"; its malloc()'d name goes to
+ * `*sibling_path_out`. NULL on failure. */
+static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, unsigned int permissions,
+                                           char **sibling_path_out)
 {
-    size_t length = strlen(final_path);
-    char *temporary_path = (char *)malloc(length + sizeof(".tmp-000"));
+    char *sibling_path = (char *)malloc(strlen(path) + sizeof(".kkk-000"));
     unsigned int attempt;
-    *temporary_path_out = NULL;
-    if (temporary_path == NULL) {
+    *sibling_path_out = NULL;
+    if (sibling_path == NULL) {
         return NULL;
     }
     for (attempt = 0; attempt < 1000u; ++attempt) {
         FILE *file;
-        (void)sprintf(temporary_path, "%s.tmp-%03u", final_path, attempt);
-        file = wa_tool_open_output_file(temporary_path, 0);
+        (void)sprintf(sibling_path, "%s.%.3s-%03u", path, kind, attempt);
+        file = wa_tool_open_output_file_with_permissions(sibling_path, 0, permissions);
         if (file != NULL) {
-            *temporary_path_out = temporary_path;
+            *sibling_path_out = sibling_path;
             return file;
         }
-        if (!wa_tool_file_exists(temporary_path)) {
+        if (!wa_tool_file_exists(sibling_path)) {
             break; /* Not a name clash: the directory is not writable */
         }
     }
-    free(temporary_path);
+    free(sibling_path);
     return NULL;
+}
+
+FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out)
+{
+#if defined(_WIN32)
+    return wa_tool_open_new_sibling_file(final_path, "tmp", WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS, temporary_path_out);
+#else
+    /* The file which replaces an existing one keeps its permissions (not its owner): a private file must not become
+     * readable by others. It is created with them at most, the umask narrowing them, then given exactly them. */
+    struct stat final_status;
+    int is_replacing = stat(final_path, &final_status) == 0 && S_ISREG(final_status.st_mode);
+    unsigned int permissions =
+        is_replacing ? (unsigned int)final_status.st_mode & 0777u : WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
+    FILE *file = wa_tool_open_new_sibling_file(final_path, "tmp", permissions, temporary_path_out);
+    if (file != NULL && is_replacing && fchmod(fileno(file), (mode_t)permissions) != 0) {
+        (void)fclose(file);
+        (void)remove(*temporary_path_out);
+        free(*temporary_path_out);
+        *temporary_path_out = NULL;
+        return NULL;
+    }
+    return file;
+#endif
 }
 
 int wa_tool_replace_file(const char *source_path, const char *destination_path)
 {
 #if defined(_WIN32)
-    return MoveFileExA(source_path, destination_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+    wchar_t *wide_source_path = wa_tool_convert_path_to_wide(source_path);
+    wchar_t *wide_destination_path = wa_tool_convert_path_to_wide(destination_path);
+    BOOL is_moved = wide_source_path != NULL && wide_destination_path != NULL &&
+                    MoveFileExW(wide_source_path, wide_destination_path,
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    free(wide_source_path);
+    free(wide_destination_path);
+    return is_moved ? 0 : -1;
 #else
     return rename(source_path, destination_path) == 0 ? 0 : -1;
 #endif
 }
 
-FILE *wa_tool_open_output_file(const char *path, int force)
+char *wa_tool_move_file_aside(const char *path)
+{
+    /* The name is reserved by an empty file, which the renaming replaces */
+    char *backup_path = NULL;
+    FILE *reserving_file =
+        wa_tool_open_new_sibling_file(path, "old", WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS, &backup_path);
+    if (reserving_file == NULL) {
+        return NULL;
+    }
+    (void)fclose(reserving_file);
+    if (wa_tool_replace_file(path, backup_path) != 0) {
+        (void)wa_tool_remove_file(backup_path);
+        free(backup_path);
+        return NULL;
+    }
+    return backup_path;
+}
+
+int wa_tool_file_is_read_only(const char *path)
 {
 #if defined(_WIN32)
-    int file_descriptor = _open(path, _O_WRONLY | _O_CREAT | _O_BINARY | (force ? _O_TRUNC : _O_EXCL),
-                                _S_IREAD | _S_IWRITE);
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    DWORD attributes = wide_path != NULL ? GetFileAttributesW(wide_path) : INVALID_FILE_ATTRIBUTES;
+    free(wide_path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+           (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+#else
+    (void)path; /* Replacing or deleting a file only needs a writable directory */
+    return 0;
+#endif
+}
+
+int wa_tool_remove_file(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    int result = wide_path != NULL && _wremove(wide_path) == 0 ? 0 : -1;
+    free(wide_path);
+    return result;
+#else
+    return remove(path) == 0 ? 0 : -1;
+#endif
+}
+
+int wa_tool_sync_file(FILE *file)
+{
+    if (fflush(file) != 0) {
+        return -1;
+    }
+#if defined(_WIN32)
+    return _commit(_fileno(file)) == 0 ? 0 : -1;
+#else
+    return fsync(fileno(file)) == 0 ? 0 : -1;
+#endif
+}
+
+int wa_tool_sync_directory_of_file(const char *path)
+{
+#if defined(_WIN32)
+    (void)path; /* Directories cannot be flushed: files are, and renames are written through */
+    return 0;
+#else
+    const char *separator = strrchr(path, '/');
+    size_t length = separator == NULL || separator == path ? 1u : (size_t)(separator - path);
+    char *directory_path = (char *)malloc(length + 1u);
+    int file_descriptor;
+    int result;
+    if (directory_path == NULL) {
+        return -1;
+    }
+    memcpy(directory_path, separator == NULL ? "." : path, length);
+    directory_path[length] = '\0';
+    file_descriptor = open(directory_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(directory_path);
+    if (file_descriptor < 0) {
+        return -1;
+    }
+    /* EINVAL: a file system whose directories cannot be synchronized, having nothing to synchronize */
+    result = fsync(file_descriptor) == 0 || errno == EINVAL ? 0 : -1;
+    (void)close(file_descriptor);
+    return result;
+#endif
+}
+
+FILE *wa_tool_open_output_file(const char *path, int force)
+{
+    return wa_tool_open_output_file_with_permissions(path, force, WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS);
+}
+
+static FILE *wa_tool_open_output_file_with_permissions(const char *path, int force, unsigned int permissions)
+{
+#if defined(_WIN32)
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    int file_descriptor = -1;
     FILE *file;
+    (void)permissions;
+    if (wide_path != NULL) {
+        file_descriptor = _wopen(wide_path, _O_WRONLY | _O_CREAT | _O_BINARY | (force ? _O_TRUNC : _O_EXCL),
+                                 _S_IREAD | _S_IWRITE);
+        free(wide_path);
+    }
     if (file_descriptor < 0) {
         return NULL;
     }
@@ -184,7 +406,8 @@ FILE *wa_tool_open_output_file(const char *path, int force)
     }
     return file;
 #else
-    int file_descriptor = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | (force ? O_TRUNC : O_EXCL), 0644);
+    int file_descriptor =
+        open(path, O_WRONLY | O_CREAT | O_CLOEXEC | (force ? O_TRUNC : O_EXCL), (mode_t)permissions);
     FILE *file;
     if (file_descriptor < 0) {
         return NULL;

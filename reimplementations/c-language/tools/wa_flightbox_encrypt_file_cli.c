@@ -7,8 +7,10 @@
  * with a cryptoconf (output naming of design D14, spec section 9). The payload ciphertext is offloaded into
  * "<cryptainer file>.payload" unless --bundle is given; the payload file is written first and the cryptainer last,
  * so that a cryptainer never refers to a missing payload, and the files created are deleted on failure. With
- * --force, existing output files are only replaced (by renaming) once their new versions are complete; output files
- * that are one of the input files are always refused. */
+ * --force, existing output files are only replaced (by renaming) once their new versions are complete, and a
+ * replaced payload file is put back if its cryptainer cannot be replaced too; output files that are one of the
+ * input files are always refused. With --bundle, an existing "<cryptainer file>.payload" is refused as well, and
+ * deleted with --force once the cryptainer is replaced: it would pass for the payload of the new cryptainer. */
 
 #include <errno.h>
 #include <stdio.h>
@@ -53,9 +55,10 @@ static void wa_cli_print_usage(FILE *stream)
             "  -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)\n"
             "  --format json|cbor          cryptainer format, also used for its key ciphertexts (default: %s)\n"
             "  --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded\n"
-            "                              into <cryptainer file>.payload)\n"
+            "                              into <cryptainer file>.payload, which must not exist with --bundle)\n"
             "  --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: %u)\n"
-            "  --force                     replace existing output files, once the new ones are complete\n"
+            "  --force                     replace existing output files, once the new ones are complete (with\n"
+            "                              --bundle, delete an existing <cryptainer file>.payload)\n"
             "  -h, --help                  show this help\n"
             "\n"
             "Formats of this build:%s%s\n",
@@ -176,27 +179,100 @@ static int wa_cli_output_open(wa_cli_output_t *output, int is_forced)
     return 1;
 }
 
+/* Close a complete output, once flushed down to its storage device: it is only renamed, or reported as written,
+ * when it would survive a power loss; 0 if it is not known to be whole there */
 static int wa_cli_output_close(wa_cli_output_t *output)
 {
+    int is_synced = wa_tool_sync_file(output->file) == 0;
     int close_result = fclose(output->file);
     output->file = NULL;
-    return close_result == 0;
+    return is_synced && close_result == 0;
 }
 
-/* Keep a complete output: move its temporary file to its final path (already there without --force) */
-static int wa_cli_output_commit(wa_cli_output_t *output)
+/* Move the temporary file of a complete output to its final path, which becomes its write path */
+static int wa_cli_output_move_to_final_path(wa_cli_output_t *output)
 {
-    if (output->temporary_path == NULL) {
-        output->is_created = 0;
-        return 1;
-    }
     if (wa_tool_replace_file(output->temporary_path, output->final_path) != 0) {
         fprintf(stderr, "Error: cannot replace %s\n", output->final_path);
         return 0;
     }
     free(output->temporary_path);
     output->temporary_path = NULL;
-    output->is_created = 0; /* Now at its final path, where it may have replaced an existing file */
+    return 1;
+}
+
+/* Keep complete outputs. Without --force they are at their final paths already. With --force their temporary files
+ * are renamed to the final paths, the payload file first and the cryptainer last. What is at `payload_path` belongs
+ * to the cryptainer being replaced, even when the new one is bundled (`payload_output_or_null` is NULL): it is
+ * moved aside first, put back if an output cannot be renamed, and deleted once both are. So a failure leaves the
+ * existing files as they were, never a cryptainer next to the payload of another one; if they cannot be put back,
+ * nothing is deleted, and the paths of the previous and new files are reported. A directory which cannot be
+ * synchronized afterwards is reported too, the outputs being kept. */
+static int wa_cli_commit_outputs(int is_forced, wa_cli_output_t *cryptainer_output,
+                                 wa_cli_output_t *payload_output_or_null, const char *payload_path)
+{
+    char *payload_backup_path = NULL;
+
+    if (is_forced) {
+        /* What a read-only attribute forbids (Windows) is refused before anything is moved */
+        const char *read_only_path = wa_tool_file_is_read_only(cryptainer_output->final_path)
+                                         ? cryptainer_output->final_path
+                                     : wa_tool_file_is_read_only(payload_path) ? payload_path
+                                                                               : NULL;
+        int is_payload_moved;
+        if (read_only_path != NULL) {
+            fprintf(stderr, "Error: cannot replace %s (read-only file)\n", read_only_path);
+            return 0;
+        }
+        if (wa_tool_file_exists(payload_path)) {
+            payload_backup_path = wa_tool_move_file_aside(payload_path);
+            if (payload_backup_path == NULL) {
+                fprintf(stderr, "Error: cannot replace %s\n", payload_path);
+                return 0;
+            }
+        }
+        is_payload_moved = payload_output_or_null != NULL && wa_cli_output_move_to_final_path(payload_output_or_null);
+        if ((payload_output_or_null != NULL && !is_payload_moved) ||
+            !wa_cli_output_move_to_final_path(cryptainer_output)) {
+            /* Back to the existing files: the previous payload file, or none */
+            int is_restored = payload_backup_path != NULL
+                                  ? wa_tool_replace_file(payload_backup_path, payload_path) == 0
+                                  : !is_payload_moved || wa_tool_remove_file(payload_path) == 0;
+            if (is_restored && is_payload_moved) {
+                payload_output_or_null->is_created = 0; /* The new payload file is replaced, or deleted */
+            } else if (!is_restored) {
+                fprintf(stderr, "Error: cannot restore the previous state of %s; nothing was deleted:\n",
+                        payload_path);
+                if (payload_backup_path != NULL) {
+                    fprintf(stderr, "  the previous payload file is %s\n", payload_backup_path);
+                }
+                if (payload_output_or_null != NULL) {
+                    fprintf(stderr, "  the new payload file is %s\n",
+                            wa_cli_output_get_write_path(payload_output_or_null));
+                    payload_output_or_null->is_created = 0;
+                }
+                fprintf(stderr, "  the new cryptainer file is %s\n", wa_cli_output_get_write_path(cryptainer_output));
+                cryptainer_output->is_created = 0;
+            }
+            free(payload_backup_path);
+            return 0;
+        }
+    }
+    /* The outputs are at their final paths, where they may have replaced existing files */
+    cryptainer_output->is_created = 0;
+    if (payload_output_or_null != NULL) {
+        payload_output_or_null->is_created = 0;
+    }
+    if (payload_backup_path != NULL && wa_tool_remove_file(payload_backup_path) != 0) {
+        fprintf(stderr, "Warning: cannot delete %s, the previous version of %s\n", payload_backup_path,
+                payload_path);
+    }
+    free(payload_backup_path);
+    /* The files are synchronized already; their creation, renaming and deletion are with their directory */
+    if (wa_tool_sync_directory_of_file(cryptainer_output->final_path) != 0) {
+        fprintf(stderr, "Error: cannot synchronize the directory of %s\n", cryptainer_output->final_path);
+        return 0;
+    }
     return 1;
 }
 
@@ -208,7 +284,7 @@ static void wa_cli_output_discard(wa_cli_output_t *output)
         output->file = NULL;
     }
     if (output->is_created) {
-        (void)remove(wa_cli_output_get_write_path(output));
+        (void)wa_tool_remove_file(wa_cli_output_get_write_path(output));
         output->is_created = 0;
     }
     free(output->temporary_path);
@@ -216,10 +292,12 @@ static void wa_cli_output_discard(wa_cli_output_t *output)
 }
 
 /* Run the encryption proper: the payload file first and the cryptainer last (also renamed in that order with
- * --force), so that a new cryptainer never refers to a missing payload */
+ * --force), so that a new cryptainer never refers to a missing payload. `payload_path` is where the payload file
+ * of this cryptainer file goes, or would go if it were not bundled. */
 static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform_hooks_t *platform_hooks,
                           const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
-                          wa_cli_output_t *cryptainer_output, wa_cli_output_t *payload_output_or_null)
+                          wa_cli_output_t *cryptainer_output, wa_cli_output_t *payload_output_or_null,
+                          const char *payload_path)
 {
     wa_cryptainer_encryptor_options_t options;
     wa_cryptainer_encryptor_t *encryptor = NULL;
@@ -236,7 +314,7 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
         (void)_setmode(_fileno(stdin), _O_BINARY);
     }
 #endif
-    input_file = is_stdin ? stdin : fopen(arguments->input_path, "rb");
+    input_file = is_stdin ? stdin : wa_tool_open_input_file(arguments->input_path);
     if (input_file == NULL) {
         fprintf(stderr, "Error: cannot open the input file %s\n", arguments->input_path);
         return 1;
@@ -304,8 +382,7 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
         wa_cli_print_status_error("cryptainer writing failed", status, NULL);
         goto cleanup;
     }
-    if ((payload_output_or_null != NULL && !wa_cli_output_commit(payload_output_or_null)) ||
-        !wa_cli_output_commit(cryptainer_output)) {
+    if (!wa_cli_commit_outputs(arguments->is_forced, cryptainer_output, payload_output_or_null, payload_path)) {
         goto cleanup;
     }
     printf("%s\n", cryptainer_output->final_path);
@@ -361,6 +438,11 @@ int main(int argument_count, char **arguments)
 
     memset(&cryptainer_output, 0, sizeof(cryptainer_output));
     memset(&payload_output, 0, sizeof(payload_output));
+    /* On Windows, main()'s arguments are in the ANSI code page, which cannot name every file */
+    if (!wa_tool_get_utf8_arguments(&argument_count, &arguments)) {
+        fprintf(stderr, "Error: cannot read the command line\n");
+        return 1;
+    }
     switch (wa_cli_parse_arguments(argument_count, arguments, &parsed)) {
     case 0:
         break;
@@ -378,28 +460,28 @@ int main(int argument_count, char **arguments)
         return 1;
     }
 
-    /* Output names, refused early (nothing is generated then) when existing, or when one of the input files */
+    /* Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
+     * --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it
+     * would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force. */
     cryptainer_path = wa_tool_build_cryptainer_path(
         parsed.output_basename != NULL ? parsed.output_basename : parsed.input_path, parsed.document_format);
     if (cryptainer_path == NULL) {
         fprintf(stderr, "Error: invalid output basename\n");
         goto cleanup;
     }
-    if (!parsed.is_bundle) {
-        payload_path = wa_tool_build_payload_path(cryptainer_path);
-        if (payload_path == NULL) {
-            fprintf(stderr, "Error: out of memory\n");
-            goto cleanup;
-        }
+    payload_path = wa_tool_build_payload_path(cryptainer_path);
+    if (payload_path == NULL) {
+        fprintf(stderr, "Error: out of memory\n");
+        goto cleanup;
     }
     if (!wa_cli_check_output_is_not_an_input(&parsed, cryptainer_path) ||
-        (payload_path != NULL && !wa_cli_check_output_is_not_an_input(&parsed, payload_path))) {
+        !wa_cli_check_output_is_not_an_input(&parsed, payload_path)) {
         goto cleanup;
     }
     if (!parsed.is_forced) {
         const char *existing_path = wa_tool_file_exists(cryptainer_path) ? cryptainer_path
-                                    : payload_path != NULL && wa_tool_file_exists(payload_path) ? payload_path
-                                                                                                : NULL;
+                                    : wa_tool_file_exists(payload_path) ? payload_path
+                                                                        : NULL;
         if (existing_path != NULL) {
             fprintf(stderr, "Error: %s already exists (use --force to overwrite it)\n", existing_path);
             goto cleanup;
@@ -436,7 +518,7 @@ int main(int argument_count, char **arguments)
     cryptainer_output.final_path = cryptainer_path;
     payload_output.final_path = payload_path;
     exit_code = wa_cli_encrypt(&parsed, &platform_hooks, device_profile, metadata, &cryptainer_output,
-                               payload_path != NULL ? &payload_output : NULL);
+                               parsed.is_bundle ? NULL : &payload_output, payload_path);
 
 cleanup:
     /* On failure, delete what this run created and did not move to a final path, cryptainer first */

@@ -1320,6 +1320,30 @@ The interoperability suite (see "Interoperability testing") also runs against a 
 host tools (`wasm32-wasip1`, under Node.js's WASI), which puts the 32-bit code paths of the RustCrypto backend,
 used by the module and by no native build, through every interop test.
 
+**Java and Swift** (`bindings/rust_ffi/`, `bindings/java/`, `bindings/swift/`): one native library, built from the
+Rust library, the same RustCrypto backend and a thin crate of its own (`wa_flightbox_ffi`), under two small language
+layers. Java reaches it through JNI (Java 11 bytecode, an Android library for API level 24 and later, and a JAR of
+desktop natives), Swift through a C ABI and an XCFramework of static libraries (iOS 15 and macOS 12 or later). What
+differs from the Rust profile:
+
+- outputs are produced by each call, as for TypeScript: a chunk call gives the payload ciphertext it made, and
+  finalization the rest of it and the cryptainer document; the Java layer returns them as `byte[]`, the Swift layer
+  hands them to a closure or writes them to a `FileHandle`;
+- all randomness comes from the operating system (`getrandom`, or `CCRandomGenerateBytes` and `getentropy` on Apple
+  platforms) and the clock from the system time; no release library takes random bytes, a seed or a time, a
+  deterministic generator existing only in a separate test build, which the release builds are checked not to
+  contain;
+- metadata is given as WA-CBOR bytes, or as a tree of values of the language that the layer encodes, with the types
+  of the sub-profile only;
+- the native layer reports every error as a status of "Error categories" (section 5) with the location of the
+  faulty item; a Rust panic is caught at the boundary and reported as an internal error, after which the encryptor
+  refuses every call, while a second panic during unwinding, or the failure of a small allocation, aborts the
+  process;
+- calls on one encryptor are serialized by the language layer, a call that still overlaps another gives the
+  wrong-state status instead of undefined behaviour;
+- an app that links the library statically or through JNI forms a combined work under the licence of this
+  repository.
+
 ### 10.6 Notes for new reimplementations
 
 A new implementation can be written from this specification, the WA-CBOR specification and, for
@@ -1341,6 +1365,10 @@ points where implementations have to decide:
 | Payload | inline or offloaded (§9.2), identical streamed and one-shot output | any chunk size, including 0 | both, chunks of any size | both, chunks of any size | both, writes of any size |
 | Errors | no finished cryptainer, no partial file after a failure (§7.3) | any error representation and precedence | status codes of §5.5, failed state | error kinds named after the C status codes, failed state | error kinds named after the C status codes, failed state |
 | Secrets | in memory only (rule 12 of §11.1) | — | wiped through a platform hook | wiped when dropped (`zeroize`) | cleared after use; runtime copies wiped only under `runtime/secret` |
+
+The bindings of section 10.5 are not columns of this table: each one reproduces the Rust choices, whatever the language
+of its layer, and a new language is better served by a binding to the Rust library than by a new implementation
+when it runs where the library builds and an app can link native code.
 
 Reading the C, Rust or Go sources is not needed, but the test vector generators of the C tree (§12)
 are written in Python against wacryptolib and give expected bytes for each primitive; the Rust tree

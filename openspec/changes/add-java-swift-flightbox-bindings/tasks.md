@@ -112,8 +112,10 @@
 - [ ] 8.2 Write `bindings/java/README.md` (local installation, complete Java and Kotlin offloaded examples, threading, exceptions, closing and reclamation, JDK 24+ native access, Android notes, benchmark figures); verified by the Kotlin example being the one compiled by `kotlin-usage-check` and the Java example by a test
 - [x] 8.3 Write `bindings/swift/README.md` (Swift package use, a complete example, concurrency, errors, the privacy manifest audit); verified by the example being compiled by the Swift tests
   - _`ReadmeExampleTests` (the README example is the compiled one, and it runs) passed in `swift test` on Linux, Swift 6.4.3, through `build_and_test_swift_bindings.sh` (2026-12-08)._
-- [ ] 8.4 In `docs/flightbox_specifications/flightbox_encryptor_specification.md`, found by heading: create the §10 subsection "Bindings over the Rust library" after the last implementation profile subsection, or add this change's paragraph if the WebAssembly bindings created it, and add a sentence under the table of "Notes for new reimplementations"; verified by the Sphinx `doc` tox environment building without warnings
+- [x] 8.4 In `docs/flightbox_specifications/flightbox_encryptor_specification.md`, found by heading: create the §10 subsection "Bindings over the Rust library" after the last implementation profile subsection, or add this change's paragraph if the WebAssembly bindings created it, and add a sentence under the table of "Notes for new reimplementations"; verified by the Sphinx `doc` tox environment building without warnings
+  - _Subsection 10.5 gained a Java and Swift paragraph, and 10.6 a sentence under its table. `tox -e doc` (WSL, `-W`) builds without warnings, but the specification is not in the Sphinx tree (no `toctree` entry), so that build does not read it._
 - [ ] 8.5 Add a CHANGELOG entry for the Java and Swift bindings; verified by review
+  - _Entry written under Development, before the Go one. Not ticked: it needs the review, and it describes the Java wrapper and the Java host tools, which are not finished (tasks 4 and 6)._
 
 ## 9. Validation
 

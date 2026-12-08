@@ -19,7 +19,7 @@ pool by `scripts/flightbox/export_device_profile.py`.
 | Swift sources, tests, trap lint | built and tested on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
 | `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | written, never run: no macOS host was available (2026-11-23); only the minimum OS check was run, off a Mac |
 | `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | never run |
-| `PrivacyInfo.xcprivacy` | written from a symbol audit of static libraries built off a Mac and never linked; never validated by Xcode |
+| `PrivacyInfo.xcprivacy` | written from a symbol audit of static libraries built off a Mac and never linked (`audit_required_reason_apis.py`); never checked by Xcode's privacy report |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
 
@@ -123,10 +123,51 @@ WA_BINDING_OUTPUTS_DIR=bindings/swift/build/binding_outputs PYTHONPATH=src \
 
 ## Privacy manifest
 
-`Sources/WAFlightbox/PrivacyInfo.xcprivacy` declares no tracking and no collected data, and the file timestamp API
-category with reason `C617.1`: the native library references `fstat` through the Rust standard library. The audit
-behind it read the undefined symbols of static libraries built off a Mac (design, Implementation notes of the Swift
-layer); it is to be redone on the libraries of an Xcode build, with Xcode's privacy report.
+`Sources/WAFlightbox/PrivacyInfo.xcprivacy`, a resource of the `WAFlightbox` target, declares no tracking, no tracking
+domain and no collected data, and one required-reason API category: file timestamps
+(`NSPrivacyAccessedAPICategoryFileTimestamp`) with reason `C617.1`, for files inside the app's own containers.
+
+The audit, made on 2026-12-08, compared what the static libraries link against with Apple's list ("Describing use
+of required reason API"):
+
+- **Libraries.** The static libraries of the five Apple targets of the XCFramework (`aarch64-apple-ios`,
+  `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), built on a Windows
+  host with the pinned toolchain (`cargo rustc -p wa_flightbox_ffi --release --locked --target ... --features c-abi
+  --crate-type staticlib`, deployment targets iOS 15.0 and macOS 12.0). They were never linked.
+- **Method.** `audit_required_reason_apis.py` reads the symbol tables with the `llvm-nm` of the Rust toolchain
+  (`rustup component add llvm-tools`, LLVM 22, which reads every member of the archives; the LLVM 21 tools of the
+  NDK and of Swift 6.4.3 could not read some `compiler_builtins` bitcode members). The system symbols of a library
+  are its undefined symbols that no member defines: 60 to 64 per target. The script looks for the symbols of each
+  category of the list, searches the Swift sources for the names of the APIs of the list, and fails when the
+  manifest declares other categories than the ones found.
+- **Result.** One hit, on every target: `fstat` (`fstat$INODE64` on `x86_64-apple-darwin`), of the file timestamp
+  category. It comes from the Rust standard library, whose panic backtrace code opens and maps the app's own
+  executable. The other system symbols are `malloc` and its family, `memcpy` and friends, `open`, `close`, `mmap`,
+  `munmap`, `opendir`, `readdir_r`, `getcwd`, `getenv`, `write`, `writev`, `clock_gettime`, `sysctlbyname`,
+  `pthread_*`, `dispatch_semaphore_*`, `_dyld_get_image_*`, `_Unwind_*`, `abort`, and the random generators
+  `CCRandomGenerateBytes` (iOS) and `getentropy` (macOS); none of them is on Apple's list. No `stat`, `lstat`,
+  `statfs`, `getattrlist` or `mach_absolute_time` is referenced, and the Swift sources use no user defaults, disk
+  space, keyboard or file date API (the file helper uses `open`, `FileHandle` and `FileManager.removeItem`).
+
+The limits of this audit, which Xcode's report is to settle:
+
+- the libraries were not linked: the archives hold the whole standard library, of which the linker keeps only what
+  is used, and what the system frameworks pull in is unknown; the Swift sources were only searched for names, not
+  compiled for an Apple platform;
+- the call site of `fstat` was not traced (the crate is built with LTO into one object): the reason `C617.1` rests
+  on the files the standard library inspects being the app's own executable;
+- `clock_gettime` is what the standard library uses for `Instant`. Apple's list names `mach_absolute_time` for the
+  system boot time category, not `clock_gettime`, and the manifest declares no boot time reason; if Xcode's report
+  flags it, reason `35F9.1` (measuring time elapsed within the app) is to be added;
+- the list changes, and the script holds the list as read on 2026-12-08.
+
+To do on a Mac: build the XCFramework, archive an app that links the package, and read Xcode's privacy report
+(Product, Archive, Generate Privacy Report), which must list no category beyond the one declared; then run the audit
+again on the libraries of the build:
+
+```sh
+python -I bindings/swift/audit_required_reason_apis.py --nm "$(rustc --print sysroot)/lib/rustlib/<host>/bin/llvm-nm"     path/to/libwa_flightbox_ffi.a ...
+```
 
 ## Licence
 

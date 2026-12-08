@@ -48,6 +48,12 @@ tasks.test {
     inputs.file(library).withPropertyName("nativeLibrary")
     systemProperty("org.witnessangel.flightbox.library.path", library.absolutePath)
     systemProperty("wa.flightbox.golden.cases", rootProject.file("../golden_cases/cases.json").absolutePath)
+    // The example of the README must be the function compiled here
+    val readme = rootProject.file("README.md")
+    val example = file("src/main/kotlin/org/witnessangel/flightbox/kotlinusage/ReadmeExample.kt")
+    inputs.files(readme, example).withPropertyName("readmeAndExample")
+    systemProperty("wa.flightbox.readme", readme.absolutePath)
+    systemProperty("wa.flightbox.readme.example", example.absolutePath)
     // Its own subdirectory, emptied by the test, with its manifest.json, as the flightbox module does
     System.getenv("WA_BINDING_OUTPUTS_DIR")?.takeIf { it.isNotBlank() }
         ?.let { systemProperty("wa.flightbox.binding.outputs.dir", File(it, "jvm-kotlin-usage-check").absolutePath) }

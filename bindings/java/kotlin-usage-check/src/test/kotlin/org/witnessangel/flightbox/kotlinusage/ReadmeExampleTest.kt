@@ -89,6 +89,17 @@ class ReadmeExampleTest {
         }
     }
 
+    /** The Kotlin block of the README is the function compiled and run here, from its signature to its end. */
+    @Test
+    fun theReadmeShowsThisExample() {
+        val readme = File(System.getProperty("wa.flightbox.readme")).readText()
+        val block = Regex("```kotlin\n(.*?)```", RegexOption.DOT_MATCHES_ALL).find(readme)?.groupValues?.get(1)
+            ?: error("no Kotlin block in the README")
+        val source = File(System.getProperty("wa.flightbox.readme.example")).readText().replace("\r\n", "\n")
+        val function = source.substring(source.indexOf("fun encryptRecording("))
+        assertEquals(function, block)
+    }
+
     /** Properties, use {} and the status enum, as Kotlin sees the Java API. */
     @Test
     fun theJavaApiReadsAsKotlin() {

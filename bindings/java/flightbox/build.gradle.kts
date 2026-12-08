@@ -183,6 +183,23 @@ tasks.check {
     dependsOn(testOnJdk25, testUnderCheckJni, testWithReleaseLibrary)
 }
 
+// The benchmark of task 4.12, against the release library, not part of `check`; -Pwa.benchmark.jdk=11 runs it on
+// another JDK than 25, and -Pwa.benchmark.library=FILE against another native library
+tasks.register<JavaExec>("benchmarkChunkEncryption") {
+    description = "Benchmarks chunk encryption through the wrapper (byte[] and direct ByteBuffer chunks)."
+    group = "verification"
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "org.witnessangel.flightbox.ChunkEncryptionBenchmark"
+    val javaVersion = providers.gradleProperty("wa.benchmark.jdk").map { it.toInt() }.getOrElse(25)
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(javaVersion) }
+    val library = providers.gradleProperty("wa.benchmark.library").map { file(it) }.getOrElse(desktopLibrary("release"))
+    systemProperty("org.witnessangel.flightbox.library.path", library.absolutePath)
+    maxHeapSize = "1g"
+    if (javaVersion >= 17) {
+        jvmArgs("--enable-native-access=ALL-UNNAMED")
+    }
+}
+
 // The class files of the JAR are Java 11 (major version 55): checked by a test reading every class of the JAR
 tasks.withType<Test>().configureEach {
     dependsOn(tasks.jar)

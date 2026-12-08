@@ -67,7 +67,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 **Kotlin** (verified: kotlinlang.org "What's new in 2.1.0" and "Calling Java from Kotlin", through search results):
 - Since Kotlin 2.1.0, JSpecify nullness mismatches are errors by default.
 - Types in `@NullMarked` code are seen as non-null or nullable Kotlin types, not platform types.
-- Whether Kotlin reads the JSpecify annotations of a library whose JSpecify dependency is `compileOnly` is **(checked 2026-11-23, unresolved)**: neither the Kotlin documentation nor jspecify.dev states it, and Spring's migration guidance makes JSpecify a transitive dependency of its JARs. D11 keeps the `api` dependency, and task 4.15 can settle the question by compiling the Kotlin check against a `compileOnly` variant.
+- Whether Kotlin reads the JSpecify annotations of a library whose JSpecify dependency is `compileOnly` is **(checked 2026-11-23, unresolved)**: neither the Kotlin documentation nor jspecify.dev states it, and Spring's migration guidance makes JSpecify a transitive dependency of its JARs. D11 keeps the `api` dependency, and task 4.15 can settle the question by compiling the Kotlin check against a `compileOnly` variant. **(Settled 2026-12-08 by task 4.15 for Kotlin 2.4.21: it reads the annotations without JSpecify on the class path; see the implementation notes of the Java layer.)**
 
 **Apple** (verified: developer.apple.com "SDKs and system requirements", and the GitHub runner-images README):
 - Xcode 27.2 is the latest stable release (Swift 6.4), with deployment targets iOS 15–27 and macOS 12–27. Xcode 26.x (Swift 6.2 to 6.3) supports iOS 15 and macOS 11 and later. **(Checked 2026-11-23: developer.apple.com/support/xcode lists Xcode 27.2 with Swift 6.4, iOS 15–27 and macOS 12–27, a 27.3 beta, and Xcode 26.6 with Swift 6.3, iOS 15–26.5 and macOS 11–26.5.)**
@@ -862,6 +862,37 @@ The figures of the final clean rerun are in the task notes.
 - whether Xcode evaluates `Package.swift` again when `WA_FLIGHTBOX_FFI_VARIANT` changes; the script gives each `xcodebuild` run its own derived data directory, and runs both with `test-support`;
 - whether `xcodebuild test` on a local package accepts the `unsafeFlags` of the test target, as `swift build` does on Linux;
 - whether `xcodebuild -create-xcframework` names the slices `ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64`, as `build_xcframework.sh` expects and checks after creating the XCFramework.
+
+### Implementation notes of the Java layer (2026-12-08)
+
+These notes cover tasks 4.1 to 4.11, 4.14 and 4.15: `bindings/java/`, built and tested on Windows x86_64 with the JDK 21 of Android Studio running Gradle, and Temurin JDK 11.0.33 and 25.0.5.1 found through `org.gradle.java.installations.paths` (the build never downloads a JDK).
+
+**Task 4.1: versions** **(checked 2026-12-08: services.gradle.org, Google's Maven repository and Maven Central)**.
+- Gradle 9.9.3 and AGP 9.5.3, the current patch releases, instead of the 9.6 and 9.5.1 of D17: AGP 9.5.3 configures and builds the AAR, with `compileSdk 37`, under Gradle 9.9.3.
+- Kotlin 2.4.21, the latest 2.4 release; 2.5.0 was released too, and the check needs only 2.1 or later. JSpecify 1.0.1, JUnit 4.13.2, AndroidX Test runner 1.7.0.
+- Locking: `dependencies --write-locks` locks the root project only, so every module gets a `resolveAndLockAll` task resolving each resolvable configuration, as Gradle's documentation suggests. It resolves dependency graphs, not files: selecting the files of `:android-test-app:debugAndroidTestCompileClasspath` is ambiguous without the attributes that AGP's own tasks request. The lock files cover every module, the build script class path and the settings (the version catalog), and were written with the Android SDK found, so that the Android modules are locked too. Configurations that AGP and the Kotlin plugin create detached at execution time are not locked, as Gradle does not lock detached configurations.
+
+**Task 4.2: the final names.** The API is the sketch of D11, plus:
+- `DeviceProfile.getLimits()` and `isClosed()`; `CryptainerEncryptor.getDocumentFormat()`, `isOffloaded()` and `isClosed()`;
+- `EncryptorOptions.withPayloadProcessingSliceSize(int)` and the getters of both value classes, with `equals`, `hashCode` and `toString`;
+- `CryptainerMetadata.toWaCbor()`, and `of(..)` declaring `FlightboxException` for nesting beyond 64 levels;
+- `FinishedCryptainer.getDocumentLength()`, and `FlightboxException.getDescription()`;
+- `CryptainerFiles.cryptainerFileName(String, DocumentFormat)` beside `encryptToFiles` (D14).
+
+`encryptInOneCall` declares `FlightboxException` only: an inline encryptor writes no stream, so an `IOException` cannot occur, and would be wrapped in an `IllegalStateException`.
+
+**D17 and task 4.10: the test tasks of `flightbox`.** The classes are compiled by JDK 21 with `--release 11`, and `check` runs the one suite four times:
+- `test` on JDK 11 and `testOnJdk25` on JDK 25, with the test-support library;
+- `testUnderCheckJni` on JDK 25 with `-Xcheck:jni`. The JVM prints the `-Xcheck:jni` warnings on its own output, not through `System.out`, so the task writes the VM output to a log with `-XX:+LogVMOutput` and fails when the log holds a JNI warning or fatal error line. The scan relies on HotSpot's message formats ("WARNING in native method", "FATAL ERROR in native method", "WARNING: JNI local refs"); it has not been checked against a deliberately faulty native method;
+- `testWithReleaseLibrary` on JDK 11 with the release library, the 9 tests needing the test-support natives being skipped (Java spec, "Release artifacts tested").
+
+The tests of `src/portableTest/java` are also the instrumented tests of `android-test-app` (task 4.13), and write their outputs with OS randomness, with a `manifest.json`, into `jvm-<task>` subdirectories of `WA_BINDING_OUTPUTS_DIR`. The 18 outputs of each run were decrypted by the shared pytest check.
+
+**Native libraries for the Gradle build.** `build_native_libraries.sh build --android` empties each variant directory first, which removes a desktop library built earlier with `--desktop`. The Gradle build needs both, so the script is to be run with both platforms, or without a platform option.
+
+**Task 4.11.** Android lint runs on the debug variant; with `-Pwa.lintProbe=true` it refuses `java.util.Base64#getEncoder` (API 26) as a `NewApi` error, naming the file and line. The consumer rules of the AAR are the JAR's `META-INF/proguard/flightbox.pro`, so that one file serves R8 and desktop ProGuard.
+
+**Task 4.15 and the open mark on JSpecify.** Kotlin 2.4.21 reads the JSpecify annotations from the wrapper's class files even when JSpecify is not on the class path: `NullableArgumentRefused.kt`, compiled with only the wrapper JAR and the Kotlin standard library, failed with the same "argument type mismatch: actual type is 'ByteArray?', but 'ByteArray' was expected", and its control compiled without warning under `-Werror`. A `compileOnly` dependency would therefore suffice for Kotlin 2.4. D11 keeps the `api` dependency, for older Kotlin compilers and for Java nullness checkers, which were not tried; Open Question 7 can revisit it.
 
 ## Risks / Trade-offs
 

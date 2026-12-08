@@ -91,7 +91,7 @@ fn native_verdicts() {
             }
         }
     }
-    assert_eq!(verdicts.len(), 143);
+    assert_eq!(verdicts.len(), 146);
     if let Ok(path) = std::env::var("WA_NATIVE_PROFILE_VERDICTS") {
         std::fs::write(path, serde_json::to_string_pretty(&Json::Array(verdicts)).unwrap()).unwrap();
     }
@@ -140,7 +140,7 @@ fn verdicts_equal_those_of_the_native_library() {
             }
         }
     }
-    assert_eq!(accepted_count, 19);
+    assert_eq!(accepted_count, 20);
     let native = native.as_array().unwrap();
     assert_eq!(verdicts.len(), native.len());
     for (wasm_verdict, native_verdict) in verdicts.iter().zip(native) {

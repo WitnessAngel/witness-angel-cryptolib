@@ -68,7 +68,7 @@ ecdsa = { version = "^0.19.2", optional = true }  # NIST-curve ECC
 [tool.poetry.group.dev.dependencies]
 
 # Test runners and plugins
-pytest = ">=7.0.1"
+pytest = ">=9.0.3"  # Security floors (also below): fixes of known advisories, see pip-audit
 pytest-cov = ">=4.0"
 pytest-env = ">=1.0.1"
 pytest_mock = ">=3.7.0"
@@ -81,17 +81,19 @@ responses = ">=0.18.0"
 freezegun = ">=1.1.0"
 typeguard = ">=2.13.0"
 pytz = ">=2021.3"
-cryptography = ">=42.0"  # Third-party reference of the RSA_OAEP interop test, skipped without it
+cryptography = ">=50.0.0"  # Third-party reference of the RSA_OAEP interop test, skipped without it; security floor
 cbor2 = ">=5.6"  # Third-party oracle of the WA-CBOR codec tests
 
 # Linters and formatters
-black = { version = ">=22.1.0" }
+black = { version = ">=26.10.1" }
 darglint = ">=1.8.1"
-pylint = ">=2.6"
+pylint = ">=4.0.9"
 mypy = ">=0.931"
 xenon = ">=0.9.0"
 doc8 = ">=0.10.1"
 pip-audit = ">=2.10"  # Instead of safety, whose filelock<4 cap kept a vulnerable filelock
+filelock = ">=4.3.1"  # Transitive (tox, virtualenv, cachecontrol): security floor
+pygments = ">=2.20.0"  # Transitive (pytest, sphinx, doc8, rich): security floor
 
 # Documentation
 sphinx = ">=4.4.0"

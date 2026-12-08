@@ -3112,4 +3112,4 @@ fallbacks = ["ecdsa", "pkcs1", "pyaes"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11, <4.0"
-content-hash = "c5beafa005e505e86bbee01f88f492b1c544a07fc29d2fd2bf5e70f84f818d7d"
+content-hash = "ebb88541c2eee8a8cbccb3333ee861eeae3e68fc6f815bf530dd048a14b4bd2c"

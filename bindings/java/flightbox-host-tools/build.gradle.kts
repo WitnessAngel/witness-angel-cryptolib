@@ -63,6 +63,8 @@ val encryptFileCliStartScripts = tasks.register<CreateStartScripts>("encryptFile
 
 distributions {
     main {
+        // Not the application name, which would name the installation directory after the driver alone
+        distributionBaseName = "flightbox-host-tools"
         contents {
             from(encryptFileCliStartScripts) {
                 into("bin")
@@ -79,9 +81,13 @@ tasks.named<Sync>("installDist") {
     inputs.file(testSupportLibrary).withPropertyName("testSupportLibrary")
 }
 
+// The device profile samples of the Rust library, for a valid profile
+val deviceProfileSamples = rootProject.file("../../reimplementations/rust/test_vectors/device_profile_samples.json")
+
 tasks.test {
     useJUnit()
     dependsOn(tasks.named("installDist"))
+    inputs.file(deviceProfileSamples).withPropertyName("deviceProfileSamples")
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
     val installation = layout.buildDirectory.dir("install/flightbox-host-tools")
     val javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(11) }
@@ -90,6 +96,7 @@ tasks.test {
         listOf(
             "-Dwa.flightbox.host.tools.dir=" + installation.get().asFile.resolve("bin").absolutePath,
             "-Dwa.flightbox.host.tools.java.home=" + javaHome.get(),
+            "-Dwa.flightbox.device.profile.samples=" + deviceProfileSamples.absolutePath,
         )
     })
     testLogging {

@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Versions of the Java bindings, with their sources in design.md (Implementation notes, "Task 4.1"). Resolved
-# versions are locked (gradle.lockfile of each module) and verified (gradle/verification-metadata.xml).
+# Versions of the Java bindings, with their sources in design.md (Implementation notes of the Java layer, "Task
+# 4.1"). Resolved versions are locked: gradle.lockfile of each module, buildscript-gradle.lockfile and
+# settings-gradle.lockfile, written by `./gradlew resolveAndLockAll --write-locks` (see build.gradle.kts).
 
 [versions]
-android-gradle-plugin = "9.5.2"
+android-gradle-plugin = "9.5.3"
 kotlin = "2.4.21"
 jspecify = "1.0.1"
 junit = "4.13.2"

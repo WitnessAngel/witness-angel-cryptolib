@@ -47,8 +47,23 @@ allprojects {
     version = "0.1.0"
 }
 
+// Resolved versions are locked in the gradle.lockfile of each module. They are written, after a version change, by
+// `./gradlew resolveAndLockAll --write-locks` with an Android SDK found (else the Android modules are skipped), which
+// resolves every configuration of every module (`dependencies` would do the root project only)
 subprojects {
     dependencyLocking {
         lockAllConfigurations()
+    }
+    tasks.register("resolveAndLockAll") {
+        description = "Resolves every resolvable configuration, to write the lock files with --write-locks."
+        notCompatibleWithConfigurationCache("Resolves configurations at execution time")
+        doFirst {
+            require(gradle.startParameter.isWriteDependencyLocks) { "$path must be run with --write-locks" }
+        }
+        doLast {
+            // The dependency graphs only, which locking needs: selecting the files of some Android configurations
+            // is ambiguous without the attributes that the Android plugin's own tasks request
+            configurations.filter { it.isCanBeResolved }.forEach { it.incoming.resolutionResult.rootComponent.get() }
+        }
     }
 }

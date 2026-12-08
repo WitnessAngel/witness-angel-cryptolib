@@ -10,11 +10,14 @@ They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): directories holding these two tools,
 that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, cargo target directories of
 the Rust tools (such as reimplementations/rust/target/debug), output directories of the Go tools (built by
-"go build -o DIR/ ./cmd/..." in reimplementations/go), or directories of the wasm32-wasip1 build of the Rust tools
-beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"). Each build reports its
-implementation ("c" when it does not say, "rust" or "go"), its crypto backend, its document formats and its target
-architecture ("native" when it does not say) ("build-info" driver subcommand). Every test is skipped when no build
-is given.
+"go build -o DIR/ ./cmd/..." in reimplementations/go), directories of the wasm32-wasip1 build of the Rust tools
+beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"), or the bin directory of the Java
+host tools (bindings/java/flightbox-host-tools/build/install/flightbox-host-tools/bin, start scripts run by the JVM
+of JAVA_HOME, as <tool>.bat on Windows). Each build reports its implementation ("c" when it does not say, "rust",
+"go" or "java"), its crypto backend, its document formats, its target architecture ("native" when it does not say)
+and the driver subcommands it offers (all of them when it does not say), through the "build-info" driver subcommand.
+A test needing a subcommand that a build does not offer is skipped for that build (the Java driver offers only
+build-info, load-profile and encrypt-cryptainer). Every test is skipped when no build is given.
 
 Run from the repository root, e.g.:
     WA_FLIGHTBOX_C_BUILD_DIR=build_mbedtls:build_wolfcrypt pytest reimplementations/c-language/tests/interop
@@ -64,14 +67,22 @@ WASI_UNSUPPORTED_TESTS = {
     "test_outputs_being_inputs_refused": "an output given as a hard link to the input is not detected under WASI",
 }
 
+# Tests skipped for the Java host tools on Windows, by test function name, with the reason: the java launcher of
+# Windows gets its arguments through the ANSI code page (main, not wmain), and no Java API gives the command line
+# of the process, so the characters outside that code page reach the tools as "?"
+JAVA_ON_WINDOWS_UNSUPPORTED_TESTS = {
+    "test_non_ascii_paths": "the java launcher turns the arguments outside the ANSI code page into '?' on Windows",
+}
+
 
 class CBuild:
-    """A build directory of the C library, or of the Rust or Go tools, with its tools, implementation ("c", "rust"
-    or "go"), crypto backend and enabled document formats."""
+    """A build directory of the C library, or of the Rust, Go or Java tools, with its tools, implementation ("c",
+    "rust", "go" or "java"), crypto backend, enabled document formats and driver subcommands."""
 
     def __init__(self, build_dir: Path):
         self.build_dir = build_dir
         self.target_architecture = "native"
+        self.subcommands = None
         self.driver_command = self._find_executable(DRIVER_NAME)
         self.cli_command = self._find_executable(CLI_NAME)
         build_info = self.run_driver("build-info")
@@ -80,10 +91,19 @@ class CBuild:
         self.backend = build_info["backend"]
         self.document_formats = tuple(build_info["document_formats"])
         self.target_architecture = build_info.get("target_architecture", "native")
+        # The C, Rust and Go drivers offer every subcommand, and do not list them
+        subcommands = build_info.get("subcommands")
+        self.subcommands = None if subcommands is None else tuple(subcommands)
 
     def _find_executable(self, name) -> list:
-        """The command running a tool: its executable, or node with its launcher."""
-        for candidate in (self.build_dir / name, self.build_dir / (name + ".exe")):
+        """The command running a tool: its executable or start script, or node with its launcher. On Windows, an
+        executable or a batch file (the start script of the Java tools) comes before a file without extension (such
+        as the POSIX start script of the Java tools, which Windows cannot run)."""
+        if os.name == "nt":
+            candidate_names = (name + ".exe", name + ".bat", name)
+        else:
+            candidate_names = (name, name + ".exe")
+        for candidate in (self.build_dir / candidate_name for candidate_name in candidate_names):
             if candidate.is_file():
                 return [str(candidate)]
         launcher = self.build_dir / (name + ".mjs")
@@ -91,7 +111,8 @@ class CBuild:
             return [os.environ.get(NODE_ENVIRONMENT_VARIABLE) or "node", "--no-warnings", str(launcher)]
         raise RuntimeError(
             "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools; Go: "
-            "go build -o DIR/ ./cmd/... in reimplementations/go)"
+            "go build -o DIR/ ./cmd/... in reimplementations/go; Java: gradlew :flightbox-host-tools:installDist in "
+            "bindings/java)"
             % (name, self.build_dir)
         )
 
@@ -104,15 +125,31 @@ class CBuild:
         return ("%s-%s" % (self.implementation, self.target_architecture), self.backend)
 
     def _skip_if_unsupported(self):
-        """Skip the running test if this build cannot pass it (WASI_UNSUPPORTED_TESTS)."""
-        if self.target_architecture == "native":
+        """Skip the running test if this build cannot pass it (WASI_UNSUPPORTED_TESTS,
+        JAVA_ON_WINDOWS_UNSUPPORTED_TESTS)."""
+        if self.target_architecture != "native":
+            unsupported_tests, label = WASI_UNSUPPORTED_TESTS, self.target_architecture
+        elif getattr(self, "implementation", None) == "java" and os.name == "nt":
+            unsupported_tests, label = JAVA_ON_WINDOWS_UNSUPPORTED_TESTS, "java"
+        else:
             return
         current_test = os.environ.get("PYTEST_CURRENT_TEST", "")
         test_name = re.sub(r"\[.*$", "", current_test.split("::")[-1].split(" ")[0])
-        if test_name in WASI_UNSUPPORTED_TESTS:
+        if test_name in unsupported_tests:
             import pytest
 
-            pytest.skip("%s build: %s" % (self.target_architecture, WASI_UNSUPPORTED_TESTS[test_name]))
+            pytest.skip("%s build: %s" % (label, unsupported_tests[test_name]))
+
+    def has_subcommand(self, subcommand) -> bool:
+        """Whether the driver of this build offers a subcommand."""
+        return self.subcommands is None or subcommand in self.subcommands
+
+    def skip_unless_subcommand(self, subcommand):
+        """Skip the running test if the driver of this build does not offer a subcommand that the test needs."""
+        if not self.has_subcommand(subcommand):
+            import pytest
+
+            pytest.skip("%s build: no %s driver subcommand" % (self.implementation, subcommand))
 
     @property
     def is_c_implementation(self):
@@ -129,7 +166,9 @@ class CBuild:
         """Run a driver subcommand, and return its JSON output (the subcommand ran, whatever its status).
 
         Arguments are strings (short hex ones included) or paths; bytes are passed in hex, or through temporary
-        files ("@FILE") beyond the command line limits: what may be long is to be given as bytes."""
+        files ("@FILE") beyond the command line limits: what may be long is to be given as bytes. The running test is
+        skipped when the driver does not offer the subcommand."""
+        self.skip_unless_subcommand(str(arguments[0]))
         self._skip_if_unsupported()
         with tempfile.TemporaryDirectory() as temporary_dir:
             command = [*self.driver_command, *self.get_driver_command_arguments(arguments, temporary_dir)]

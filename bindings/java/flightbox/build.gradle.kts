@@ -100,6 +100,12 @@ fun Test.configureJvmTests(javaVersion: Int, variant: String, checkJni: Boolean)
     systemProperty("org.witnessangel.flightbox.library.path", library.absolutePath)
     systemProperty("wa.flightbox.native.variant", variant)
     systemProperty("wa.flightbox.native.library", library.absolutePath)
+    // The example of the README must be the method of ReadmeExample, which ReadmeExampleTest runs
+    val readme = rootProject.file("README.md")
+    val readmeExample = file("src/portableTest/java/org/witnessangel/flightbox/ReadmeExample.java")
+    inputs.files(readme, readmeExample).withPropertyName("readmeAndExample")
+    systemProperty("wa.flightbox.readme", readme.absolutePath)
+    systemProperty("wa.flightbox.readme.example", readmeExample.absolutePath)
     val launcher = javaLauncher
     val nativesJar = desktopNatives
     val testRuntimeClasspath = sourceSets.test.get().runtimeClasspath

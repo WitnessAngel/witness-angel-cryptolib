@@ -1,0 +1,112 @@
+// This file is part of Witness Angel Cryptolib
+// SPDX-FileCopyrightText: Copyright Prolifik SARL
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package org.witnessangel.flightbox.kotlinusage
+
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.Base64
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.witnessangel.flightbox.CryptainerEncryptor
+import org.witnessangel.flightbox.DeviceProfile
+import org.witnessangel.flightbox.EncryptorLimits
+import org.witnessangel.flightbox.EncryptorOptions
+import org.witnessangel.flightbox.FlightboxException
+import org.witnessangel.flightbox.FlightboxStatus
+
+/**
+ * Runs the Kotlin example of the README (scenario "Kotlin example" of the Java spec). With the system property
+ * wa.flightbox.binding.outputs.dir, its outputs are kept with a manifest.json for
+ * bindings/tests/test_binding_outputs_decryption.py, which decrypts them with wacryptolib.
+ */
+class ReadmeExampleTest {
+    private val profileName = "synthetic_all_payload_algos"
+
+    /** The device profile of a golden case, from the golden cases file given by the build. */
+    private fun goldenCaseProfile(): ByteArray {
+        val text = File(System.getProperty("wa.flightbox.golden.cases")).readText()
+        val start = text.indexOf("\"name\": \"$profileName/")
+        check(start >= 0) { "no golden case of $profileName" }
+        val match = Regex("\"profile_cbor_base64\": \"([^\"]+)\"").find(text, start)
+            ?: error("no profile in the golden case of $profileName")
+        return Base64.getDecoder().decode(match.groupValues[1])
+    }
+
+    private fun recording(size: Int): ByteArray = ByteArray(size) { index -> (index * 31 + index / 256).toByte() }
+
+    @Test
+    fun theExampleWritesACryptainerAndItsPayloadFile() {
+        val outputsDirectory = System.getProperty("wa.flightbox.binding.outputs.dir")?.takeIf { it.isNotEmpty() }
+        val directory = outputsDirectory?.let { File(it).apply { deleteRecursively(); mkdirs() } }
+            ?: Files.createTempDirectory("kotlin-usage-check-").toFile()
+        val profileFile = File(directory, "profile.cbor").apply { writeBytes(goldenCaseProfile()) }
+        val payload = recording(300_000)
+        val recordingFile = File(directory, "recording.bin").apply { writeBytes(payload) }
+
+        val cryptainerFile = encryptRecording(profileFile, recordingFile, directory, "kotlin_example")
+
+        assertEquals(File(directory, "kotlin_example.crypt.cbor"), cryptainerFile)
+        val payloadFile = File(directory, "kotlin_example.crypt.cbor.payload")
+        assertTrue(payloadFile.length() >= payload.size)
+        assertTrue(cryptainerFile.length() > 0)
+        // A WA-CBOR document is a map
+        assertEquals(0xa0, cryptainerFile.readBytes()[0].toInt() and 0xe0)
+        if (outputsDirectory != null) {
+            profileFile.delete()
+            recordingFile.delete()
+            val digest = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+            File(directory, "manifest.json").writeText(
+                """{"outputs": [{"name": "kotlin_readme_example", "profile_name": "$profileName", """ +
+                    """"cryptainer": "kotlin_example.crypt.cbor", "payload_file": "kotlin_example.crypt.cbor.payload", """ +
+                    """"metadata_name": "ascii", "payload_sha256": "$digest"}]}""",
+            )
+        } else {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aRefusedProfileLeavesNoFile() {
+        val directory = Files.createTempDirectory("kotlin-usage-check-").toFile()
+        try {
+            val profileFile = File(directory, "profile.cbor").apply { writeBytes(byteArrayOf(0x01, 0x02)) }
+            val recordingFile = File(directory, "recording.bin").apply { writeBytes(recording(10)) }
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                encryptRecording(profileFile, recordingFile, directory, "refused")
+            }
+            assertTrue(error.message, error.cause is FlightboxException)
+            assertFalse(File(directory, "refused.crypt.cbor").exists())
+            assertFalse(File(directory, "refused.crypt.cbor.payload").exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    /** Properties, use {} and the status enum, as Kotlin sees the Java API. */
+    @Test
+    fun theJavaApiReadsAsKotlin() {
+        val limits = EncryptorLimits.defaults().withMaxCborNestingDepth(16)
+        assertEquals(16, limits.maxCborNestingDepth)
+        assertEquals(EncryptorOptions.defaults().payloadProcessingSliceSize, 4096)
+        val profile = DeviceProfile.load(goldenCaseProfile(), limits)
+        profile.use { assertFalse(it.isClosed) }
+        assertTrue(profile.isClosed)
+        val error = assertThrows(FlightboxException::class.java) {
+            CryptainerEncryptor.createInline(profile, null, EncryptorOptions.defaults())
+        }
+        assertEquals(FlightboxStatus.WRONG_STATE, error.status)
+        assertEquals("WA_STATUS_WRONG_STATE", error.statusName)
+        assertEquals("", error.errorLocation)
+        DeviceProfile.load(goldenCaseProfile()).use { open ->
+            val document = CryptainerEncryptor.encryptInOneCall(open, null, EncryptorOptions.defaults(), recording(100))
+            assertArrayEquals("{".toByteArray(), document.copyOfRange(0, 1))
+        }
+    }
+}

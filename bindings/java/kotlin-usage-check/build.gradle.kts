@@ -48,8 +48,9 @@ tasks.test {
     inputs.file(library).withPropertyName("nativeLibrary")
     systemProperty("org.witnessangel.flightbox.library.path", library.absolutePath)
     systemProperty("wa.flightbox.golden.cases", rootProject.file("../golden_cases/cases.json").absolutePath)
+    // Its own subdirectory, emptied by the test, with its manifest.json, as the flightbox module does
     System.getenv("WA_BINDING_OUTPUTS_DIR")?.takeIf { it.isNotBlank() }
-        ?.let { systemProperty("wa.flightbox.binding.outputs.dir", it) }
+        ?.let { systemProperty("wa.flightbox.binding.outputs.dir", File(it, "jvm-kotlin-usage-check").absolutePath) }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     testLogging {
         events("failed", "skipped")
@@ -77,6 +78,8 @@ fun registerKotlinCompilation(name: String, sourceFile: String, expectFailure: B
             listOf(
                 "-Werror",
                 "-jvm-target", "11",
+                // The standard library comes from the compile class path, not from a Kotlin home
+                "-no-stdlib",
                 "-no-reflect",
                 "-classpath", compileClasspath.asPath,
                 "-d", outputDirectory.get().asFile.absolutePath,

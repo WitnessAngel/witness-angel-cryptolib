@@ -698,7 +698,7 @@ Rules shared by these methods:
 **D10: load failures.**
 - When `FlightboxException` or `NativeBridge` is missing, or the constructor or a method does not match, `JNI_OnLoad` leaves a `NoClassDefFoundError` or a `NoSuchMethodError` pending and returns `JNI_ERR`.
 - HotSpot (JDK 21, the Android Studio runtime) then throws that error from `System.load`. With a mismatched declaration the error was `java.lang.NoSuchMethodError: Method org.witnessangel.flightbox.NativeBridge.encryptChunkFromArray(J[BII)[B not found`.
-- ART's behaviour in the same case is not checked yet. Task 4.13 checks it.
+- ART (API 36, x86_64 emulator, 2026-12-08) does not rethrow the pending error: `System.load` throws `java.lang.UnsatisfiedLinkError: JNI_ERR returned from JNI_OnLoad in "…/libwa_flightbox_ffi.so"`, and a second attempt `UnsatisfiedLinkError: JNI_OnLoad failed on a previous attempt to load …`. The load still fails at load time, not at the first call, but the message does not name the missing method. The check was a scratch dex run with `app_process`: the wrapper classes with the `mismatchedNativeBridge` source set's `NativeBridge` and the release `x86_64` library loaded, the same classes with the real `NativeBridge` loaded. It was not repeated on API 24.
 
 **Task 3.3 and 3.4: the JVM smoke check.** The Java tests of groups 4 to 7 do not exist yet. A scratch program without Gradle (`javac` and `java` of JDK 21, `-Xcheck:jni`) exercised both edges and printed no JNI warning:
 - 37 checks passed with a test-support library;
@@ -899,6 +899,12 @@ The tests of `src/portableTest/java` are also the instrumented tests of `android
 - The cause is the native library, not the wrapper. A DLL of the same profile with the C ABI edge added, driven from Python through `ctypes` with 1 MiB chunks, ran at 409.4 MiB/s (180.9 for `nested_all_layer_kinds`). At `opt-level = "s"`, the code of the Rust library is compiled differently into the `cdylib` than into the benchmark binary.
 - At `opt-level = 3` (`CARGO_PROFILE_RELEASE_OPT_LEVEL=3`), the DLL ran at 785.5 and 489.9 MiB/s, close to the benchmark binary at the same level (797.6 and 499.9 MiB/s at 64 KiB), 1.9 and 2.7 times the `opt-level = "s"` DLL. The Windows DLL grew from 683,520 to 815,616 bytes (+19 %). The wrapper then costs 5 to 7 % against the Rust library at 64 KiB, the binding core 1 to 2 % of it.
 - D15 chose `opt-level = "s"` for size, estimating that the cost would be negligible next to the encryption. The measurement shows a factor of about two in throughput, for about a fifth more size. Changing the release profile would change the sizes of task 3.9 and the reproducibility digests of task 3.10, so it is left to the author; the Android libraries were not measured at either level.
+
+**Task 4.13: the emulator runs (2026-12-08).**
+- The 43 portable tests passed on API 24 and on the 16 KB page image of API 36. API 37, the latest stable level, has no 16 KB image, and the newest 16 KB images (`android-36.1`) were not installed, so the task stays unticked.
+- `connectedAndroidTest` uninstalls the app at the end, and the `binding-outputs` external files directory goes with it. The runs therefore installed the debug and test APKs and ran `adb shell am instrument -w`, then `adb pull` of the directory and the pytest decryption check. A Gradle task doing this, or a test option keeping the outputs, remains to be written.
+- On API 36, an `adb pull` run right after the release activity had logged its result got an empty cryptainer file and no manifest; the same pull a few seconds later got both files whole. The activity closes its streams without `sync()`, so the emulator's external storage layer may lag. Any automation should wait for, or poll, the manifest.
+- Under Git Bash, device paths given to `adb` need `MSYS_NO_PATHCONV=1`, or they are rewritten into Windows paths.
 
 ## Risks / Trade-offs
 

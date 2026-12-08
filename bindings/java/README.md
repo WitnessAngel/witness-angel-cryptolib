@@ -15,9 +15,10 @@ notes of task 8.2 are still to be written. The Javadoc of the classes covers the
 | Part | State |
 |---|---|
 | `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08): JDK 11, JDK 25, `-Xcheck:jni`, and the release library |
-| `flightbox-android` (the AAR) | built, with Android lint and the 16 KB alignment check; never run on a device or emulator yet |
+| `flightbox-android` (the AAR) | built, with Android lint and the 16 KB alignment check; run in the R8 release build of `android-test-app` |
 | `kotlin-usage-check` | the Kotlin example below, compiled with warnings as errors and run, and the nullness check |
-| `android-test-app`, `flightbox-host-tools` | build scripts only |
+| `android-test-app` | the instrumented tests pass on API 24 and on an API 36 16 KB page emulator (2026-12-08), driven by hand with `adb`, and the R8 release build creates a cryptainer on both |
+| `flightbox-host-tools` | build script only |
 
 ## Building and testing
 

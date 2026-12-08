@@ -894,6 +894,12 @@ The tests of `src/portableTest/java` are also the instrumented tests of `android
 
 **Task 4.15 and the open mark on JSpecify.** Kotlin 2.4.21 reads the JSpecify annotations from the wrapper's class files even when JSpecify is not on the class path: `NullableArgumentRefused.kt`, compiled with only the wrapper JAR and the Kotlin standard library, failed with the same "argument type mismatch: actual type is 'ByteArray?', but 'ByteArray' was expected", and its control compiled without warning under `-Werror`. A `compileOnly` dependency would therefore suffice for Kotlin 2.4. D11 keeps the `api` dependency, for older Kotlin compilers and for Java nullness checkers, which were not tried; Open Question 7 can revisit it.
 
+**Task 4.12: the benchmark, and a finding on `opt-level = "s"`.** The figures are in `bindings/java/README.md`, measured on Windows (AMD Ryzen 7 7700X) with the Rust benchmark of task 3.11 run the same day.
+- With the release profile, the Java wrapper encrypted 26 % slower than the Rust library at 64 KiB chunks (399.2 against 537.6 MiB/s for one `AES_CBC` layer), the same at every chunk size. A per-call cost would have shrunk with larger chunks.
+- The cause is the native library, not the wrapper. A DLL of the same profile with the C ABI edge added, driven from Python through `ctypes` with 1 MiB chunks, ran at 409.4 MiB/s (180.9 for `nested_all_layer_kinds`). At `opt-level = "s"`, the code of the Rust library is compiled differently into the `cdylib` than into the benchmark binary.
+- At `opt-level = 3` (`CARGO_PROFILE_RELEASE_OPT_LEVEL=3`), the DLL ran at 785.5 and 489.9 MiB/s, close to the benchmark binary at the same level (797.6 and 499.9 MiB/s at 64 KiB), 1.9 and 2.7 times the `opt-level = "s"` DLL. The Windows DLL grew from 683,520 to 815,616 bytes (+19 %). The wrapper then costs 5 to 7 % against the Rust library at 64 KiB, the binding core 1 to 2 % of it.
+- D15 chose `opt-level = "s"` for size, estimating that the cost would be negligible next to the encryption. The measurement shows a factor of about two in throughput, for about a fifth more size. Changing the release profile would change the sizes of task 3.9 and the reproducibility digests of task 3.10, so it is left to the author; the Android libraries were not measured at either level.
+
 ## Risks / Trade-offs
 
 - **R1** [The Rust library's API changes while `add-rust-flightbox-encryptor` is open] → The binding core uses only the public API listed in Context, and task 1.1 re-reads it when implementation starts. A compile failure is the detection.

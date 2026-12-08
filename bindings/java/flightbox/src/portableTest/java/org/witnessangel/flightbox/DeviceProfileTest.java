@@ -46,8 +46,8 @@ public class DeviceProfileTest {
                 seenStatuses.add(error.getStatus());
             }
         }
-        assertEquals(143, TestData.deviceProfileSamples().size());
-        assertTrue("only " + validCount + " valid samples", validCount >= 15);
+        assertEquals(146, TestData.deviceProfileSamples().size());
+        assertEquals(20, validCount);
         assertTrue(seenStatuses.containsAll(Arrays.asList(
                 FlightboxStatus.UNSUPPORTED_FORMAT,
                 FlightboxStatus.DECODING_ERROR,

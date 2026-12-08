@@ -82,6 +82,8 @@ val copyGoldenCases = tasks.register<Sync>("copyGoldenCases") {
     from(rootProject.file("../golden_cases/cases.json")) {
         rename { "golden_cases.json" }
     }
+    // As in the flightbox module: the portable tests read the device profile samples of the Rust library too
+    from(rootProject.file("../../reimplementations/rust/test_vectors/device_profile_samples.json"))
     into(goldenCaseResources.map { it.dir("org/witnessangel/flightbox") })
 }
 tasks.named("preBuild") {

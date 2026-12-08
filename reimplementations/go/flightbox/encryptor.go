@@ -24,6 +24,10 @@ const DefaultPayloadProcessingSliceSize = 4096
 // reference, since it is copied at each. Beyond it, NewEncryptor fails with ErrOutOfMemory.
 const MaxMetadataNodeCount = 1 << 20
 
+// MaxSharedSecretShardCount is the largest number of shards of a shared secret (encryptor specification, section
+// 3.7): device profiles with more are rejected with ErrInvalidProfile. It is a format limit, not configurable.
+const MaxSharedSecretShardCount = 30
+
 // DeviceProfile is a validated device profile: a cryptoconf without signatures and the public keys of its
 // trustees, all resolved. It is immutable and safe for concurrent use by any number of encryptors. Only
 // LoadDeviceProfile makes one: NewEncryptor refuses a nil or zero DeviceProfile with ErrInvalidArgument, whose

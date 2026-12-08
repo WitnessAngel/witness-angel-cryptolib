@@ -68,11 +68,11 @@ func (shards *ShamirShards) Wipe() {
 }
 
 // ShamirSplitSecretIntoShards splits secret into shardCount shards, any thresholdCount of which recombine it; the
-// invalid-argument error unless 1 <= thresholdCount <= shardCount, and when the shards would not fit in an int-sized
-// buffer (a 32-bit platform, many shards of a large secret).
+// invalid-argument error unless 1 <= thresholdCount <= shardCount <= common.MaxSharedSecretShardCount, and when the
+// shards would not fit in an int-sized buffer (a 32-bit platform, a large secret).
 func ShamirSplitSecretIntoShards(hooks common.PlatformHooks, secret []byte, shardCount,
 	thresholdCount int) (*ShamirShards, error) {
-	if thresholdCount < 1 || thresholdCount > shardCount {
+	if thresholdCount < 1 || thresholdCount > shardCount || shardCount > common.MaxSharedSecretShardCount {
 		return nil, invalidArgument()
 	}
 	paddedLength, fits := common.CheckedAdd(len(secret), PKCS7PaddingLength(uint64(len(secret))))

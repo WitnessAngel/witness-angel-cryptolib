@@ -120,8 +120,8 @@ func (context *keyCipherContext) encryptKeyWithSharedSecret(layer *encoding.Valu
 	keyBytes []byte) (*encoding.Value, error) {
 	shardConfs := layer.Get("key_shared_secret_shards")
 	threshold := layer.Get("key_shared_secret_threshold")
-	// Section 5.2: the core checks the threshold again
-	if !isArray(shardConfs) || threshold == nil || threshold.Kind != encoding.KindInteger || threshold.Integer < 1 ||
+	// Section 5.2: the core checks the threshold and the shard count (section 3.7) again
+	if !isArray(shardConfs) || len(shardConfs.Items) > common.MaxSharedSecretShardCount || threshold == nil || threshold.Kind != encoding.KindInteger || threshold.Integer < 1 ||
 		threshold.Integer > int64(len(shardConfs.Items)) {
 		return nil, common.NewError(common.ErrInvalidProfile)
 	}

@@ -620,7 +620,7 @@ func TestShamirShardsRecombineFromAnyThresholdOfThem(t *testing.T) {
 		}
 		paddedLength := secretLength/16*16 + 16
 		for _, counts := range []struct{ shardCount, thresholdCount int }{{1, 1}, {3, 1}, {3, 3}, {5, 3}, {5, 2},
-			{255, 4}} {
+			{30, 4}} {
 			hooks := testsupport.NewDeterministicHooks(11, 0)
 			split, err := ShamirSplitSecretIntoShards(hooks, secret, counts.shardCount, counts.thresholdCount)
 			if err != nil {
@@ -685,7 +685,8 @@ func TestShamirSplitsANilSecretAsAnEmptyOne(t *testing.T) {
 }
 
 func TestShamirRefusesInvalidCountsAndReportsRandomFailures(t *testing.T) {
-	for _, counts := range []struct{ shardCount, thresholdCount int }{{0, 0}, {3, 0}, {3, 4}, {0, 1}} {
+	for _, counts := range []struct{ shardCount, thresholdCount int }{{0, 0}, {3, 0}, {3, 4}, {0, 1},
+		{31, 1}, {300, 2}} {
 		hooks := testsupport.NewDeterministicHooks(1, 0)
 		_, err := ShamirSplitSecretIntoShards(hooks, []byte("secret"), counts.shardCount, counts.thresholdCount)
 		assertKind(t, err, common.ErrInvalidArgument, "invalid Shamir counts")

@@ -6,7 +6,7 @@ package core
 
 // Cryptoconf validation: a mirror of CRYPTOCONF_SCHEMA_PYTHON of wacryptolib (closed maps, known algorithms, trustee
 // grammar), plus the rules of devices: a mandatory root keychain uid, no signature, and a cap on the nesting of key
-// cipher layers. Checks run in the order of the C library, so that every implementation reports the same fault at the
+// cipher layers; and the specification's cap of 30 shards per shared secret (section 3.7). Checks run in the order of the C library, so that every implementation reports the same fault at the
 // same location.
 
 import (
@@ -239,6 +239,10 @@ func validateSharedSecretLayer(layer *encoding.Value, nestingLevel int, limits c
 	previousLength := location.pushKey("key_shared_secret_shards")
 	if len(shards) == 0 {
 		return common.ErrInvalidProfile // An empty list is the fault, whatever the threshold, as in the C library
+	}
+	// Section 3.7: at most 30 shards, checked before the shards themselves
+	if len(shards) > common.MaxSharedSecretShardCount {
+		return common.ErrInvalidProfile
 	}
 	for shardIndex, shard := range shards {
 		shardPreviousLength := location.pushIndex(shardIndex)

@@ -10,6 +10,7 @@ package flightbox
 import (
 	"testing"
 
+	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/core"
 	"github.com/WitnessAngel/witness-angel-cryptolib/reimplementations/go/internal/encoding"
 )
@@ -18,7 +19,8 @@ func TestPublicConstantsEqualTheInternalOnes(t *testing.T) {
 	if DeviceProfileFormat != core.DeviceProfileFormat ||
 		DefaultPayloadProcessingSliceSize != core.DefaultPayloadProcessingSliceSize ||
 		OffloadedPayloadSuffix != encoding.OffloadedPayloadSuffix ||
-		MaxMetadataNodeCount != encoding.MaxMetadataNodeCount {
+		MaxMetadataNodeCount != encoding.MaxMetadataNodeCount ||
+		MaxSharedSecretShardCount != common.MaxSharedSecretShardCount {
 		t.Fatal("a public constant differs from the internal one")
 	}
 }

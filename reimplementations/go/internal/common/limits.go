@@ -7,6 +7,11 @@ package common
 // WACBORMaximumNestingDepth is the largest CBOR nesting depth of WA-CBOR documents.
 const WACBORMaximumNestingDepth = 64
 
+// MaxSharedSecretShardCount is the largest number of shards of a shared secret (encryptor specification, section
+// 3.7): a format limit, readers rejecting shard indices above it, hence not configurable. Cryptoconf validation
+// enforces it.
+const MaxSharedSecretShardCount = 30
+
 // Default limits, those of the C library.
 const (
 	// DefaultMaxKeyCipherNestingDepth: a key_cipher_layers list of a payload layer is at depth 1, the list of a

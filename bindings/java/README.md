@@ -7,8 +7,9 @@ the native layer over the Rust flightbox library of `reimplementations/rust/` an
 code: the bytes are those of the Rust library, which the tests check against the shared golden cases of
 `bindings/golden_cases/`, and its cryptainers are decrypted by wacryptolib.
 
-This README is incomplete: the installation, the Java example, threading, exceptions, reclamation and the Android
-notes of task 8.2 are still to be written. The Javadoc of the classes covers the API meanwhile.
+The Javadoc of the classes (`./gradlew :flightbox:javadoc`) covers the whole API. The wrapper is licensed under
+GPL-2.0-or-later like the repository, and an app that links it is a combined work (see "Licence" in
+[`../README.md`](../README.md)).
 
 ## Status
 
@@ -43,6 +44,106 @@ With `WA_BINDING_OUTPUTS_DIR` set, the tests keep the cryptainers they make with
 JDK 24 and later print a warning when a library loads native code, unless native access is enabled: run the
 application with `--enable-native-access=ALL-UNNAMED`, or put `Enable-Native-Access: ALL-UNNAMED` in the manifest of
 an executable JAR.
+
+## Installation from a local build
+
+Nothing is published to a repository yet: the artifacts (group `org.witnessangel`, version `0.1.0`) are built from
+this directory, after the native libraries (see "Building and testing" below), and used as files.
+
+| Artifact | Built by | Use |
+|---|---|---|
+| `flightbox/build/libs/flightbox-java-0.1.0.jar` | `./gradlew :flightbox:jar` | the wrapper, Java 11 class files, for desktop and server JVMs |
+| `flightbox-natives-desktop/build/libs/flightbox-natives-desktop-0.1.0.jar` | `./gradlew :flightbox-natives-desktop:jar` | the release native libraries of the platforms built (`windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos`), extracted by the wrapper at the first call |
+| `flightbox-android/build/outputs/aar/flightbox-android-release.aar` | `./gradlew :flightbox-android:assembleRelease` | the wrapper and the libraries of `arm64-v8a`, `armeabi-v7a` and `x86_64`, for Android API 24 and later |
+
+On a desktop or server JVM, put the two JARs on the class path:
+
+```kts
+dependencies {
+    implementation(files("libs/flightbox-java-0.1.0.jar", "libs/flightbox-natives-desktop-0.1.0.jar"))
+    // The nullness annotations, only needed to compile with a nullness checker against the JAR
+    compileOnly("org.jspecify:jspecify:1.0.0")
+}
+```
+
+The natives JAR holds only the platforms that were built on or for the machine that made it: build it on each
+platform (or collect the libraries of each into `WA_FLIGHTBOX_NATIVE_LIBRARIES_DIR` first) to make one JAR for all.
+The wrapper looks for the native library in this order: the file named by the system property
+`org.witnessangel.flightbox.library.path`, then `java.library.path`, then the natives JAR, from which it extracts the
+library of the running platform into a new directory readable only by the current user. When none is found, the first
+call throws an `UnsatisfiedLinkError` naming the operating system, the architecture and the places searched.
+
+On Android, add the archive to the app module:
+
+```kts
+dependencies {
+    implementation(files("libs/flightbox-android-release.aar"))
+}
+```
+
+## Java example
+
+The complete offloaded example: the payload ciphertext goes to a file as it is produced, and the cryptainer document
+to another, written once the first is on storage. This is the method `encryptRecording` of
+`flightbox/src/portableTest/java/org/witnessangel/flightbox/ReadmeExample.java`, dedented, which `ReadmeExampleTest`
+runs (it also checks that this block is that method) and whose outputs wacryptolib decrypts:
+
+```java
+static File encryptRecording(File profileFile, File recordingFile, File outputDirectory, String basename)
+        throws FlightboxException, IOException {
+    EncryptorOptions options = EncryptorOptions.defaults().withDocumentFormat(DocumentFormat.CBOR);
+    File cryptainerFile = new File(outputDirectory, basename + options.getDocumentFormat().getCryptainerSuffix());
+    File payloadFile = new File(cryptainerFile.getPath() + CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX);
+    // Metadata values: null, Boolean, Byte, Short, Integer, Long, String, byte[], UUID, Lists and Maps of them
+    Map<String, Object> metadataValues = new LinkedHashMap<>();
+    metadataValues.put("device_id", "fb-07");
+    metadataValues.put("sequence", 42);
+    metadataValues.put("negative", -(1L << 40));
+    metadataValues.put("flags", Arrays.asList(true, false, null));
+    metadataValues.put("recording_uid", UUID.fromString("12345678-1234-4234-8234-123456789abc"));
+    metadataValues.put("raw", new byte[] {0x00, 0x01, (byte) 0xfe, (byte) 0xff});
+    metadataValues.put("empty", new LinkedHashMap<String, Object>());
+    try {
+        CryptainerMetadata metadata = CryptainerMetadata.of(metadataValues);
+        try (DeviceProfile profile = DeviceProfile.load(Files.readAllBytes(profileFile.toPath()));
+                FileOutputStream payloadStream = new FileOutputStream(payloadFile);
+                CryptainerEncryptor encryptor =
+                        CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream)) {
+            // Blocking and CPU-bound: not on the Android main thread for large payloads
+            try (InputStream recording = new FileInputStream(recordingFile)) {
+                encryptor.encryptAll(recording);
+            }
+            FinishedCryptainer cryptainer = encryptor.finish();
+            // The payload file is complete and on storage before the cryptainer file is written
+            payloadStream.getFD().sync();
+            try (FileOutputStream output = new FileOutputStream(cryptainerFile)) {
+                cryptainer.writeTo(output);
+                output.getFD().sync();
+            }
+        }
+    } catch (FlightboxException | IOException | RuntimeException error) {
+        // No partial output: a failed encryption leaves neither file
+        payloadFile.delete();
+        cryptainerFile.delete();
+        if (error instanceof FlightboxException) {
+            FlightboxException failure = (FlightboxException) error;
+            switch (failure.getStatus()) {
+                case INVALID_PROFILE:
+                case UNSUPPORTED_FORMAT:
+                case DECODING_ERROR:
+                    throw new IllegalArgumentException(
+                            "unusable device profile: " + failure.getStatusName() + " at '"
+                                    + failure.getErrorLocation() + "'",
+                            failure);
+                default:
+                    break;
+            }
+        }
+        throw error;
+    }
+    return cryptainerFile;
+}
+```
 
 ## Kotlin example
 
@@ -102,6 +203,68 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
     return cryptainerFile
 }
 ```
+
+## Threading
+
+- A `DeviceProfile` is safe to share between threads, and one profile can create any number of encryptors.
+- A `CryptainerEncryptor` is safe to call from any thread: its calls are serialized, so it can be created on one
+  thread, fed from a second and finished on a third. No call needs a particular thread, a `Looper` or a coroutine
+  context, and the wrapper starts no thread of its own. `close()` racing with a chunk call is safe: the chunk call
+  either completes or throws the wrong-state exception, and never uses a released native object.
+- Every call is blocking and CPU-bound, and writes to your streams on the calling thread. On Android, do not encrypt
+  large chunks, or call `encryptAll`, on the main thread: use a worker thread or `Dispatchers.IO`.
+
+## Exceptions
+
+- Every error of the native layer is thrown as the checked `FlightboxException`: `getStatus()` is a `FlightboxStatus`
+  with one constant per error category of section 5.5 of the encryptor specification, `getStatusName()` its name
+  (such as `WA_STATUS_INVALID_PROFILE`), `getDescription()` the description, and `getErrorLocation()` the location of
+  the error in the profile, the cryptoconf or the metadata, an empty string when there is none.
+- An `IOException` of a stream you gave, whether the payload stream or the `InputStream` read by `encryptAll`, is
+  propagated unchanged. It puts the encryptor in the failed state: every later call throws the exception of status
+  `WRONG_STATE`, and the encryptor should be closed.
+- A call on a closed or finished encryptor, or on a closed profile, throws the wrong-state exception.
+- Null arguments throw `NullPointerException`, a bad offset or length `IndexOutOfBoundsException`, and metadata of an
+  unsupported value type or with a non-`String` key `IllegalArgumentException` naming the path of the value (such as
+  `stats.ratio`); all before any native call, and without changing the state of the encryptor. Metadata nested beyond
+  64 levels, cycles included, throws the exception of status `NESTING_TOO_DEEP`.
+- Errors of the native layer are never unchecked exceptions. A panic of the Rust library is caught and reported as
+  `INTERNAL_ERROR`, the encryptor then refusing every operation. A second panic during unwinding, or the failure of a
+  small allocation inside the library, aborts the process (see "Conventions of the edges" in
+  [`../README.md`](../README.md)).
+
+## Closing and reclamation
+
+`DeviceProfile` and `CryptainerEncryptor` are `AutoCloseable`, and in Kotlin work with `use {}`. `close()` throws no
+checked exception, can be called any number of times in any state, and releases the native object, wiping the secrets
+(keys, shards, ephemeral keys) of an unfinished encryptor. A `FinishedCryptainer` holds only the document bytes, and
+needs no closing. Close the encryptor even after `finish()`, as the try-with-resources block of the examples does.
+
+Closing is required for prompt wiping. An object dropped without being closed is released only after the garbage
+collector has reclaimed it, and then only at the next creation of a profile or encryptor (there is no cleaner thread,
+and `java.lang.ref.Cleaner` is not available on Android before API 33): a program that stops creating objects may
+never release it. Nothing wipes what the Java runtime holds: the arrays you gave, the payload in your buffers, the
+copies made by the garbage collector.
+
+## Native access on JDK 24 and later
+
+JDK 24 and later print a warning when a library loads native code, unless native access is enabled for the code that
+loads it. For code on the class path, run the application with `--enable-native-access=ALL-UNNAMED`, or, for an
+executable JAR, put `Enable-Native-Access: ALL-UNNAMED` in its manifest. A later JDK may refuse instead of warning.
+
+## Android notes
+
+- The minimum API level is 24. The archive holds the native libraries for `arm64-v8a`, `armeabi-v7a` and `x86_64`
+  and no desktop library. The 64-bit libraries are aligned for 16 KB pages, as Google Play requires; the build checks
+  it, and the instrumented tests passed on an API 36 emulator with 16 KB pages.
+- The archive brings consumer shrinker rules keeping what the native layer binds and constructs, so an app built with
+  R8 code shrinking and obfuscation needs no rule of its own: the release build of `android-test-app` proves it.
+- The wrapper uses only APIs of API level 24 (Android lint fails the build otherwise). The Java example above does
+  not: `Files.readAllBytes` is API level 26, so below it read the profile with a `FileInputStream`, as the Kotlin
+  example does with `readBytes()`.
+- Keep large payloads off the main thread (see "Threading"). The examples delete both files when a call fails, so no
+  partial output is left in the app's storage.
+- The Android modules are configured, and their tests run, only with an Android SDK (see "Building and testing").
 
 ## Benchmark
 

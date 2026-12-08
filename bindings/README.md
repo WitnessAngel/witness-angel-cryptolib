@@ -8,7 +8,7 @@ the bytes of the Rust library and its outputs are decrypted by wacryptolib.
 | Binding | Directory | Mechanism | Status |
 |---|---|---|---|
 | TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`) |
-| Java and Swift | [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) for the native layer; the language layers are not created yet | a native library over the Rust library, with a JNI edge for Java and a C ABI edge for Swift | native layer implemented, language layers planned (OpenSpec change `add-java-swift-flightbox-bindings`) |
+| Java and Kotlin (Android, desktop and server JVMs) | [`java/`](java/README.md), over [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Java wrapper over the JNI edge of a native library over the Rust library, packaged as an Android archive and a JAR with desktop natives | built and tested on Windows x86_64 and on Android emulators (API 24 and a 16 KB page API 36); desktop tested on Windows x86_64 only (OpenSpec change `add-java-swift-flightbox-bindings`) |
 | Swift (iOS, macOS) | [`swift/`](swift/README.md) | a Swift layer over the C ABI of `rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux; the Apple packaging and the macOS and iOS tests are written but have never been run (OpenSpec change `add-java-swift-flightbox-bindings`) |
 
 The encryptor specification describes each binding in its subsection "Bindings over the Rust library"
@@ -62,6 +62,31 @@ for bindings that encode metadata in their own language. A description is an obj
 its content in base64; `uuid` with a `value` in canonical text form; `array` with `items`; `map` with `entries`, a list of
 `{"key": ..., "value": ...}`, whose order does not matter since the encoders sort the keys. The freshness check
 encodes every description with wacryptolib and compares the result with `metadata_cbor_base64`.
+
+## Architecture of the Java and Swift bindings
+
+One native layer, two edges, two language layers:
+
+```
+Java / Kotlin app --> org.witnessangel.flightbox (Java wrapper) --JNI--> |
+                                                                          | wa_flightbox_ffi (binding_core, Rust)
+Swift app ---------> WitnessAngelFlightbox (Swift layer) --C ABI--------> |   --> the Rust flightbox library
+```
+
+The cryptography, the validation of profiles and metadata, and the document writers are those of the Rust library,
+reached only through its public API; the language layers hold no cryptographic code and re-validate nothing, and only
+convert types (Java `Map`s to WA-CBOR metadata, native errors to exceptions), manage the lifetime of the native
+objects and give the platform's idioms (streams and buffers in Java, `Data` and `async` in Swift).
+
+Why bindings, and not a reimplementation in each language (design D1 to D4): an app loads device profiles and
+metadata from outside its own code (provisioning, a server, a file), and the Rust library parses them in memory-safe
+code, which a second implementation per language would have to match and be reviewed for; the binding gives the
+bytes of the Rust library by construction, so each language is tested against the shared golden cases instead of a
+full interoperability matrix. Why the Rust library and not the C library as the native layer (D3): the C library is
+smaller (189,960 bytes against 766,704 on `arm64-v8a`) and would need no C ABI edge for Swift, but it parses inputs in
+memory-unsafe code, its limits are compile-time macros, and it reports allocation failures where the Rust library
+aborts. The costs of the choice are a native library to build and ship for each platform (sizes below), the licence
+situation of linking it (see "Licence"), and the abort on small allocation failure.
 
 ## The native layer of the Java and Swift bindings
 
@@ -156,6 +181,10 @@ MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --features c-abi,tes
 cargo bench --bench chunk_encryption_overhead
 bash build_native_libraries.sh
 ```
+
+The Java wrapper has its own checks, listed in [`java/README.md`](java/README.md#building-and-testing): the JVM tests on
+JDK 11 and 25, under `-Xcheck:jni` and against the release library, the Android archive checks, and the instrumented
+tests on emulators.
 
 ### Secret hygiene
 

@@ -420,7 +420,7 @@ fn error_locations_are_written_and_truncated() {
 /// Spec "Same verdicts as the Rust library" and "Missing public key": every profile sample of the shared vectors,
 /// with the status and location of the Rust library.
 #[test]
-#[cfg_attr(miri, ignore = "loads 143 profiles, some with 8192-bit RSA keys: too slow under Miri")]
+#[cfg_attr(miri, ignore = "loads 146 profiles, some with 8192-bit RSA keys: too slow under Miri")]
 fn every_profile_sample_has_the_verdict_of_the_rust_library() {
     let samples = wa_flightbox_backend_conformance::test_support::vectors::device_profile_samples();
     let samples = samples.as_array().unwrap();

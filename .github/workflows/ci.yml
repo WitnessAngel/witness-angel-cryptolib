@@ -139,3 +139,23 @@ jobs:
         working-directory: bindings/typescript
       - run: python -m pip install tox
       - run: python -m tox -e typescript_flightbox
+
+  swift-flightbox:  # Flightbox Swift layer over the C ABI: XCFrameworks, swift test on macOS, iOS simulator tests, device link (never run)
+    runs-on: macos-26
+    env:
+      WA_REQUIRE_ALL_STEPS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      # The Xcode of the image; its version is printed, not yet pinned (design, Implementation notes of the Swift layer)
+      - run: xcodebuild -version && swift --version
+      # The toolchain and its Apple targets come from bindings/rust_ffi/rust-toolchain.toml
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: bindings/rust_ffi
+      - run: python -m pip install tox
+      - run: python -m tox -e swift_flightbox
+      # Task 3.10: two clean builds of the Apple static libraries from different directories give identical libraries
+      - run: bash bindings/rust_ffi/build_native_libraries.sh check-reproducibility --apple

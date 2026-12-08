@@ -1,0 +1,8 @@
+// The module map of the XCFramework built by build_xcframework.sh (design D15), copied next to the committed header
+// wa_flightbox_ffi.h in the Headers directory of each slice. The static library of the slice is linked by the
+// binary target of Package.swift, hence no link directive here. On Linux, Sources/CWAFlightboxFFI/module.modulemap
+// is used instead.
+module CWAFlightboxFFI {
+    header "wa_flightbox_ffi.h"
+    export *
+}

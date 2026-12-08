@@ -1,0 +1,226 @@
+// This file is part of Witness Angel Cryptolib
+// SPDX-FileCopyrightText: Copyright Prolifik SARL
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+@testable import WAFlightbox
+
+private struct SourceFailure: Error, Equatable {}
+
+extension WAFlightboxTests {
+    @Suite struct CryptainerFilesTests {
+        @Test func basenamesLoseTheirCryptainerSuffixInAnyLetterCase() {
+            let cases = [
+                ("IMG_0001.MOV", "IMG_0001.MOV"),
+                ("Clip.CRYPT", "Clip"),
+                ("clip.crypt", "clip"),
+                ("clip.Crypt.Json", "clip"),
+                ("clip.crypt.CBOR", "clip"),
+                ("clip.crypt.json.crypt", "clip.crypt.json"),
+                ("clip.crypt.xml", "clip.crypt.xml"),
+                ("clip.json", "clip.json"),
+                ("clipcrypt", "clipcrypt"),
+                ("\u{e9}t\u{e9}.CRYPT.json", "\u{e9}t\u{e9}"),
+                ("\u{130}.crypt", "\u{130}"),
+                (".crypt", ""),
+                ("", ""),
+            ]
+            for (basename, expected) in cases {
+                #expect(CryptainerFiles.normalizedBasename(basename) == expected, "\(basename)")
+            }
+        }
+
+        @Test func offloadedFilesAreWrittenInOrderAndNamedFromTheBasename() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let payload = TestFixtures.generatedPayload(count: 70001)
+            let expectedCryptainer = directory.appendingPathComponent("IMG_0001.MOV.crypt.json")
+            let expectedPayloadFile = directory.appendingPathComponent("IMG_0001.MOV.crypt.json.payload")
+            var offset = 0
+            var cryptainerSeenDuringReads = false
+            var payloadFileSeenDuringReads = true
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, offloaded: true, directory: directory, basename: "IMG_0001.MOV"
+            ) {
+                cryptainerSeenDuringReads = cryptainerSeenDuringReads
+                    || FileManager.default.fileExists(atPath: expectedCryptainer.path)
+                payloadFileSeenDuringReads = payloadFileSeenDuringReads
+                    && FileManager.default.fileExists(atPath: expectedPayloadFile.path)
+                guard offset < payload.count else { return nil }
+                let end = min(offset + 4099, payload.count)
+                defer { offset = end }
+                return payload[offset..<end]
+            }
+            #expect(files == EncryptedFiles(cryptainerFile: expectedCryptainer, payloadFile: expectedPayloadFile))
+            #expect(!cryptainerSeenDuringReads)
+            #expect(payloadFileSeenDuringReads)
+            #expect(try Data(contentsOf: expectedPayloadFile).count >= payload.count)
+            #expect(try Data(contentsOf: expectedCryptainer).first == UInt8(ascii: "{"))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+                == ["IMG_0001.MOV.crypt.json", "IMG_0001.MOV.crypt.json.payload"])
+        }
+
+        @Test func inlineFilesFromAFileHandleSource() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let sourceFile = directory.appendingPathComponent("source.bin")
+            try TestFixtures.generatedPayload(count: 10000).write(to: sourceFile)
+            let source = try FileHandle(forReadingFrom: sourceFile)
+            defer { try? source.close() }
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, metadata: ["sequence": 3], options: EncryptorOptions(documentFormat: .cbor),
+                offloaded: false, directory: directory, basename: "Clip.CRYPT", source: source, readChunkSize: 3000
+            )
+            #expect(files.cryptainerFile.lastPathComponent == "Clip.crypt.cbor")
+            #expect(files.payloadFile == nil)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+                == ["Clip.crypt.cbor", "source.bin"])
+            // The source stays open
+            #expect(try source.offset() == 10000)
+        }
+
+        @Test func existingFilesAreNeverOverwritten() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let existingContent = Data("existing".utf8)
+            for existingName in ["a.crypt.json", "b.crypt.json.payload"] {
+                try existingContent.write(to: directory.appendingPathComponent(existingName))
+            }
+            var sourceWasRead = false
+            for basename in ["a", "b"] {
+                let error = #expect(throws: NSError.self, "\(basename)") {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, offloaded: true, directory: directory, basename: basename
+                    ) {
+                        sourceWasRead = true
+                        return nil
+                    }
+                }
+                #expect(error?.domain == NSPOSIXErrorDomain)
+                #expect(error?.code == Int(EEXIST))
+            }
+            #expect(!sourceWasRead)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+                == ["a.crypt.json", "b.crypt.json.payload"])
+            for existingName in ["a.crypt.json", "b.crypt.json.payload"] {
+                #expect(try Data(contentsOf: directory.appendingPathComponent(existingName)) == existingContent)
+            }
+        }
+
+        @Test func cryptainerFileAppearingDuringTheEncryptionIsNotOverwritten() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let cryptainerFile = directory.appendingPathComponent("late.crypt.cbor")
+            let lateContent = Data("created by someone else".utf8)
+            var chunkCount = 0
+            let error = #expect(throws: NSError.self) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, options: EncryptorOptions(documentFormat: .cbor), offloaded: true,
+                    directory: directory, basename: "late"
+                ) {
+                    chunkCount += 1
+                    if chunkCount == 2 {
+                        try lateContent.write(to: cryptainerFile)
+                        return nil
+                    }
+                    return Data(count: 5000)
+                }
+            }
+            #expect(error?.code == Int(EEXIST))
+            // The payload file created is removed, the other file is left as it was
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["late.crypt.cbor"])
+            #expect(try Data(contentsOf: cryptainerFile) == lateContent)
+        }
+
+        @Test func danglingSymbolicLinksAreNotFollowed() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let target = directory.appendingPathComponent("target-not-created")
+            try FileManager.default.createSymbolicLink(
+                at: directory.appendingPathComponent("link.crypt.json"), withDestinationURL: target
+            )
+            #expect(throws: NSError.self) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, offloaded: false, directory: directory, basename: "link"
+                ) { nil }
+            }
+            #expect(!FileManager.default.fileExists(atPath: target.path))
+        }
+
+        @Test func failingSourceLeavesNoFile() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            for offloaded in [true, false] {
+                var chunkCount = 0
+                #expect(throws: SourceFailure()) {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, offloaded: offloaded, directory: directory, basename: "clip"
+                    ) {
+                        chunkCount += 1
+                        if chunkCount == 4 {
+                            throw SourceFailure()
+                        }
+                        return Data(count: 10000)
+                    }
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+            }
+        }
+
+        @Test func failingEncryptorCreationLeavesNoFile() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            #expect(throws: FlightboxError.self) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, metadata: ["$uuid": "0123"], offloaded: true, directory: directory,
+                    basename: "clip"
+                ) { nil }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+
+        @Test func basenamesThatAreNotFileNamesAreRefused() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            for basename in ["", ".crypt", ".", "..", "sub/clip", "nul\0byte", "../clip"] {
+                let error = #expect(throws: FlightboxError.self, "\(basename)") {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, offloaded: true, directory: directory, basename: basename
+                    ) { nil }
+                }
+                #expect(error?.status == .invalidArgument)
+            }
+            let error = #expect(throws: FlightboxError.self) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, offloaded: true, directory: directory, basename: "clip",
+                    source: FileHandle.nullDevice, readChunkSize: 0
+                )
+            }
+            #expect(error?.status == .invalidArgument)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+
+        @Test func missingDirectoryGivesThePosixError() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let error = #expect(throws: NSError.self) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, offloaded: true, directory: directory.appendingPathComponent("missing"),
+                    basename: "clip"
+                ) { nil }
+            }
+            #expect(error?.domain == NSPOSIXErrorDomain)
+            #expect(error?.code == Int(ENOENT))
+        }
+    }
+}

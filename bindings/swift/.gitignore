@@ -1,0 +1,5 @@
+# SwiftPM build and Xcode state, and the native libraries and XCFrameworks of build_xcframework.sh and
+# build_and_test_swift_bindings.sh
+/.build/
+/.swiftpm/
+/build/

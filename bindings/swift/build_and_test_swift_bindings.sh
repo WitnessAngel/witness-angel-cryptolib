@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Build and test the Swift layer WAFlightbox (OpenSpec change add-java-swift-flightbox-bindings, design D13 and
+# D15), on Linux or macOS, in this order:
+#   1. tools and their versions;
+#   2. the native library, in a release and a test-support variant, with the release check of both:
+#      - on Linux, the static libraries of wa_flightbox_ffi (cargo feature c-abi), copied to
+#        build/native/linux/VARIANT/, where Package.swift finds the test-support one;
+#      - on macOS, the XCFrameworks of build_xcframework.sh;
+#   3. the trap lint of Sources/ (check_no_trapping_code.py), after its self-test;
+#   4. swift build of the library, then of the tests, in the Swift 6 language mode, refusing any warning;
+#   5. swift test, writing the cryptainers of the outputs test into <build root>/binding_outputs;
+#   6. swift test under the Thread Sanitizer;
+#   7. the wacryptolib decryption of those cryptainers (bindings/tests/test_binding_outputs_decryption.py), when
+#      the Python interpreter has wacryptolib's dependencies;
+#   8. on macOS only, xcodebuild: the tests on an iOS simulator, and the link of the tests for an iOS device.
+# Linux is where the layer is developed and tested, not a platform it is delivered for (design, Implementation
+# notes of the Swift layer). Steps 2 to 8 on macOS have never been run (no macOS host on 2026-11-23).
+#
+# A step whose tool is missing is skipped with a message, unless WA_REQUIRE_ALL_STEPS=1. A failing step is reported
+# and the next independent steps still run; the script then exits with status 1, listing every failed step.
+#
+# Environment variables (all optional):
+#   WA_BUILD_ROOT            directory of the builds (default: bindings/swift/build)
+#   WA_SWIFT_SCRATCH_PATH    SwiftPM scratch directory (default: <build root>/swiftpm); the Thread Sanitizer build
+#                            uses the same path with a -thread-sanitizer suffix
+#   WA_CARGO_TARGET_DIR      cargo target directory on Linux (default: <build root>/cargo); the test-support build
+#                            uses the same path with a -test-support suffix
+#   WA_SWIFT                 the swift driver (default: swift)
+#   WA_PYTHON                Python 3.11+ interpreter for steps 3 and 7 (default: python3)
+#   WA_IOS_SIMULATOR_DESTINATION  xcodebuild destination of step 8 (default: platform=iOS Simulator,name=iPhone 17)
+#   WA_REQUIRE_ALL_STEPS     1 to fail instead of skipping a step (CI)
+#   WA_SKIP_THREAD_SANITIZER 1 to skip step 6
+
+set -uo pipefail
+
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPOSITORY_DIR="$(cd "$SOURCE_DIR/../.." && pwd)"
+RUST_FFI_DIR="$REPOSITORY_DIR/bindings/rust_ffi"
+BUILD_ROOT="${WA_BUILD_ROOT:-$SOURCE_DIR/build}"
+mkdir -p "$BUILD_ROOT"
+BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
+SCRATCH_PATH="${WA_SWIFT_SCRATCH_PATH:-$BUILD_ROOT/swiftpm}"
+CARGO_TARGET_ROOT="${WA_CARGO_TARGET_DIR:-$BUILD_ROOT/cargo}"
+SWIFT="${WA_SWIFT:-swift}"
+PYTHON="${WA_PYTHON:-python3}"
+IOS_SIMULATOR_DESTINATION="${WA_IOS_SIMULATOR_DESTINATION:-platform=iOS Simulator,name=iPhone 17}"
+REQUIRE_ALL_STEPS="${WA_REQUIRE_ALL_STEPS:-0}"
+BINDING_OUTPUTS_DIR="$BUILD_ROOT/binding_outputs"
+# Where Package.swift finds the static libraries on Linux
+LINUX_NATIVE_DIR="$SOURCE_DIR/build/native/linux"
+case "$(uname -s)" in
+    Darwin) IS_MACOS=1 ;;
+    *) IS_MACOS=0 ;;
+esac
+
+log_step() {
+    echo
+    echo "======== $* ========"
+}
+
+RUN_STEPS=()
+SKIPPED_STEPS=()
+FAILED_STEPS=()
+
+# skip_step REASON ; fails instead when every step is required
+skip_step() {
+    if [ "$REQUIRE_ALL_STEPS" = "1" ]; then
+        echo "FAILED (WA_REQUIRE_ALL_STEPS=1): $*" >&2
+        FAILED_STEPS+=("$* (required)")
+    else
+        echo "SKIPPED: $*"
+        SKIPPED_STEPS+=("$*")
+    fi
+}
+
+# run_step NAME COMMAND... ; runs the command, records its result, and returns its status
+run_step() {
+    local name="$1"
+    shift
+    log_step "$name"
+    if "$@"; then
+        echo "OK: $name"
+        RUN_STEPS+=("$name")
+        return 0
+    else
+        local status=$?
+        echo "FAILED: $name (status $status)" >&2
+        FAILED_STEPS+=("$name")
+        return "$status"
+    fi
+}
+
+finish() {
+    echo
+    echo "======== Summary ========"
+    local step
+    for step in "${RUN_STEPS[@]+"${RUN_STEPS[@]}"}"; do echo "run:     $step"; done
+    for step in "${SKIPPED_STEPS[@]+"${SKIPPED_STEPS[@]}"}"; do echo "skipped: $step"; done
+    for step in "${FAILED_STEPS[@]+"${FAILED_STEPS[@]}"}"; do echo "FAILED:  $step"; done
+    echo "${#RUN_STEPS[@]} steps run, ${#SKIPPED_STEPS[@]} skipped, ${#FAILED_STEPS[@]} failed"
+    [ "${#FAILED_STEPS[@]}" -eq 0 ] || exit 1
+    exit 0
+}
+
+has_tool() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+# 1. TOOLS #
+
+log_step "Tools"
+for tool in cargo "$SWIFT" "$PYTHON"; do
+    if ! has_tool "$tool"; then
+        echo "error: '$tool' not found (see the environment variables at the top of $0)" >&2
+        exit 1
+    fi
+done
+"$SWIFT" --version 2>&1 | head -n 1
+(cd "$RUST_FFI_DIR" && cargo --version && rustc --version)
+"$PYTHON" --version
+
+# 2. NATIVE LIBRARY #
+
+# build_linux_static_library VARIANT FEATURES TARGET_DIRECTORY
+build_linux_static_library() {
+    local variant="$1" features="$2" target_directory="$3"
+    (cd "$RUST_FFI_DIR" && CARGO_TARGET_DIR="$target_directory" cargo build --locked --release --features "$features") ||
+        return 1
+    # The library alone in its directory, where the linker cannot pick the shared library of the same name
+    rm -rf "${LINUX_NATIVE_DIR:?}/$variant"
+    mkdir -p "$LINUX_NATIVE_DIR/$variant"
+    cp "$target_directory/release/libwa_flightbox_ffi.a" "$LINUX_NATIVE_DIR/$variant/"
+    ls -l "$LINUX_NATIVE_DIR/$variant/libwa_flightbox_ffi.a"
+}
+
+build_linux_static_libraries() {
+    build_linux_static_library release c-abi "$CARGO_TARGET_ROOT" &&
+        build_linux_static_library test-support c-abi,test-support "$CARGO_TARGET_ROOT-test-support" &&
+        bash "$RUST_FFI_DIR/build_native_libraries.sh" check-release "$LINUX_NATIVE_DIR/release/libwa_flightbox_ffi.a" &&
+        bash "$RUST_FFI_DIR/build_native_libraries.sh" check-test-support \
+            "$LINUX_NATIVE_DIR/test-support/libwa_flightbox_ffi.a"
+}
+
+if [ "$IS_MACOS" = "1" ]; then
+    run_step "XCFrameworks (build_xcframework.sh)" bash "$SOURCE_DIR/build_xcframework.sh" build
+else
+    run_step "Linux static libraries of wa_flightbox_ffi" build_linux_static_libraries
+fi
+NATIVE_STATUS=$?
+
+# 3. TRAP LINT #
+
+run_step "Trap lint self-test" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" --self-test
+run_step "Trap lint of Sources/" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" "$SOURCE_DIR/Sources"
+
+# 4. SWIFT BUILD #
+
+# swift_build_without_warnings LOG ARGUMENTS... ; swift build, failing on any warning of its output
+swift_build_without_warnings() {
+    local log="$1"
+    shift
+    (cd "$SOURCE_DIR" && "$SWIFT" build --scratch-path "$SCRATCH_PATH" "$@") 2>&1 | tee "$log"
+    local status="${PIPESTATUS[0]}"
+    [ "$status" -eq 0 ] || return "$status"
+    if grep -E -q "warning:" "$log"; then
+        echo "error: the build printed warnings:" >&2
+        grep -E "warning:" "$log" | sort -u >&2
+        return 1
+    fi
+}
+
+if [ "$NATIVE_STATUS" -ne 0 ]; then
+    skip_step "Swift build and tests: the native library step failed"
+    finish
+fi
+# The release XCFramework for the library build, the test-support one for the tests (Package.swift, on macOS)
+build_library() {
+    WA_FLIGHTBOX_FFI_VARIANT=release swift_build_without_warnings "$BUILD_ROOT/swift_build_library.log" \
+        --target WAFlightbox
+}
+run_step "swift build of the library (release native library, Swift 6 mode, no warnings)" build_library
+export WA_FLIGHTBOX_FFI_VARIANT=test-support
+if ! run_step "swift build of the tests (test-support native library, no warnings)" \
+    swift_build_without_warnings "$BUILD_ROOT/swift_build_tests.log" --build-tests; then
+    finish
+fi
+
+# 5. SWIFT TEST #
+
+run_swift_tests() {
+    rm -rf "$BINDING_OUTPUTS_DIR"
+    mkdir -p "$BINDING_OUTPUTS_DIR"
+    (cd "$SOURCE_DIR" && WA_BINDING_OUTPUTS_DIR="$BINDING_OUTPUTS_DIR" \
+        "$SWIFT" test --scratch-path "$SCRATCH_PATH" --parallel) &&
+        [ -f "$BINDING_OUTPUTS_DIR/manifest.json" ]
+}
+run_step "swift test" run_swift_tests
+SWIFT_TEST_STATUS=$?
+
+# 6. THREAD SANITIZER #
+
+run_thread_sanitizer_tests() {
+    (cd "$SOURCE_DIR" && "$SWIFT" test --scratch-path "$SCRATCH_PATH-thread-sanitizer" --sanitize=thread)
+}
+if [ "${WA_SKIP_THREAD_SANITIZER:-0}" = "1" ]; then
+    skip_step "swift test under the Thread Sanitizer: WA_SKIP_THREAD_SANITIZER=1"
+else
+    run_step "swift test under the Thread Sanitizer" run_thread_sanitizer_tests
+fi
+
+# 7. DECRYPTION BY WACRYPTOLIB #
+
+run_decryption_check() {
+    (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+        WA_BINDING_OUTPUTS_DIR="$BINDING_OUTPUTS_DIR" \
+        "$PYTHON" -m pytest -q bindings/tests/test_binding_outputs_decryption.py)
+}
+if [ "$SWIFT_TEST_STATUS" -ne 0 ]; then
+    skip_step "wacryptolib decryption: swift test failed"
+elif ! (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src" "$PYTHON" -c "import pytest, wacryptolib.cryptainer") \
+    >/dev/null 2>&1; then
+    skip_step "wacryptolib decryption: $PYTHON lacks pytest or wacryptolib's dependencies (run it with tox)"
+else
+    run_step "wacryptolib decryption of the Swift outputs" run_decryption_check
+fi
+
+# 8. XCODEBUILD (macOS) #
+
+run_simulator_tests() {
+    (cd "$SOURCE_DIR" && xcodebuild test -scheme WAFlightbox -destination "$IOS_SIMULATOR_DESTINATION" \
+        -derivedDataPath "$BUILD_ROOT/xcodebuild-simulator")
+}
+link_device_tests() {
+    (cd "$SOURCE_DIR" && xcodebuild build-for-testing -scheme WAFlightbox -destination "generic/platform=iOS" \
+        -derivedDataPath "$BUILD_ROOT/xcodebuild-device" CODE_SIGNING_ALLOWED=NO)
+}
+if [ "$IS_MACOS" = "0" ]; then
+    echo "xcodebuild steps: not applicable on Linux"
+elif has_tool xcodebuild; then
+    run_step "xcodebuild test on an iOS simulator" run_simulator_tests
+    run_step "xcodebuild build-for-testing for an iOS device (arm64 link)" link_device_tests
+else
+    skip_step "xcodebuild on an iOS simulator and for an iOS device: xcodebuild not found"
+fi
+
+finish

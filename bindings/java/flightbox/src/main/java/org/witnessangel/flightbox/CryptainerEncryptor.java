@@ -1,0 +1,360 @@
+// This file is part of Witness Angel Cryptolib
+// SPDX-FileCopyrightText: Copyright Prolifik SARL
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package org.witnessangel.flightbox;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.Buffer;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Objects;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The encryptor of one cryptainer: created from a device profile (step 1 of the encryptor specification), fed the
+ * payload chunk by chunk (step 2), then finished (step 3), which gives the cryptainer document.
+ *
+ * <p>With an offloaded payload, the payload ciphertext is written to the stream given at creation, in order, as the
+ * chunks are encrypted, and the stream is never closed by the encryptor. With an inline payload, the payload
+ * ciphertext is inside the document.
+ *
+ * <p>Every call is blocking and CPU-bound: large chunks must not be encrypted on the Android main thread. Calls are
+ * serialized, so an encryptor can be handed between threads; no call needs a particular thread. {@link #close()} must
+ * be called, for instance through try-with-resources or Kotlin's {@code use {}}, for the secrets of an unfinished
+ * encryptor to be wiped promptly: an encryptor dropped without closing is released only after garbage collection,
+ * at a later creation of a profile or encryptor, or never if none follows.
+ */
+public final class CryptainerEncryptor implements AutoCloseable {
+    /** The suffix of an offloaded payload file, after the cryptainer suffix: {@code .payload}. */
+    public static final String OFFLOADED_PAYLOAD_SUFFIX = ".payload";
+
+    /** The size of the window arrays through which read-only heap buffers and streams are read. */
+    static final int WINDOW_SIZE = 64 * 1024;
+
+    /** Tests only: shown every window array once zero-filled, to check that it was. */
+    static volatile @Nullable WindowObserver zeroFilledWindowObserver;
+
+    /** Tests only: an observer of the window arrays once zero-filled. */
+    interface WindowObserver {
+        void windowZeroFilled(byte[] window);
+    }
+
+    private final NativeObjectReference nativeObject;
+    private final DocumentFormat documentFormat;
+    private final @Nullable OutputStream payloadStream;
+
+    private CryptainerEncryptor(long handle, DocumentFormat documentFormat, @Nullable OutputStream payloadStream) {
+        this.nativeObject = NativeObjectReference.track(this, handle, NativeObjectReference.Kind.ENCRYPTOR);
+        this.documentFormat = documentFormat;
+        this.payloadStream = payloadStream;
+    }
+
+    /**
+     * An encryptor whose payload ciphertext is inside the cryptainer document.
+     *
+     * @param profile the device profile
+     * @param metadata the metadata of the cryptainer, or null for none
+     * @param options the options
+     * @return the encryptor
+     * @throws FlightboxException when the metadata or the options are refused, or the profile is closed
+     *     (wrong-state status)
+     */
+    public static CryptainerEncryptor createInline(
+            DeviceProfile profile, @Nullable CryptainerMetadata metadata, EncryptorOptions options)
+            throws FlightboxException {
+        return create(profile, metadata, options, null, NativeBridge::createEncryptor);
+    }
+
+    /**
+     * An encryptor whose payload ciphertext is written to {@code payloadStream}, in order, by the chunk calls and by
+     * {@link #finish()}, and stored in the {@code .payload} file next to the cryptainer file.
+     *
+     * @param profile the device profile
+     * @param metadata the metadata of the cryptainer, or null for none
+     * @param options the options
+     * @param payloadStream the stream receiving the payload ciphertext; it is flushed by {@link #finish()}, never
+     *     closed
+     * @return the encryptor
+     * @throws FlightboxException when the metadata or the options are refused, or the profile is closed
+     *     (wrong-state status)
+     */
+    public static CryptainerEncryptor createOffloaded(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            OutputStream payloadStream)
+            throws FlightboxException {
+        Objects.requireNonNull(payloadStream, "payloadStream");
+        return create(profile, metadata, options, payloadStream, NativeBridge::createEncryptor);
+    }
+
+    /**
+     * Encrypt a whole payload into an inline cryptainer document, in one call.
+     *
+     * @param profile the device profile
+     * @param metadata the metadata of the cryptainer, or null for none
+     * @param options the options
+     * @param payload the payload
+     * @return the cryptainer document
+     * @throws FlightboxException when the metadata or the options are refused, or the profile is closed
+     */
+    public static byte[] encryptInOneCall(
+            DeviceProfile profile, @Nullable CryptainerMetadata metadata, EncryptorOptions options, byte[] payload)
+            throws FlightboxException {
+        Objects.requireNonNull(payload, "payload");
+        try (CryptainerEncryptor encryptor = createInline(profile, metadata, options)) {
+            encryptor.encryptChunk(payload);
+            return encryptor.finish().toByteArray();
+        } catch (IOException error) {
+            // Inline: no stream is written
+            throw new IllegalStateException(error);
+        }
+    }
+
+    /** The native creation of an encryptor, through the release or the test-support natives. */
+    interface NativeCreation {
+        long create(
+                long profileHandle,
+                byte @Nullable [] metadataCbor,
+                int documentFormat,
+                int payloadProcessingSliceSize,
+                boolean offloaded)
+                throws FlightboxException;
+    }
+
+    static CryptainerEncryptor create(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            @Nullable OutputStream payloadStream,
+            NativeCreation creation)
+            throws FlightboxException {
+        Objects.requireNonNull(profile, "profile");
+        Objects.requireNonNull(options, "options");
+        NativeLibraryLoader.ensureLoaded();
+        NativeObjectReference.releaseCollectedObjects();
+        byte[] metadataCbor = metadata == null ? null : metadata.waCborBytes();
+        DocumentFormat documentFormat = options.getDocumentFormat();
+        long handle = profile.withHandle(profileHandle -> creation.create(
+                profileHandle,
+                metadataCbor,
+                documentFormat.getCode(),
+                options.getPayloadProcessingSliceSize(),
+                payloadStream != null));
+        return new CryptainerEncryptor(handle, documentFormat, payloadStream);
+    }
+
+    /**
+     * The document format of the cryptainer.
+     *
+     * @return the format
+     */
+    public DocumentFormat getDocumentFormat() {
+        return documentFormat;
+    }
+
+    /**
+     * Whether the payload ciphertext is written to a stream rather than inside the document.
+     *
+     * @return true for an offloaded payload ciphertext
+     */
+    public boolean isOffloaded() {
+        return payloadStream != null;
+    }
+
+    /**
+     * Encrypt a whole array.
+     *
+     * @param chunk the bytes to encrypt
+     * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
+     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed, every later call
+     *     throwing the wrong-state exception
+     */
+    public synchronized void encryptChunk(byte[] chunk) throws FlightboxException, IOException {
+        Objects.requireNonNull(chunk, "chunk");
+        encryptArrayRange(openHandle(), chunk, 0, chunk.length);
+    }
+
+    /**
+     * Encrypt {@code length} bytes of an array from {@code offset}.
+     *
+     * @param chunk the array
+     * @param offset the index of the first byte to encrypt
+     * @param length the number of bytes to encrypt
+     * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
+     * @throws IndexOutOfBoundsException when the range is outside the array, before any native call and without
+     *     changing the state of the encryptor
+     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed
+     */
+    public synchronized void encryptChunk(byte[] chunk, int offset, int length)
+            throws FlightboxException, IOException {
+        Objects.requireNonNull(chunk, "chunk");
+        if (offset < 0 || length < 0 || offset > chunk.length - length) {
+            throw new IndexOutOfBoundsException(
+                    "range [" + offset + ", " + offset + " + " + length + ") out of bounds for length " + chunk.length);
+        }
+        encryptArrayRange(openHandle(), chunk, offset, length);
+    }
+
+    /**
+     * Encrypt the remaining bytes of a buffer, whose position then advances to its limit. Direct buffers are read in
+     * place and must not be modified during the call; heap buffers through their array; read-only heap buffers
+     * through window arrays, zero-filled after use.
+     *
+     * @param chunk the buffer whose remaining bytes are encrypted
+     * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
+     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed
+     */
+    public synchronized void encryptChunk(ByteBuffer chunk) throws FlightboxException, IOException {
+        Objects.requireNonNull(chunk, "chunk");
+        long handle = openHandle();
+        int position = chunk.position();
+        int length = chunk.remaining();
+        if (chunk.isDirect()) {
+            writePayloadCiphertext(NativeBridge.encryptChunkFromDirectBuffer(handle, chunk, position, length));
+        } else if (chunk.hasArray()) {
+            encryptArrayRange(handle, chunk.array(), chunk.arrayOffset() + position, length);
+        } else {
+            ByteBuffer source = chunk.duplicate();
+            byte[] window = new byte[Math.min(length, WINDOW_SIZE)];
+            try {
+                while (source.hasRemaining()) {
+                    int windowLength = Math.min(source.remaining(), window.length);
+                    source.get(window, 0, windowLength);
+                    encryptArrayRange(handle, window, 0, windowLength);
+                }
+            } finally {
+                zeroFill(window);
+            }
+        }
+        // Through Buffer: ByteBuffer.position(int) returning ByteBuffer is not in the Android API of level 24
+        ((Buffer) chunk).position(chunk.limit());
+    }
+
+    /**
+     * Encrypt everything a stream gives until its end, through a window array zero-filled afterwards. The stream is
+     * not closed.
+     *
+     * @param source the stream to read to its end
+     * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
+     * @throws IOException thrown by the source or by the payload stream, unchanged; the encryptor is then failed
+     */
+    public synchronized void encryptAll(InputStream source) throws FlightboxException, IOException {
+        Objects.requireNonNull(source, "source");
+        long handle = openHandle();
+        byte[] window = new byte[WINDOW_SIZE];
+        try {
+            while (true) {
+                int length;
+                try {
+                    length = source.read(window);
+                } catch (IOException | RuntimeException error) {
+                    nativeObject.release();
+                    throw error;
+                }
+                if (length < 0) {
+                    return;
+                }
+                if (length > 0) {
+                    encryptArrayRange(handle, window, 0, length);
+                }
+            }
+        } finally {
+            zeroFill(window);
+        }
+    }
+
+    private static void zeroFill(byte[] window) {
+        Arrays.fill(window, (byte) 0);
+        WindowObserver observer = zeroFilledWindowObserver;
+        if (observer != null) {
+            observer.windowZeroFilled(window);
+        }
+    }
+
+    /**
+     * Finish the encryption: the remaining payload ciphertext is written to the payload stream, which is flushed,
+     * and the cryptainer document is returned. The native encryptor is then released; later calls throw the
+     * wrong-state exception.
+     *
+     * @return the cryptainer document
+     * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
+     * @throws IOException thrown by the payload stream, unchanged
+     */
+    public synchronized FinishedCryptainer finish() throws FlightboxException, IOException {
+        long handle = openHandle();
+        byte[] remainingPayloadCiphertext = NativeBridge.finishEncryptor(handle);
+        byte[] document = NativeBridge.finishedCryptainer(handle);
+        nativeObject.release();
+        if (document == null) {
+            throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+        }
+        if (payloadStream != null) {
+            if (remainingPayloadCiphertext != null) {
+                payloadStream.write(remainingPayloadCiphertext);
+            }
+            payloadStream.flush();
+        } else if (remainingPayloadCiphertext != null) {
+            throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+        }
+        return new FinishedCryptainer(document, documentFormat);
+    }
+
+    /**
+     * Release the native encryptor, wiping its secrets if it is not finished. Any number of calls, in any state;
+     * later calls on the encryptor throw the wrong-state exception.
+     */
+    @Override
+    public synchronized void close() {
+        nativeObject.release();
+    }
+
+    /**
+     * Whether the encryptor was closed, finished, or failed by a stream.
+     *
+     * @return true when no call can be made anymore
+     */
+    public synchronized boolean isClosed() {
+        return nativeObject.handle() == 0;
+    }
+
+    /** The handle of the native encryptor, for the test-support natives, under the lock of the calls. */
+    synchronized <T> T withHandle(DeviceProfile.HandleCall<T> call) throws FlightboxException {
+        return call.call(openHandle());
+    }
+
+    private long openHandle() throws FlightboxException {
+        long handle = nativeObject.handle();
+        if (handle == 0) {
+            throw FlightboxException.wrongState();
+        }
+        return handle;
+    }
+
+    private void encryptArrayRange(long handle, byte[] chunk, int offset, int length)
+            throws FlightboxException, IOException {
+        writePayloadCiphertext(NativeBridge.encryptChunkFromArray(handle, chunk, offset, length));
+    }
+
+    /** Write a chunk's output to the payload stream; a failing stream fails the encryptor, releasing it. */
+    private void writePayloadCiphertext(byte @Nullable [] payloadCiphertext) throws FlightboxException, IOException {
+        if (payloadCiphertext == null) {
+            return;
+        }
+        if (payloadStream == null) {
+            throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+        }
+        boolean written = false;
+        try {
+            payloadStream.write(payloadCiphertext);
+            written = true;
+        } finally {
+            if (!written) {
+                nativeObject.release();
+            }
+        }
+    }
+}

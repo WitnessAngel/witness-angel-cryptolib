@@ -9,6 +9,7 @@ the bytes of the Rust library and its outputs are decrypted by wacryptolib.
 |---|---|---|---|
 | TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`) |
 | Java and Swift | [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) for the native layer; the language layers are not created yet | a native library over the Rust library, with a JNI edge for Java and a C ABI edge for Swift | native layer implemented, language layers planned (OpenSpec change `add-java-swift-flightbox-bindings`) |
+| Swift (iOS, macOS) | [`swift/`](swift/README.md) | a Swift layer over the C ABI of `rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux; the Apple packaging and the macOS and iOS tests are written but have never been run (OpenSpec change `add-java-swift-flightbox-bindings`) |
 
 The encryptor specification describes each binding in its subsection "Bindings over the Rust library"
 (`docs/flightbox_specifications/flightbox_encryptor_specification.md`).
@@ -57,8 +58,8 @@ PYTHONPATH=src python -m pytest bindings/golden_cases bindings/tests
 
 Each case with metadata also has `metadata_description`, `null` otherwise: a JSON description of the metadata tree,
 for bindings that encode metadata in their own language. A description is an object with a `type` and its content:
-`null`; `boolean`, `text` with a `value`; `integer` with a `value` as a decimal string; `bytes` with a `value` in
-base64; `uuid` with a `value` in canonical text form; `array` with `items`; `map` with `entries`, a list of
+`null`; `boolean`, `text` with a `value`; `integer` with a `value` as a decimal string; `bytes` with a `base64`,
+its content in base64; `uuid` with a `value` in canonical text form; `array` with `items`; `map` with `entries`, a list of
 `{"key": ..., "value": ...}`, whose order does not matter since the encoders sort the keys. The freshness check
 encodes every description with wacryptolib and compares the result with `metadata_cbor_base64`.
 
@@ -120,11 +121,23 @@ Stripped release library sizes, measured on 2026-11-23 (Rust 1.96.1, `opt-level 
 | Android `x86_64` | 876,624 bytes | 895,512 bytes |
 | Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 653,824 bytes | 675,840 bytes |
 | Desktop `linux-x86_64` | 855,904 bytes | 874,168 bytes |
-| Apple slices | not measured: no macOS host | |
+| Apple `aarch64-apple-ios`, static archive built off a Mac, never linked | 6,036,296 bytes (`__text` of the crate object: 328,960) | 6,042,176 bytes |
+| Apple `aarch64-apple-ios-sim`, same | 6,022,872 bytes (327,788) | 6,028,712 bytes |
+| Apple `x86_64-apple-ios`, same | 5,938,528 bytes (412,332) | 5,943,672 bytes |
+| Apple `aarch64-apple-darwin`, same | 5,966,984 bytes (314,716) | 5,972,776 bytes |
+| Apple `x86_64-apple-darwin`, same | 5,996,152 bytes (412,642) | 6,001,504 bytes |
 | C library, Android `arm64-v8a`, for comparison | 189,960 bytes | |
 
 The C library figure is a stripped shared library of `reimplementations/c-language/` with Mbed TLS 3.6.8 and
 mlkem-native (`MinSizeRel`), without JNI glue or operating-system hooks.
+
+The Apple figures are not those of a macOS build: the static libraries were built on Windows
+(`cargo rustc --release --crate-type staticlib`, `IPHONEOS_DEPLOYMENT_TARGET=15.0`, `MACOSX_DEPLOYMENT_TARGET=12.0`)
+and never linked into an app. An archive is not stripped and holds the whole standard library and
+`compiler_builtins`, of which the linker keeps only what is used; the `__text` section of the object of the crate,
+measured with `llvm-size`, is closer to the code added to an app. The XCFramework slices merge two of these with
+`lipo` for the simulator and for macOS. The size added to an app is to be measured on macOS (Swift layer, design,
+Implementation notes).
 
 ### Checks
 

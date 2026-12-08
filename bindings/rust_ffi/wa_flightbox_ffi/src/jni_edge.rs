@@ -599,6 +599,9 @@ pub mod test_support {
         flightbox_native_method! { static fn live_encryptor_count() -> jlong, fn = live_encryptor_count_native, },
         flightbox_native_method! { static fn scratch_buffer_length(encryptor_handle: jlong) -> jint, },
         flightbox_native_method! { static fn scratch_buffer_holds_only_zeros(encryptor_handle: jlong) -> jboolean, },
+        flightbox_native_method! {
+            static fn check_metadata_decoding(profile_handle: jlong, metadata_cbor: [jbyte]),
+        },
     ];
 
     /// Register the test-support natives when their class is present, which only test runtimes have.
@@ -659,5 +662,20 @@ pub mod test_support {
         encryptor_handle: jlong,
     ) -> EdgeResult<jboolean> {
         Ok(encryptor_of(encryptor_handle)?.scratch_buffer_state()?.holds_only_zeros)
+    }
+
+    /// Decode metadata as a creation would, without creating anything: for the Java host tool, which reports a
+    /// decoding failure as invalid metadata, and a refusal by the library at creation as a failed creation, like
+    /// the C and Rust tools.
+    fn check_metadata_decoding<'local>(
+        env: &mut Env<'local>,
+        _class: JClass<'local>,
+        profile_handle: jlong,
+        metadata_cbor: JByteArray<'local>,
+    ) -> EdgeResult<()> {
+        let profile = profile_of(profile_handle)?;
+        let metadata_cbor = array_bytes(env, &metadata_cbor)?;
+        crate::binding_core::metadata_decoding::decode_metadata(profile, Some(&metadata_cbor))?;
+        Ok(())
     }
 }

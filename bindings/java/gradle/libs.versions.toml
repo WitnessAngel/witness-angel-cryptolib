@@ -1,0 +1,23 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Versions of the Java bindings, with their sources in design.md (Implementation notes, "Task 4.1"). Resolved
+# versions are locked (gradle.lockfile of each module) and verified (gradle/verification-metadata.xml).
+
+[versions]
+android-gradle-plugin = "9.5.2"
+kotlin = "2.4.21"
+jspecify = "1.0.1"
+junit = "4.13.2"
+androidx-test-runner = "1.7.0"
+
+[libraries]
+jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
+junit = { module = "junit:junit", version.ref = "junit" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+
+[plugins]
+android-library = { id = "com.android.library", version.ref = "android-gradle-plugin" }
+android-application = { id = "com.android.application", version.ref = "android-gradle-plugin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

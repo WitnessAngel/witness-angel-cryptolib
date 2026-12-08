@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+This file is part of Witness Angel Cryptolib
+SPDX-FileCopyrightText: Copyright Prolifik SARL
+SPDX-License-Identifier: GPL-2.0-or-later
+
+No tracking and no collected data. The native library references fstat, a file timestamp API, through the Rust
+standard library, whose panic backtraces open and map the app's own executable; the caller was not traced, the
+library being built with LTO into one object (task 5.6 of the OpenSpec change add-java-swift-flightbox-bindings,
+design, Implementation notes of the Swift layer). C617.1 covers files of the app's containers. The Swift layer
+itself calls no required reason API.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

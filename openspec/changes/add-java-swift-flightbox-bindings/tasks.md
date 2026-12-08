@@ -11,6 +11,7 @@
   - `java.nio.file` being API 26, JSpecify 1.0.0 and its licence, and JEP 421;
 
   verified when no "unverified" mark remains without a recorded check or a stated reason
+  - _Swift and Xcode facts re-checked on 2026-11-23 with the Swift layer: the Xcode table of developer.apple.com (Xcode 27.2 with Swift 6.4, Xcode 26.6 with Swift 6.3 and iOS 15), the default Xcode 26.6 and the iPhone 17 simulators of the `macos-26` image, and the privacy mark of D15, checked off a Mac (design.md, Implementation notes of the Swift layer). The Xcode behaviours listed there stay unverified, for lack of a Mac._
 - [x] 1.3 Build on the assumptions recorded under Open Questions of design.md for questions 1, 4, 5 and 6 (the reading of "thin", checked exceptions, the Java bytecode level, the platform floors), which change what gets built, the author having asked on 2026-11-22 that the implementation proceed without further questions; if the author answers otherwise, update the specs and the design accordingly; verified when each assumption or answer is recorded in design.md
 
 ## 2. FFI workspace and binding core

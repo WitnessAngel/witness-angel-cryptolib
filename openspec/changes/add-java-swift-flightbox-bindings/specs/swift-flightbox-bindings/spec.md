@@ -82,7 +82,7 @@ The Swift layer SHALL be distributed as an XCFramework holding the native librar
 - iOS simulators (arm64 and x86_64);
 - macOS (arm64 and x86_64).
 
-A Swift package SHALL declare it as a binary target and hold the Swift sources. The minimum deployment targets SHALL be iOS 15 and macOS 12. The package SHALL declare a privacy manifest. The build SHALL fail when a slice is missing or when a slice's minimum OS version differs from the declared one.
+A Swift package SHALL declare it as a binary target and hold the Swift sources. The minimum deployment targets SHALL be iOS 15 and macOS 12. The package SHALL declare a privacy manifest. The build SHALL fail when a slice is missing, when the object compiled from the FFI crate in a slice records a minimum OS version other than the declared one, or when another object of the slice records another platform or a later version. The prebuilt objects that rustc links from its own libraries, such as `compiler_builtins`, record the default minimum OS version of the Rust target, which is earlier than the declared one.
 
 #### Scenario: App build for a device and a simulator
 - **WHEN** a test app depending on the local Swift package is built for an iOS device and for an iOS simulator on Apple silicon and Intel
@@ -90,7 +90,7 @@ A Swift package SHALL declare it as a binary target and hold the Swift sources. 
 
 #### Scenario: Minimum OS version
 - **WHEN** the deployment target recorded in each slice of the XCFramework is read
-- **THEN** it is iOS 15 for the iOS slices and macOS 12 for the macOS slice
+- **THEN** the object of the FFI crate records iOS 15 in the iOS slices and macOS 12 in the macOS slice, and every other object records the same platform and that version or an earlier one
 
 ### Requirement: Swift tests
 The Swift layer SHALL have one test suite, run on macOS against the macOS slice and on an iOS simulator against the simulator slice. It SHALL cover:

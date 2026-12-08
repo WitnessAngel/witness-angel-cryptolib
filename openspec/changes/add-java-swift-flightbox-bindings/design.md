@@ -70,7 +70,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 - Whether Kotlin reads the JSpecify annotations of a library whose JSpecify dependency is `compileOnly` is **(checked 2026-11-23, unresolved)**: neither the Kotlin documentation nor jspecify.dev states it, and Spring's migration guidance makes JSpecify a transitive dependency of its JARs. D11 keeps the `api` dependency, and task 4.15 can settle the question by compiling the Kotlin check against a `compileOnly` variant.
 
 **Apple** (verified: developer.apple.com "SDKs and system requirements", and the GitHub runner-images README):
-- Xcode 27.2 is the latest stable release (Swift 6.4), with deployment targets iOS 15–27 and macOS 12–27. Xcode 26.x (Swift 6.2 to 6.3) supports iOS 15 and macOS 11 and later.
+- Xcode 27.2 is the latest stable release (Swift 6.4), with deployment targets iOS 15–27 and macOS 12–27. Xcode 26.x (Swift 6.2 to 6.3) supports iOS 15 and macOS 11 and later. **(Checked 2026-11-23: developer.apple.com/support/xcode lists Xcode 27.2 with Swift 6.4, iOS 15–27 and macOS 12–27, a 27.3 beta, and Xcode 26.6 with Swift 6.3, iOS 15–26.5 and macOS 11–26.5.)**
 - `macos-26` (arm64, also `macos-latest`) has Xcode 26, 26.6 by default **(checked 2026-11-23: the `actions/runner-images` readme of the macos-26 image, its 20260729 release notes and issue 14344, which switched the default from 26.5 to 26.6)**. Xcode 27 is a preview image (`xcode-27`).
 - `ubuntu-24.04-arm` and `windows-11-arm` runners exist.
 - App Store uploads must target iOS 13 or later since 2026-09-09, and iOS 15 from April 2027 **(secondary source: MacObserver)**.
@@ -418,14 +418,14 @@ Maps are Java `Map`s or Swift dictionaries, so duplicate keys cannot occur. `Cry
 
 - **Modules.** `CWAFlightboxFFI` is the C module: the header and module map inside the XCFramework. `WAFlightbox` is the Swift module, in the Swift 6 language mode with complete concurrency checking.
 - **`DeviceProfile`** is a `final class` holding the profile handle in a `let`. It is `@unchecked Sendable`, which is justified because the native profile is immutable and `Sync`. `deinit` releases it.
-- **`CryptainerEncryptor`** is a `final class`, `@unchecked Sendable`, guarding its handle with an `NSLock`: `Mutex` from the Synchronization module needs iOS 18, and `OSAllocatedUnfairLock` needs iOS 16. Every method takes the lock, `close()` releases the handle under it, and `deinit` releases it if needed.
+- **`CryptainerEncryptor`** is a `final class`, `@unchecked Sendable`, guarding its handle with an `NSLock`: `Mutex` from the Synchronization module needs iOS 18, and `OSAllocatedUnfairLock` needs iOS 16. Every method takes the lock, `close()` releases the handle under it, and `deinit` releases it if needed. (Implemented with an `NSRecursiveLock`, so that a call from inside the payload closure throws instead of deadlocking: see the implementation notes of the Swift layer.)
 - **Initializers.**
   - `init(inline:metadata:options:)`;
   - `init(offloaded:metadata:options:payloadSink:)`, with a `(Data) throws -> Void` sink;
   - a convenience taking a `FileHandle`, which writes lent bytes without a copy.
 - **Methods.** `encrypt(chunk: some ContiguousBytes)` reads the bytes in place through `withUnsafeBytes`. `finish() throws -> FinishedCryptainer`, and `close()`.
 - **Errors.** `FlightboxError: Error, LocalizedError, Sendable` is a struct with `status: FlightboxStatus` and `location: String`. A struct with a status enum mirrors the Java exception, rather than one case per category with payloads.
-- **No traps.** No `!`, `try!`, `fatalError` or `precondition` on library paths. A lint step (`swift build` with a grep for those tokens in `Sources/`) enforces it, since the spec forbids traps.
+- **No traps.** No `!`, `try!`, `fatalError` or `precondition` on library paths. A lint step (`swift build` with a grep for those tokens in `Sources/`) enforces it, since the spec forbids traps. (Implemented as a small Python lexer rather than a grep: see the implementation notes of the Swift layer.)
 - **No async.** Callers move work off the main actor themselves: a detached task, or their own queue.
 
 ### D14. File helpers
@@ -464,11 +464,11 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   - `aarch64-apple-ios-sim` with `x86_64-apple-ios`, merged with `lipo`;
   - `aarch64-apple-darwin` with `x86_64-apple-darwin`, merged.
 
-  It uses `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `MACOSX_DEPLOYMENT_TARGET=12.0`, then runs `xcodebuild -create-xcframework` with the committed header and a module map. `vtool -show-build` checks each slice's minimum OS.
+  It uses `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `MACOSX_DEPLOYMENT_TARGET=12.0`, then runs `xcodebuild -create-xcframework` with the committed header and a module map. `vtool -show-build` checks each slice's minimum OS. (Implemented with `otool -l`, vtool not reading archives, and on the crate's object exactly: see the implementation notes of the Swift layer.)
 - **The Swift package.** `Package.swift` (swift-tools-version 6.0) declares a `binaryTarget(path:)` and the Swift target, platforms `.iOS(.v15)` and `.macOS(.v12)`, and a `PrivacyInfo.xcprivacy` resource.
 - **Minimum OS versions: iOS 15 and macOS 12.** They are the floors of the current stable Xcode 27 (Context). iOS 15 is also the App Store floor from April 2027. Xcode 26 on `macos-26` supports them too.
 - **Remote distribution** needs a root `Package.swift` or a separate repository with a hosted, checksummed XCFramework (Open Question 7).
-- **Privacy manifest.** It declares no tracking and no collected data. Task 5.6 audits the linked symbols against Apple's required-reason APIs: whether `std` or the file helper use `stat` or file timestamps is **(unverified)**.
+- **Privacy manifest.** It declares no tracking and no collected data. Task 5.6 audits the linked symbols against Apple's required-reason APIs: whether `std` or the file helper use `stat` or file timestamps is **(checked 2026-11-23 off a Mac, on static libraries never linked: `std` references `fstat`, a file timestamp API, and the manifest declares reason `C617.1`; the file helper calls `open`, `FileManager.fileExists`, `FileHandle` and `FileManager.removeItem`, none of them on Apple's list; see the implementation notes of the Swift layer)**.
 
 **Size and reproducibility:**
 - **Binary size** was estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"`, LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measured 0.50 to 0.84 MiB per Android ABI, against 0.18 MiB for a C library build on `arm64-v8a` (Implementation notes, and the table in `bindings/README.md`).
@@ -517,7 +517,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   5. the golden freshness check;
   6. the host tools' installation;
   7. the interop suite, with the Java tools and the Rust host tools (built by `cargo build -p wa_flightbox_host_tools` in `reimplementations/rust/`), so that parity is checked.
-- **tox `swift_flightbox`** (macOS only): the Rust FFI tests, the XCFramework build, `swift test`, and the golden freshness and decryption pytest checks.
+- **tox `swift_flightbox`** (macOS only): the Rust FFI tests, the XCFramework build, `swift test`, and the golden freshness and decryption pytest checks. (It also runs on Linux, without the Apple steps: see the implementation notes of the Swift layer.)
 - **CI jobs:**
   - `java-flightbox` on `ubuntu-latest`:
     - JDK 17, the Android SDK and NDK r30, KVM;
@@ -617,7 +617,7 @@ These notes cover tasks 1.1 to 3.11: the crate `wa_flightbox_ffi` in `bindings/r
 
 **Task 1.2.** Each fact that was checked carries its source in place, marked **(checked 2026-11-23)**: in Context, D3, D10, D15, D16 and D17. The marks that remain, each with its reason:
 - whether Kotlin reads JSpecify annotations from a `compileOnly` dependency: no documentation states it; task 4.15 can settle it;
-- whether `std` or the file helper use `stat` or file timestamps (D15, privacy manifest): task 5.6, on macOS;
+- whether `std` or the file helper use `stat` or file timestamps (D15, privacy manifest): checked off a Mac by task 5.6 (`fstat` through `std`), to be checked again on an Xcode build;
 - whether Apple static archives are deterministic (D15): no macOS host was available, so task 3.10 stays open for them;
 - the JVM start-up estimate (D16): task 6.4 measures it;
 - the legal readings of D18: they are questions for the author.
@@ -768,6 +768,99 @@ Rules shared by these methods:
 **Linux.**
 - In WSL (Ubuntu 24.04, x86_64), the crate built and its tests passed with each feature set.
 - Clippy found three `unsafe` blocks without a `SAFETY` comment, and an unevenly grouped literal, in the allocator of the test `secret_wiping_on_release`. They are fixed, without a change of behaviour.
+
+### Implementation notes of the Swift layer (2026-11-23)
+
+These notes cover group 5, task 7.2, the Swift job of task 7.3 and task 8.3: `bindings/swift/`, the tox environment `swift_flightbox` and the CI job `swift-flightbox`. No macOS host and no Xcode were available. What runs on Linux was run there, in WSL (Ubuntu 24.04, x86_64) with Swift 6.4.3. What is specific to Apple platforms was written from the documentation and never run, except the minimum OS check, run off a Mac. The notes say which is which.
+
+**Linux as the development and test platform (extension of D13 and D15).**
+- `Package.swift` keeps the `binaryTarget(path:)` of D15 on Apple platforms. On Linux, where no XCFramework exists, `CWAFlightboxFFI` is a `systemLibrary` target, `Sources/CWAFlightboxFFI/module.modulemap`, which names the committed header in place (`../../../rust_ffi/include/wa_flightbox_ffi.h`) and links `wa_flightbox_ffi`.
+- On Linux, `build_and_test_swift_bindings.sh` builds the C ABI static library twice, release and test-support, runs the release checks of 3.6 on them, and copies them to `build/native/linux/{release,test-support}/`. Only the test target gets a `-L` to the test-support directory, through `unsafeFlags` under `.when(platforms: [.linux])`. The static library links without any extra system library on Linux.
+- The environment variable `WA_FLIGHTBOX_FFI_VARIANT` (`release` by default, or `test-support`) chooses which XCFramework `Package.swift` declares on Apple platforms. The script builds the `WAFlightbox` target alone with `release`, then everything else with `test-support`.
+- Only the test target passes `-Xcc -DWA_FFI_TEST_SUPPORT`, so that the `WAFlightbox` target never sees the test-support declarations of the header. SwiftPM accepts `unsafeFlags` in a root or local package, which is how the tests run; a package depending on this one remotely would refuse them, a question left to Open Question 7.
+- Linux is not a platform the layer is delivered for, as the README states.
+- The tox environment `swift_flightbox` therefore runs on Linux as well as on macOS, where D17 says macOS only. On Linux it runs every step except the XCFramework and `xcodebuild` steps, which the script reports as not applicable.
+
+**D13: the lock and reentrancy.**
+- The encryptor uses an `NSRecursiveLock`, not an `NSLock`, with a flag `isDeliveringPayloadCiphertext` set while a payload closure or file handle receives bytes. A call made from inside that closure on the same encryptor takes the lock again and throws the wrong-state error, where an `NSLock` would deadlock. A call from another thread waits.
+- `close()` from inside the closure marks the encryptor closed. The handle is released when the closure returns, and the interrupted call then throws the wrong-state error. The native handle is never released during a native call or while lent bytes are in use.
+- A native error other than the invalid-argument status, an error of the closure or file handle, and a lent null pointer with a nonzero length (reported as the internal error) release the handle and put the encryptor in the failed state. The invalid-argument status leaves the encryptor as it was, as in the binding core.
+- An internal initializer takes the native creation function, so that the tests create deterministic encryptors through `wa_ffi_test_encryptor_create_deterministic` along the same Swift code path. `withNativeEncryptor(_:)`, internal too, gives the tests the handle for the panic entry point. Neither is public.
+
+**D13: the trap lint** is `check_no_trapping_code.py`, not a grep. It blanks comments (nested ones included) and string literals (raw and multi-line ones included, interpolations kept as code). It then refuses calls to `fatalError`, `precondition`, `preconditionFailure`, `assert` and `assertionFailure`, and `try!`, `as!` and a postfix `!`. Its `--self-test` has 15 samples that it must refuse and 14 that it must accept. The self-test and the lint over `Sources/` pass.
+
+**D14: the Swift file helper.**
+- `CryptainerFiles.encryptToFiles` takes a payload source as a closure returning chunks, or as a `FileHandle` read in chunks of `readChunkSize` bytes (1 MiB by default).
+- Files are created with `open(O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)`, so that neither an existing file nor a dangling symbolic link is written through.
+- Before reading the payload source, the helper checks that neither file exists, so that an existing cryptainer file is reported before any work. A cryptainer file appearing during the encryption is still refused by `O_EXCL`, and the payload file is then removed.
+- File errors are thrown as `NSError` values of the `NSPOSIXErrorDomain` domain, with the `errno` code and `NSFilePathErrorKey`. A basename that is empty, `.` or `..`, or that holds `/` or a NUL once the suffix is stripped, gives the invalid-argument `FlightboxError` with the location `basename`.
+- Suffix stripping compares ASCII letters without case on the UTF-8 bytes, once, trying `.crypt.json`, `.crypt.cbor`, then `.crypt`.
+
+**D16: the Swift tests.**
+- They use Swift Testing, which Swift 6 toolchains ship on Linux and macOS, rather than XCTest. One root suite, `@Suite(.serialized) struct WAFlightboxTests`, holds every suite in extensions, so that the test-support live-object counters are exact. The concurrency tests make their own tasks.
+- They replay the 48 golden cases with several chunk sizes and cover every scenario of the Swift spec. When `WA_BINDING_OUTPUTS_DIR` is set, they also write 31 cryptainers with OS randomness, with their `manifest.json`.
+- The expected payload digests come from a small SHA-256 written in the tests and checked against the NIST vectors, since Foundation on Linux has no digest API.
+- Probing the native layer from Swift gave these statuses, which the tests now assert:
+  - top-level array metadata gives the invalid-profile status;
+  - text, integer or null top-level metadata gives the decoding error;
+  - with the default CBOR depth limit of 64, metadata of 63 nested maps is accepted and 64 refused;
+  - with a limit of 16, 15 nested maps are accepted and 16 refused.
+- The golden profiles have 2048-bit keys, so the RSA limit test loads the shared sample `rsa_4096_bits` with a limit of 2048. This gives the key-constraint-violation status at `trustee_public_keys[0]`.
+- The README example is a function of `ReadmeExampleTests.swift`, which the tests compile and run, and compare with the Usage block of the README.
+
+**Results on Linux.** `build_and_test_swift_bindings.sh` passed:
+- the release checks on both static libraries;
+- the lint;
+- `swift build` of the library (release) and of the tests (test-support), without any warning;
+- 54 tests in 10 suites under `swift test --parallel`, and the same under `swift test --sanitize=thread`;
+- the decryption by wacryptolib of the 31 outputs, run with the shared pytest check on Windows over the outputs written in WSL.
+
+The figures of the final clean rerun are in the task notes.
+
+**D15: the minimum OS check (task 5.1).**
+- The vtool man page states that vtool "does not work with object files or archives", so `vtool -show-build` cannot read a static library. `build_xcframework.sh` reads the load commands with `otool -l` instead (`LC_BUILD_VERSION`, and the older `LC_VERSION_MIN_*`), after splitting each fat archive with `lipo -thin`.
+- The libraries built off a Mac (task 5.6 below) showed that only the object compiled from the crate, `wa_flightbox_ffi-*.rcgu.o`, records the deployment target of the build: iOS 15.0, iOS simulator 15.0 and macOS 12.0. The prebuilt objects of `compiler_builtins` and of the outline atomics record the defaults of the Rust targets:
+  - `LC_VERSION_MIN_IPHONEOS` 10.0 on `aarch64-apple-ios` and `x86_64-apple-ios`;
+  - iOS simulator 14.0 on `aarch64-apple-ios-sim`;
+  - macOS 11.0 on `aarch64-apple-darwin`, and 10.12 on `x86_64-apple-darwin`.
+- The check therefore requires the crate's object to record exactly iOS 15.0 or macOS 12.0, and every other object to record the same platform and that version or an earlier one. A check of every object at exactly the declared version would always fail. The packaging requirement of the Swift spec and its scenario are corrected to say this.
+- The check ran off a Mac on the five Rust targets, with the NDK's `llvm-objdump --macho --private-headers` given as `WA_OTOOL`. That command prints the format of `otool -l`. The check passed on each release library, and failed when asked for iOS 16.0, for the wrong platform, or for macOS 10.15.
+- The rest of `build_xcframework.sh` never ran: `lipo -create`, `xcodebuild -create-xcframework` and the layout checks of the XCFramework.
+
+**Task 5.6: the privacy audit, off a Mac.**
+- The libraries. No Mac was available, so the static libraries of the five targets were built on Windows, release and test-support, with the pinned toolchain and `cargo rustc --release --locked --target ... --features c-abi --crate-type staticlib` (the `cdylib` crate type would need an Apple linker), from the checkout rather than from the staged workspace of `build_native_libraries.sh`. They used `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `MACOSX_DEPLOYMENT_TARGET=12.0`. They were never linked. The targets are `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+- The method. Their undefined symbols were read with the NDK's `llvm-nm` and compared with Apple's required-reason API list (developer.apple.com, "Describing use of required reason API", read on 2026-11-23).
+- The one required-reason API found is `fstat`, of the file timestamp category: `_fstat`, or `_fstat$INODE64` on `x86_64-apple-darwin`. The crate's single LTO object references it through the Rust standard library, whose panic backtraces open and map the executable.
+- Not referenced: `stat`, `lstat`, `statfs`, `mach_absolute_time`, and any user defaults, disk space or keyboard API.
+- Also referenced, none of them a required-reason API: `CCRandomGenerateBytes` (iOS), `getentropy` (macOS), `clock_gettime`, `sysctlbyname`, `open`, `opendir`, `readdir_r`, `mmap`, `getcwd`, `getenv` and the `pthread` functions.
+- The manifest. It declares the category `NSPrivacyAccessedAPICategoryFileTimestamp` with reason `C617.1` (files inside the app container, app group container or CloudKit container), since the files that `std` inspects are the app's own executable. It declares no tracking and no collected data.
+- A gap in the audit. The LLVM 21 tools of the NDK and of Swift 6.4.3 could not read the bitcode of some `compiler_builtins` members ("Unknown attribute kind"), which rustc 1.96.1 produces with LLVM 22. Those members are prebuilt runtime objects, but the audit did not read them.
+- The audit is to be redone on the libraries of an Xcode build, with Xcode's privacy report of an app archive.
+
+**Task 3.9: Apple sizes, off a Mac.** The same libraries, in bytes:
+
+| Target | Release archive | Test-support archive | `__text` of the crate's object |
+|---|---|---|---|
+| `aarch64-apple-ios` | 6,036,296 | 6,042,176 | 328,960 |
+| `aarch64-apple-ios-sim` | 6,022,872 | 6,028,712 | 327,788 |
+| `x86_64-apple-ios` | 5,938,528 | 5,943,672 | 412,332 |
+| `aarch64-apple-darwin` | 5,966,984 | 5,972,776 | 314,716 |
+| `x86_64-apple-darwin` | 5,996,152 | 6,001,504 | 412,642 |
+
+- A static archive holds the whole standard library, most of which an app link drops. The `__text` of the crate's object is the better estimate of what an app gains.
+- These are neither the merged slices of `build_native_libraries.sh --apple`, which needs macOS for `lipo`, nor linked sizes.
+- The release checks of 3.6 passed on these release archives. Release archives define 13 `wa_ffi_` symbols. Test-support archives define 17, of which 4 are `wa_ffi_test_` symbols.
+- Task 3.9 and the Apple half of 3.6 stay open for the macOS build.
+
+**D17 and task 7.3: the CI job.**
+- `swift-flightbox` runs on `macos-26` with the Xcode of the image, which it prints. Xcode is not pinned yet. D15 wants it pinned for reproducibility, with `DEVELOPER_DIR` or `xcode-select` set to `/Applications/Xcode_26.6.app`, which should follow the first green run.
+- The iOS simulator destination defaults to `platform=iOS Simulator,name=iPhone 17`. `WA_IOS_SIMULATOR_DESTINATION` overrides it. The `macos-26` image lists that device for iOS 26.5 **(checked 2026-11-23: the `actions/runner-images` readme of the macos-26 arm64 image, which lists Xcode 26.6 as the default and the simulators "iPhone 17", "iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 17e" and "iPhone Air")**.
+- The job then runs `build_native_libraries.sh check-reproducibility --apple` for task 3.10.
+
+**Xcode behaviours that remain unverified, for lack of a Mac:**
+- whether Xcode evaluates `Package.swift` again when `WA_FLIGHTBOX_FFI_VARIANT` changes; the script gives each `xcodebuild` run its own derived data directory, and runs both with `test-support`;
+- whether `xcodebuild test` on a local package accepts the `unsafeFlags` of the test target, as `swift build` does on Linux;
+- whether `xcodebuild -create-xcframework` names the slices `ios-arm64`, `ios-arm64_x86_64-simulator` and `macos-arm64_x86_64`, as `build_xcframework.sh` expects and checks after creating the XCFramework.
 
 ## Risks / Trade-offs
 

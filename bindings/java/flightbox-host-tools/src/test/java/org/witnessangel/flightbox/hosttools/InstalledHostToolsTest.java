@@ -9,10 +9,15 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.InvalidPathException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,13 +72,15 @@ public class InstalledHostToolsTest {
     /** The exit code, stdout and stderr of a tool. */
     private static final class Run {
         final int exitCode;
+        final byte[] stdoutBytes;
         final String stdout;
         final String stderr;
 
-        Run(int exitCode, String stdout, String stderr) {
+        Run(int exitCode, byte[] stdoutBytes, byte[] stderrBytes) {
             this.exitCode = exitCode;
-            this.stdout = stdout;
-            this.stderr = stderr;
+            this.stdoutBytes = stdoutBytes;
+            this.stdout = new String(stdoutBytes, StandardCharsets.UTF_8);
+            this.stderr = new String(stderrBytes, StandardCharsets.UTF_8);
         }
 
         @Override
@@ -83,6 +90,12 @@ public class InstalledHostToolsTest {
     }
 
     private Run run(String tool, File workingDirectory, String... arguments) throws Exception {
+        return runWithInput(tool, workingDirectory, null, arguments);
+    }
+
+    /** A run of a tool given input on its standard input, nothing when null. */
+    private Run runWithInput(String tool, File workingDirectory, byte[] input, String... arguments)
+            throws Exception {
         List<String> command = new ArrayList<>();
         command.add(new File(binDirectory, IS_WINDOWS ? tool + ".bat" : tool).getAbsolutePath());
         command.addAll(Arrays.asList(arguments));
@@ -92,13 +105,15 @@ public class InstalledHostToolsTest {
         File stderrFile = temporaryFolder.newFile();
         builder.redirectError(stderrFile);
         Process process = builder.start();
-        process.getOutputStream().close();
+        // The requests of the batch tests are a few kilobytes, below the capacity of a pipe
+        try (OutputStream stdin = process.getOutputStream()) {
+            if (input != null) {
+                stdin.write(input);
+            }
+        }
         byte[] stdout = readAll(process.getInputStream());
         int exitCode = process.waitFor();
-        return new Run(
-                exitCode,
-                new String(stdout, StandardCharsets.UTF_8),
-                new String(Files.readAllBytes(stderrFile.toPath()), StandardCharsets.UTF_8));
+        return new Run(exitCode, stdout, Files.readAllBytes(stderrFile.toPath()));
     }
 
     private static byte[] readAll(InputStream input) throws IOException {
@@ -124,7 +139,7 @@ public class InstalledHostToolsTest {
         assertEquals(run.toString(), 0, run.exitCode);
         assertEquals(
                 "{\"implementation\": \"java\", \"backend\": \"RUSTCRYPTO\", \"document_formats\": [\"json\", \"cbor\"],"
-                        + " \"subcommands\": [\"build-info\", \"load-profile\", \"encrypt-cryptainer\"],"
+                        + " \"subcommands\": [\"build-info\", \"load-profile\", \"encrypt-cryptainer\", \"batch\"],"
                         + " \"status\": \"WA_STATUS_OK\"}",
                 run.stdout.trim());
         // No warning of the JVM about native access or unknown options
@@ -200,5 +215,121 @@ public class InstalledHostToolsTest {
         assertEquals(
                 Arrays.asList("input.bin", "input.bin.crypt.cbor", "input.bin.crypt.cbor.payload", "profile.cbor"),
                 listFiles(directory));
+    }
+
+    // BATCH MODE //
+
+    private static byte[] encodeRequests(List<String[]> commandLines) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream output = new DataOutputStream(bytes);
+        for (String[] commandLine : commandLines) {
+            output.writeInt(commandLine.length);
+            for (String argument : commandLine) {
+                byte[] argumentBytes = argument.getBytes(StandardCharsets.UTF_8);
+                output.writeInt(argumentBytes.length);
+                output.write(argumentBytes);
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    /** The responses of a batch: the exit code, stdout and stderr of each request. */
+    private static List<Run> decodeResponses(byte[] responses) throws IOException {
+        List<Run> runs = new ArrayList<>();
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(responses));
+        while (input.available() > 0) {
+            int exitCode = input.readInt();
+            byte[] stdout = new byte[input.readInt()];
+            input.readFully(stdout);
+            byte[] stderr = new byte[input.readInt()];
+            input.readFully(stderr);
+            runs.add(new Run(exitCode, stdout, stderr));
+        }
+        return runs;
+    }
+
+    private void writeDriverInputs(File directory) throws IOException {
+        Files.write(directory.toPath().resolve("profile.cbor"), validProfile);
+        Files.write(directory.toPath().resolve("truncated.cbor"), Arrays.copyOf(validProfile, 40));
+        Files.write(
+                directory.toPath().resolve("payload.bin"),
+                "a recording ".repeat(2000).getBytes(StandardCharsets.UTF_8));
+        Files.write(directory.toPath().resolve("metadata.cbor"), new byte[] {(byte) 0xa1, 0x61, 0x61, 0x01});
+    }
+
+    @Test
+    public void theBatchModeGivesTheOutputsOfSingleRunsByteForByte() throws Exception {
+        File batchDirectory = temporaryFolder.newFolder();
+        File singleDirectory = temporaryFolder.newFolder();
+        writeDriverInputs(batchDirectory);
+        writeDriverInputs(singleDirectory);
+        List<String[]> commandLines = Arrays.asList(
+                new String[] {"build-info"},
+                new String[] {"load-profile", "profile.cbor"},
+                new String[] {"load-profile", "truncated.cbor"},
+                new String[] {"load-profile", "missing.cbor"},
+                new String[] {
+                    "encrypt-cryptainer", "--profile", "profile.cbor", "--input", "payload.bin",
+                    "--output-cryptainer", "inline.crypt.json", "--format", "json", "--seed", "7", "--time", "123"
+                },
+                new String[] {
+                    "encrypt-cryptainer", "--profile", "profile.cbor", "--input", "payload.bin",
+                    "--output-cryptainer", "offloaded.crypt.cbor", "--output-payload", "offloaded.crypt.cbor.payload",
+                    "--format", "cbor", "--metadata", "metadata.cbor", "--chunk-size", "1000"
+                },
+                new String[] {
+                    "encrypt-cryptainer", "--profile", "truncated.cbor", "--input", "payload.bin",
+                    "--output-cryptainer", "refused.crypt.cbor"
+                },
+                new String[] {"encrypt-cryptainer", "--profile", "profile.cbor", "--seed", "x"},
+                new String[] {"cbor-decode", "a0"},
+                new String[] {"batch"},
+                new String[] {});
+
+        Run batch = runWithInput("wa_flightbox_test_driver", batchDirectory, encodeRequests(commandLines), "batch");
+        assertEquals(batch.toString(), 0, batch.exitCode);
+        assertEquals("", batch.stderr);
+        List<Run> responses = decodeResponses(batch.stdoutBytes);
+        assertEquals(commandLines.size(), responses.size());
+        for (int index = 0; index < commandLines.size(); index++) {
+            // A request "batch" is a usage error, a single run of "batch" being the batch mode, given no request
+            String[] singleCommandLine =
+                    Arrays.equals(commandLines.get(index), new String[] {"batch"})
+                            ? new String[] {"batch", "nested"}
+                            : commandLines.get(index);
+            Run single = run("wa_flightbox_test_driver", singleDirectory, singleCommandLine);
+            String name = Arrays.toString(commandLines.get(index));
+            assertEquals(name, single.exitCode, responses.get(index).exitCode);
+            assertArrayEquals(name, single.stdoutBytes, responses.get(index).stdoutBytes);
+            assertEquals(name, single.stderr, responses.get(index).stderr);
+        }
+        assertEquals("{\"status\": \"WA_STATUS_OK\", \"location\": \"\"}", responses.get(5).stdout.trim());
+        assertEquals(2, responses.get(9).exitCode);
+        assertEquals(listFiles(singleDirectory), listFiles(batchDirectory));
+        assertTrue(listFiles(batchDirectory).contains("offloaded.crypt.cbor.payload"));
+        for (String name : listFiles(singleDirectory)) {
+            assertArrayEquals(
+                    name,
+                    Files.readAllBytes(singleDirectory.toPath().resolve(name)),
+                    Files.readAllBytes(batchDirectory.toPath().resolve(name)));
+        }
+    }
+
+    @Test
+    public void theBatchModeTakesArgumentsOutsideTheAnsiCodePage() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        Path profile;
+        try {
+            profile = directory.toPath().resolve("profil é日本 Ж.cbor");
+            Files.write(profile, validProfile);
+        } catch (InvalidPathException | IOException error) {
+            return; // A file system without such names
+        }
+        byte[] requests = encodeRequests(Arrays.<String[]>asList(new String[] {"load-profile", profile.toString()}));
+        Run batch = runWithInput("wa_flightbox_test_driver", directory, requests, "batch");
+        assertEquals(batch.toString(), 0, batch.exitCode);
+        List<Run> responses = decodeResponses(batch.stdoutBytes);
+        assertEquals(1, responses.size());
+        assertEquals("{\"status\": \"WA_STATUS_OK\", \"location\": \"\"}", responses.get(0).stdout.trim());
     }
 }

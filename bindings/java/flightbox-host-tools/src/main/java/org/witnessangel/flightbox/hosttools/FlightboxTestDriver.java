@@ -5,8 +5,12 @@
 package org.witnessangel.flightbox.hosttools;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
@@ -34,6 +38,8 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  *                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
  *                               deterministic cryptainer (seeded random, clock T in 1/10000 s incremented per call);
  *                               offloaded when --output-payload is given; N = 0 for one chunk
+ * batch                         the command lines of many runs on stdin, their exit codes and outputs on stdout
+ *                               ({@link TestDriverBatch}); a request may not be "batch" itself
  * </pre>
  *
  * <p>The primitive subcommands of the C and Rust drivers ({@code symmetric-encrypt}, {@code hpke-seal}, {@code
@@ -45,7 +51,8 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  */
 public final class FlightboxTestDriver {
     /** The subcommands of this driver, as {@code build-info} lists them. */
-    static final List<String> SUBCOMMANDS = Arrays.asList("build-info", "load-profile", "encrypt-cryptainer");
+    static final List<String> SUBCOMMANDS =
+            Arrays.asList("build-info", "load-profile", "encrypt-cryptainer", TestDriverBatch.SUBCOMMAND);
 
     private static final String STATUS_OK = "WA_STATUS_OK";
 
@@ -53,7 +60,23 @@ public final class FlightboxTestDriver {
     private static final Pattern DOCUMENT_FORMATS_PATTERN =
             Pattern.compile("\"document_formats\"\\s*:\\s*\\[([^\\]]*)\\]");
 
-    private FlightboxTestDriver() {}
+    private final PrintStream stdout;
+    private final PrintStream stderr;
+    /** Whether this run is a request of the batch mode, whose standard input carries the requests. */
+    private final boolean inBatch;
+
+    /**
+     * A run of the driver.
+     *
+     * @param stdout where its JSON object goes
+     * @param stderr where its messages go
+     * @param inBatch whether it is a request of the batch mode
+     */
+    FlightboxTestDriver(PrintStream stdout, PrintStream stderr, boolean inBatch) {
+        this.stdout = stdout;
+        this.stderr = stderr;
+        this.inBatch = inBatch;
+    }
 
     /** How a subcommand ended without printing its JSON object. */
     private static final class DriverException extends Exception {
@@ -67,17 +90,17 @@ public final class FlightboxTestDriver {
         }
     }
 
-    private static DriverException usageError(String message) {
-        HostTools.STDERR.println("Error: " + message);
+    private DriverException usageError(String message) {
+        stderr.println("Error: " + message);
         return new DriverException(HostTools.EXIT_USAGE_ERROR);
     }
 
-    private static DriverException usageError() {
+    private DriverException usageError() {
         return new DriverException(HostTools.EXIT_USAGE_ERROR);
     }
 
-    private static DriverException failure(String message) {
-        HostTools.STDERR.println("Error: " + message);
+    private DriverException failure(String message) {
+        stderr.println("Error: " + message);
         return new DriverException(HostTools.EXIT_FAILURE);
     }
 
@@ -133,7 +156,7 @@ public final class FlightboxTestDriver {
 
     // SUBCOMMANDS //
 
-    private static JsonOutput buildInfo(List<String> arguments) throws DriverException {
+    private JsonOutput buildInfo(List<String> arguments) throws DriverException {
         if (!arguments.isEmpty()) {
             throw usageError();
         }
@@ -155,14 +178,14 @@ public final class FlightboxTestDriver {
                 .textField("status", STATUS_OK);
     }
 
-    private static JsonOutput loadProfile(List<String> arguments) throws DriverException {
+    private JsonOutput loadProfile(List<String> arguments) throws DriverException {
         if (arguments.size() != 1) {
             throw usageError();
         }
         String profilePath = arguments.get(0);
         byte[] profileBytes;
         try {
-            profileBytes = HostTools.readFile(profilePath);
+            profileBytes = readInput(profilePath);
         } catch (IOException error) {
             throw failure("cannot read " + profilePath);
         }
@@ -191,7 +214,7 @@ public final class FlightboxTestDriver {
         long time = FlightboxTestSupport.DEFAULT_START_TIME;
     }
 
-    private static long parseUnsignedArgument(String name, String text) throws DriverException {
+    private long parseUnsignedArgument(String name, String text) throws DriverException {
         Long value = HostTools.parseUnsigned(text);
         if (value == null) {
             throw usageError("invalid " + name + " " + text);
@@ -199,7 +222,7 @@ public final class FlightboxTestDriver {
         return value;
     }
 
-    private static EncryptionArguments parseEncryptionArguments(List<String> arguments) throws DriverException {
+    private EncryptionArguments parseEncryptionArguments(List<String> arguments) throws DriverException {
         EncryptionArguments parsed = new EncryptionArguments();
         for (int index = 0; index + 1 < arguments.size(); index += 2) {
             String name = arguments.get(index);
@@ -296,21 +319,29 @@ public final class FlightboxTestDriver {
         }
     }
 
+    /** The whole content of a file, or of the standard input for {@code -} outside the batch mode. */
+    private byte[] readInput(String path) throws IOException {
+        if (inBatch && path.equals("-")) {
+            throw new IOException("the standard input carries the batch requests");
+        }
+        return HostTools.readFile(path);
+    }
+
     private static void writeFile(String path, byte[] bytes) throws IOException {
         try (OutputStream output = Files.newOutputStream(HostTools.toPath(path))) {
             output.write(bytes);
         }
     }
 
-    private static JsonOutput encryptCryptainer(List<String> arguments) throws DriverException {
+    private JsonOutput encryptCryptainer(List<String> arguments) throws DriverException {
         EncryptionArguments parsed = parseEncryptionArguments(arguments);
         byte[] profileBytes;
         byte[] payload;
         byte[] metadataBytes;
         try {
-            profileBytes = HostTools.readFile(parsed.profilePath);
-            payload = HostTools.readFile(parsed.inputPath);
-            metadataBytes = parsed.metadataPath == null ? null : HostTools.readFile(parsed.metadataPath);
+            profileBytes = readInput(parsed.profilePath);
+            payload = readInput(parsed.inputPath);
+            metadataBytes = parsed.metadataPath == null ? null : readInput(parsed.metadataPath);
         } catch (IOException | OutOfMemoryError error) {
             throw failure("cannot read an input file, or out of memory");
         }
@@ -336,8 +367,8 @@ public final class FlightboxTestDriver {
         return new JsonOutput().textField("status", status).textField("location", location);
     }
 
-    private static void printUsage() {
-        HostTools.STDERR.print(
+    private void printUsage() {
+        stderr.print(
                 "Usage: wa_flightbox_test_driver SUBCOMMAND ARGUMENTS...\n"
                         + "  build-info\n"
                         + "  load-profile PROFILE_FILE\n"
@@ -345,25 +376,25 @@ public final class FlightboxTestDriver {
                         + " [--output-payload FILE]\n"
                         + "                     [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N]"
                         + " [--time T]\n"
+                        + "  batch  (the requests on stdin, the responses on stdout)\n"
                         + "(the primitive subcommands of the C and Rust drivers are not offered by the Java bindings)\n");
-        HostTools.STDERR.flush();
+        stderr.flush();
     }
 
     /**
-     * Run the driver.
+     * Run one subcommand: its JSON object on the standard output of this run, its messages on its standard error.
      *
      * @param commandLine the subcommand and its arguments
+     * @return the exit code
      */
-    public static void main(String[] commandLine) {
-        HostTools.useInstalledNativeLibrary();
-        int exitCode;
+    int run(List<String> commandLine) {
         try {
-            if (commandLine.length == 0) {
+            if (commandLine.isEmpty()) {
                 throw usageError();
             }
-            List<String> arguments = Arrays.asList(commandLine).subList(1, commandLine.length);
+            List<String> arguments = commandLine.subList(1, commandLine.size());
             JsonOutput output;
-            switch (commandLine[0]) {
+            switch (commandLine.get(0)) {
                 case "build-info":
                     output = buildInfo(arguments);
                     break;
@@ -374,16 +405,37 @@ public final class FlightboxTestDriver {
                     output = encryptCryptainer(arguments);
                     break;
                 default:
+                    // "batch" alone is run by main(), not by a run of the driver nor by a request of the batch mode
                     throw usageError();
             }
-            HostTools.STDOUT.print(output + "\n");
-            HostTools.STDOUT.flush();
-            exitCode = HostTools.STDOUT.checkError() ? HostTools.EXIT_FAILURE : HostTools.EXIT_SUCCESS;
+            stdout.print(output + "\n");
+            stdout.flush();
+            return stdout.checkError() ? HostTools.EXIT_FAILURE : HostTools.EXIT_SUCCESS;
         } catch (DriverException error) {
             if (error.exitCode == HostTools.EXIT_USAGE_ERROR) {
                 printUsage();
             }
-            exitCode = error.exitCode;
+            return error.exitCode;
+        }
+    }
+
+    /**
+     * Run the driver, or its batch mode for the command line {@code batch}.
+     *
+     * @param commandLine the subcommand and its arguments
+     */
+    public static void main(String[] commandLine) {
+        HostTools.useInstalledNativeLibrary();
+        int exitCode;
+        if (commandLine.length == 1 && commandLine[0].equals(TestDriverBatch.SUBCOMMAND)) {
+            exitCode = TestDriverBatch.serve(
+                    new FileInputStream(FileDescriptor.in),
+                    new FileOutputStream(FileDescriptor.out),
+                    HostTools.STDERR,
+                    (request, requestStdout, requestStderr) ->
+                            new FlightboxTestDriver(requestStdout, requestStderr, true).run(request));
+        } else {
+            exitCode = new FlightboxTestDriver(HostTools.STDOUT, HostTools.STDERR, false).run(Arrays.asList(commandLine));
         }
         System.exit(exitCode);
     }

@@ -266,6 +266,19 @@ executable JAR, put `Enable-Native-Access: ALL-UNNAMED` in its manifest. A later
   partial output is left in the app's storage.
 - The Android modules are configured, and their tests run, only with an Android SDK (see "Building and testing").
 
+## Interop suite duration
+
+Measured on Windows x86_64 (2026-12-08), through the interop suite of `bindings/tests`:
+
+| Builds in the interop suite | Result | Wall time |
+|---|---|---|
+| Rust and `gcc_mbedtls` (without Java) | 1227 passed | 326 s |
+| Java alone | 399 passed, 239 skipped | 557 s |
+| Java, Rust and `gcc_mbedtls` | 1614 passed | 851 s (14 min 11 s) |
+| `tox -e java_flightbox` (Java, Rust, `gcc_mbedtls`, `gcc_wolfcrypt`, plus golden cases) | 2218 passed | 1092 s (18 min 12 s) |
+
+Each Java tool call costs 0.22 to 0.28 s of JVM start-up. The full tox run exceeds 15 minutes, so a follow-up is proposed in design.md: a batch mode of the driver, handling many requests in one JVM process.
+
 ## Benchmark
 
 `./gradlew :flightbox:benchmarkChunkEncryption` (task 4.12) creates offloaded encryptors with the default options

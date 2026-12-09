@@ -120,9 +120,14 @@ fun Test.configureJvmTests(javaVersion: Int, variant: String, checkJni: Boolean)
         )
     })
     // The cryptainers made with platform randomness, for bindings/tests/test_binding_outputs_decryption.py: one
-    // subdirectory with its manifest.json per test task
+    // subdirectory with its manifest.json per test task, declared as an output so that the tests run again when it
+    // has been deleted
     System.getenv("WA_BINDING_OUTPUTS_DIR")?.takeIf { it.isNotBlank() && !checkJni }
-        ?.let { systemProperty("wa.flightbox.binding.outputs.dir", File(it, "jvm-$name").absolutePath) }
+        ?.let { File(it, "jvm-$name").absoluteFile }
+        ?.let { outputsDirectory ->
+            systemProperty("wa.flightbox.binding.outputs.dir", outputsDirectory.path)
+            outputs.dir(outputsDirectory).withPropertyName("bindingOutputs")
+        }
     maxHeapSize = "1g"
     if (javaVersion >= 17) {
         jvmArgs("--enable-native-access=ALL-UNNAMED")

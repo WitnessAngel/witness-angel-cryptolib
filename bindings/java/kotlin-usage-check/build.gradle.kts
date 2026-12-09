@@ -54,9 +54,14 @@ tasks.test {
     inputs.files(readme, example).withPropertyName("readmeAndExample")
     systemProperty("wa.flightbox.readme", readme.absolutePath)
     systemProperty("wa.flightbox.readme.example", example.absolutePath)
-    // Its own subdirectory, emptied by the test, with its manifest.json, as the flightbox module does
+    // Its own subdirectory, emptied by the test, with its manifest.json, as the flightbox module does, declared as an
+    // output so that the test runs again when it has been deleted
     System.getenv("WA_BINDING_OUTPUTS_DIR")?.takeIf { it.isNotBlank() }
-        ?.let { systemProperty("wa.flightbox.binding.outputs.dir", File(it, "jvm-kotlin-usage-check").absolutePath) }
+        ?.let { File(it, "jvm-kotlin-usage-check").absoluteFile }
+        ?.let { outputsDirectory ->
+            systemProperty("wa.flightbox.binding.outputs.dir", outputsDirectory.path)
+            outputs.dir(outputsDirectory).withPropertyName("bindingOutputs")
+        }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     testLogging {
         events("failed", "skipped")

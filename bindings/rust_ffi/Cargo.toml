@@ -36,9 +36,10 @@ all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
 # The release profile of the Rust workspace (design D9), except that panics unwind, so that both edges can catch them
-# and report the internal error; the build script of wa_flightbox_ffi refuses any other panic strategy
+# and report the internal error (the build script of wa_flightbox_ffi refuses any other panic strategy), and that the
+# optimization level is 3 rather than "s": the benchmark of task 4.12 found about twice the throughput for a fifth more size
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "unwind"

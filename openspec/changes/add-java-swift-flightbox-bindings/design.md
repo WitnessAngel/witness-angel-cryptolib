@@ -906,6 +906,35 @@ The tests of `src/portableTest/java` are also the instrumented tests of `android
 - On API 36, an `adb pull` run right after the release activity had logged its result got an empty cryptainer file and no manifest; the same pull a few seconds later got both files whole. The activity closes its streams without `sync()`, so the emulator's external storage layer may lag. Any automation should wait for, or poll, the manifest.
 - Under Git Bash, device paths given to `adb` need `MSYS_NO_PATHCONV=1`, or they are rewritten into Windows paths.
 
+### Implementation notes of the Java host tools (2026-12-08)
+
+These notes cover tasks 6.1 to 6.4 and 7.1, done on Windows x86_64 (AMD Ryzen 7 7700X), the interop suite being run by Python 3.11 with the start scripts on Temurin JDK 25.0.5.1.
+
+**The support module (tasks 6.1 and 6.2).**
+- `build-info` may list its `subcommands`; `CBuild.has_subcommand` and `skip_unless_subcommand` read the list, absent meaning all, and `run_driver` skips the running test for a build lacking the subcommand it is given, so no test needed changing.
+- On Windows, the discovery tries `NAME.exe`, then `NAME.bat`, then `NAME`: the installation of the Java tools holds a POSIX start script without extension beside each `.bat`, which Windows cannot run.
+- `test_c_flightbox_interop_support.py` checks the module itself with batch files and fake builds. It is marked `without_builds`, which the autouse fixture of `conftest.py` lets run when `WA_FLIGHTBOX_C_BUILD_DIR` is empty.
+- With the Rust host tools and a fresh `gcc_mbedtls` C build, the suite gave 1227 passed and 22 skipped, as with the support module of the base commit.
+
+**The tools (task 6.3).**
+- They are a port of the Rust host tools (`wa_flightbox_host_tools`) over the wrapper and the test-support module: the driver offers `build-info`, `load-profile` and `encrypt-cryptainer`, and reports `"implementation": "java"`, `RUSTCRYPTO` and the subcommand list; `build-info` fails when the library of the installation is not a test-support build. `encrypt-cryptainer` uses `FlightboxTestSupport.createDeterministic*`, so it gives no `random_call_count`, which no test reads.
+- The CLI keeps the Rust tool's rules and messages: the payload file is written first, outputs that are inputs are refused (`Files.isSameFile`), `--force` writes temporary siblings and renames them with `ATOMIC_MOVE` (`MoveFileEx` with `MOVEFILE_REPLACE_EXISTING` on Windows), the previous payload being moved aside and put back on failure. Each output is synchronized (`FileChannel.force(true)`) before its rename, the directory is not, and no rename is written through, as in the Rust tool of this branch.
+- The tools find the native library in the `lib` directory of their installation, unless the system property `org.witnessangel.flightbox.library.path` is given through `JAVA_OPTS`. The start scripts run the JVM of `JAVA_HOME`: with a Java 8 runtime first on the `PATH` and no `JAVA_HOME`, they fail with `UnsupportedClassVersionError`.
+- `:flightbox-host-tools:check` runs unit tests of the naming and parsing rules, and tests of the installed start scripts on JDK 11 (whose JVM ignores `--enable-native-access` through `-XX:+IgnoreUnrecognizedVMOptions`, with nothing printed on stderr).
+- **Finding: non-ASCII arguments on Windows.** The `java` launcher of Windows takes its arguments from the ANSI code page (`main`, not `wmain`), and `ProcessHandle.Info.commandLine()` is empty for the current process on Windows (checked on JDK 11 and 25), so a name outside the code page reaches the tools with `?` in place of its characters: `test_non_ascii_paths` failed for the Java build. The support module skips that test for the Java tools on Windows only (`JAVA_ON_WINDOWS_UNSUPPORTED_TESTS`), and the wrapper is not concerned, its paths being Java strings. The names within the code page, such as `é`, pass.
+
+**Task 6.4: the duration of the suite.** JVM start-up costs about 0.22 to 0.28 s per call of a start script, less than the estimate of D16.
+- The Java build alone: 399 passed, 239 skipped, in 557 s (the skips being the primitive tests, parity, and the CLI tests of other platforms or of the C CLI only).
+- The Rust host tools and a `gcc_mbedtls` C build: 326 s.
+- The Java tools with these two builds: 1614 passed, 243 skipped, in 851 s (14 min 11 s). The Java build adds 525 s, about its time alone, and the parity tests between the three builds passed, the primitive tests being skipped for the Java build only.
+
+That run stays just below the 15 minutes of D16, on a fast desktop machine. In `tox -e java_flightbox`, with the `gcc_wolfcrypt` C build as a fourth build, the golden cases and the decryption checks, the pytest run took 1092 s (18 min 12 s, 2218 tests passed), beyond the 15 minutes. The follow-up proposed is a batch mode of the driver protocol (one process running many `load-profile` and `encrypt-cryptainer` requests), which would remove the JVM start-up from every call but the first; a slower CI machine would cross the limit even with a single C build. The figures are to be copied into `bindings/java/README.md`, which another task is writing.
+
+**Task 7.1.** `bindings/java/build_and_test_java_bindings.sh` runs steps 1 to 6 of D17 (the golden case freshness check being run by the tox environment with the decryption check and the interop suite), in `bindings/java/build` by default, and writes `interop_build_dirs.txt` with the Java tools, the Rust host tools it builds and the C builds of `WA_C_BUILD_ROOT` that exist.
+- The decryption check reads one `manifest.json` per directory, and the Gradle test tasks write one directory each (`jvm-test`, `jvm-testOnJdk25`, `jvm-testWithReleaseLibrary`, `jvm-kotlin-usage-check`), so the tox environment runs it once per directory.
+- The script empties `binding_outputs` before Gradle runs; the test tasks therefore declare their directory as an output, without which a second run with unchanged inputs would find them up to date and write nothing. Checked with `:kotlin-usage-check:test`: up to date while its directory exists, run again once it is deleted.
+- `tox -e java_flightbox` passed on Windows (2026-12-09), in Git Bash with tox 4 provisioned by `uvx`, the header check run with cbindgen 0.29.4, and the two C builds of `WA_C_BUILD_ROOT`: the four directories of outputs decrypted, and 2215 passed and 253 skipped in the golden cases and the interop suite. That run took about 14 hours of wall time, over a night, while the first run took 1092 s, and no driver call reached its 600 s timeout, so the machine was most likely suspended; the first run gives the duration. Linux was not tried: WSL has no JDK here.
+
 ## Risks / Trade-offs
 
 - **R1** [The Rust library's API changes while `add-rust-flightbox-encryptor` is open] → The binding core uses only the public API listed in Context, and task 1.1 re-reads it when implementation starts. A compile failure is the detection.

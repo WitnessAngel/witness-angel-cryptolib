@@ -288,31 +288,35 @@ MiB/s, on Windows 11 with an AMD Ryzen 7 7700X, on 2026-12-08, JDK 25 (JDK 11 ga
 The Rust columns are those of `cargo bench --bench chunk_encryption_overhead` in `bindings/rust_ffi/` (task 3.11),
 run the same day: the Rust library directly, and the binding core reading the chunk in place.
 
-With the release profile of the native layer (`opt-level = "s"`):
+The release profile of the native layer has `opt-level = 3` since 2026-12-09. Figures of the Java wrapper with it
+(JDK 25, rebuilt libraries, same machine; the Rust columns are those measured at `opt-level = 3` on 2026-12-08):
 
 | Profile | Chunk | Java `byte[]` | Java direct `ByteBuffer` | Rust library | Rust binding core, in place |
 |---|---|---|---|---|---|
-| `empty_plaintext_signatures` (one `AES_CBC` layer) | 4 KiB | 388.2 | 390.1 | 536.7 | 530.7 |
+| `empty_plaintext_signatures` (one `AES_CBC` layer) | 4 KiB | 698.2 | 715.7 | 794.2 | 790.3 |
+| | 64 KiB | 735.3 | 752.8 | 797.6 | 791.2 |
+| | 1 MiB | 738.8 | 750.5 | 795.0 | 777.9 |
+| `nested_all_layer_kinds` | 4 KiB | 464.5 | 462.9 | 498.4 | 489.3 |
+| | 64 KiB | 472.7 | 479.7 | 499.9 | 489.2 |
+| | 1 MiB | 466.8 | 471.2 | 498.5 | 491.2 |
+
+At 64 KiB, the wrapper costs 6 to 8 % against the Rust library, of which 1 to 2 % is the binding core: the JNI
+calls, the copy of each output into a new Java array, and for `byte[]` chunks the copy into the native scratch
+buffer.
+
+Before that date the profile was `opt-level = "s"`, and the figures of 2026-12-08 were these:
+
+| Profile | Chunk | Java `byte[]` | Java direct `ByteBuffer` | Rust library | Rust binding core, in place |
+|---|---|---|---|---|---|
+| `empty_plaintext_signatures` | 4 KiB | 388.2 | 390.1 | 536.7 | 530.7 |
 | | 64 KiB | 398.3 | 399.2 | 537.6 | 531.8 |
 | | 1 MiB | 390.8 | 399.2 | 536.6 | 529.3 |
 | `nested_all_layer_kinds` | 4 KiB | 172.4 | 173.9 | 223.6 | 222.3 |
 | | 64 KiB | 175.7 | 176.6 | 224.0 | 222.9 |
 | | 1 MiB | 174.6 | 175.7 | 223.9 | 220.4 |
 
-The gap is not the wrapper's: a DLL of the same profile, with the C ABI edge added, driven from Python through
-`ctypes` with 1 MiB chunks, gave 409.4 and 180.9 MiB/s, within 3 % of the Java figures. At `opt-level = "s"` the library compiled into the DLL is
-slower than the one compiled into the benchmark binary. At `opt-level = 3` both are faster, and agree:
-
-| Profile | Chunk | Java `byte[]` | Java direct `ByteBuffer` | Rust library | Rust binding core, in place |
-|---|---|---|---|---|---|
-| `empty_plaintext_signatures` | 4 KiB | 718.6 | 723.2 | 794.2 | 790.3 |
-| | 64 KiB | 744.0 | 756.8 | 797.6 | 791.2 |
-| | 1 MiB | 738.9 | 752.1 | 795.0 | 777.9 |
-| `nested_all_layer_kinds` | 4 KiB | 465.8 | 469.0 | 498.4 | 489.3 |
-| | 64 KiB | 477.2 | 476.9 | 499.9 | 489.2 |
-| | 1 MiB | 462.6 | 472.7 | 498.5 | 491.2 |
-
-At 64 KiB, the wrapper then costs 5 to 7 % against the Rust library, of which 1 to 2 % is the binding core: the JNI
-calls, the copy of each output into a new Java array, and for `byte[]` chunks the copy into the native scratch
-buffer. The release profile's optimization level is a choice of the native layer (design.md, implementation notes
-of the Java layer, "Task 4.12").
+The gap was not the wrapper's: a DLL of that profile, with the C ABI edge added, driven from Python through `ctypes`
+with 1 MiB chunks, gave 409.4 and 180.9 MiB/s, within 3 % of the Java figures. At `opt-level = "s"` the library
+compiled into the DLL was slower than the one compiled into the benchmark binary. The switch to `opt-level = 3`
+gave 1.9 times the throughput on one `AES_CBC` layer and 2.7 times on the nested profile. The profile's optimization
+level is a choice of the native layer (design.md, implementation notes of the Java layer, "Task 4.12").

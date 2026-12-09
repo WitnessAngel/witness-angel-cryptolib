@@ -137,21 +137,23 @@ macOS 12). Each in a release and a test-support variant; release libraries must 
 they do not depend on the directory of the checkout; `check-reproducibility` compares two builds made from two
 directories. `build_native_libraries.sh --help` lists the options.
 
-Stripped release library sizes, measured on 2026-11-23 (Rust 1.96.1, `opt-level = "s"`, LTO, one codegen unit):
+Stripped release library sizes, measured on 2026-12-09 for the Android and Windows libraries (Rust 1.96.1, `opt-level = 3`, LTO, one codegen unit; the release profile used `opt-level = "s"` until then, whose figures of 2026-11-23 are given in the last column):
 
-| Library | Release | Test-support |
-|---|---|---|
-| Android `arm64-v8a` | 766,704 bytes | 784,232 bytes |
-| Android `armeabi-v7a` | 528,588 bytes | 538,524 bytes |
-| Android `x86_64` | 876,624 bytes | 895,512 bytes |
-| Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 653,824 bytes | 675,840 bytes |
-| Desktop `linux-x86_64` | 855,904 bytes | 874,168 bytes |
-| Apple `aarch64-apple-ios`, static archive built off a Mac, never linked | 6,036,296 bytes (`__text` of the crate object: 328,960) | 6,042,176 bytes |
-| Apple `aarch64-apple-ios-sim`, same | 6,022,872 bytes (327,788) | 6,028,712 bytes |
-| Apple `x86_64-apple-ios`, same | 5,938,528 bytes (412,332) | 5,943,672 bytes |
-| Apple `aarch64-apple-darwin`, same | 5,966,984 bytes (314,716) | 5,972,776 bytes |
-| Apple `x86_64-apple-darwin`, same | 5,996,152 bytes (412,642) | 6,001,504 bytes |
-| C library, Android `arm64-v8a`, for comparison | 189,960 bytes | |
+| Library | Release | Test-support | Release at `opt-level = "s"` |
+|---|---|---|---|
+| Android `arm64-v8a` | 856,000 bytes | 873,072 bytes | 766,704 bytes |
+| Android `armeabi-v7a` | 592,628 bytes | 602,628 bytes | 528,588 bytes |
+| Android `x86_64` | 978,880 bytes | 998,752 bytes | 876,624 bytes |
+| Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 793,088 bytes | 821,760 bytes | 653,824 bytes |
+| Desktop `linux-x86_64`, not measured again at `opt-level = 3` | | | 855,904 bytes (test-support 874,168) |
+| Apple `aarch64-apple-ios`, static archive built off a Mac, never linked | 6,036,296 bytes (`__text` of the crate object: 328,960) | 6,042,176 bytes | not measured again at `opt-level = 3` |
+| Apple `aarch64-apple-ios-sim`, same | 6,022,872 bytes (327,788) | 6,028,712 bytes | not measured again at `opt-level = 3` |
+| Apple `x86_64-apple-ios`, same | 5,938,528 bytes (412,332) | 5,943,672 bytes | not measured again at `opt-level = 3` |
+| Apple `aarch64-apple-darwin`, same | 5,966,984 bytes (314,716) | 5,972,776 bytes | not measured again at `opt-level = 3` |
+| Apple `x86_64-apple-darwin`, same | 5,996,152 bytes (412,642) | 6,001,504 bytes | not measured again at `opt-level = 3` |
+| C library, Android `arm64-v8a`, for comparison | 189,960 bytes | | |
+
+The Android libraries grew by 11 to 12 %, the Windows DLL by 21 % (653,824 to 793,088 bytes). The Linux and Apple figures are those measured at `opt-level = "s"` and are not re-measured here: the Linux library was built in WSL and the Apple archives on another day, and both are to be rebuilt with the new profile.
 
 The C library figure is a stripped shared library of `reimplementations/c-language/` with Mbed TLS 3.6.8 and
 mlkem-native (`MinSizeRel`), without JNI glue or operating-system hooks.

@@ -279,6 +279,16 @@ Measured on Windows x86_64 (2026-12-08), through the interop suite of `bindings/
 
 Each Java tool call costs 0.22 to 0.28 s of JVM start-up. The full tox run exceeds 15 minutes, so a follow-up is proposed in design.md: a batch mode of the driver, handling many requests in one JVM process.
 
+With the batch mode of the Java driver (task 6.5, one JVM process for many driver calls), same machine:
+
+| Run | Before | With batch mode |
+|---|---|---|
+| Java build alone | 557 s | 131 s |
+| Java, Rust and `gcc_mbedtls` | 851 s | 357 s |
+| tox golden cases and interop step, 4 builds | 1092 s | 473 s |
+
+The whole `tox -e java_flightbox` run is estimated at about 11 minutes (not measured end to end). The encrypt-file CLI still starts one JVM per run.
+
 ## Benchmark
 
 `./gradlew :flightbox:benchmarkChunkEncryption` (task 4.12) creates offloaded encryptors with the default options

@@ -170,11 +170,9 @@ The build SHALL fail when an alignment check of the packaged libraries fails.
 ### Requirement: Java host tools in the interop suite
 The Java wrapper SHALL come with two host tools, built over a test build of the native library and runnable on Linux, macOS and Windows, that follow the command-line protocol of the C and Rust tools:
 - `wa_flightbox_encrypt_file_cli`, with the arguments, outputs, exit codes and file rules of the C tool;
-- `wa_flightbox_test_driver`, with the subcommands `build-info`, `load-profile` and `encrypt-cryptainer`, whose `build-info` reports the implementation `java`, the backend, both document formats and the list of subcommands it offers, and with a batch mode, the subcommand `batch`, which that list also names.
+- `wa_flightbox_test_driver`, with the subcommands `build-info`, `load-profile` and `encrypt-cryptainer`, whose `build-info` reports the implementation `java`, the backend, both document formats and the list of subcommands it offers.
 
-In the batch mode, one process SHALL run the requests read from its standard input one after the other, each request being the command line of one run of the driver, and SHALL write for each a response holding the exit code, the standard output and the standard error that a single run of that command line gives, byte for byte, with the same files written.
-
-The pytest interop suite SHALL drive these tools like the C and Rust builds, skipping for a build only the tests that need a subcommand the build does not list. It SHALL run the driver calls of a build listing `batch` through one batch process, and those of the other builds through one process per call, with the same test results. With the Java tools among the builds given, the cryptainer, validation and CLI file tests SHALL run against them, and the parity tests SHALL compare their outputs with those of the other builds.
+The pytest interop suite SHALL drive these tools like the C and Rust builds, skipping for a build only the tests that need a subcommand the build does not list. With the Java tools among the builds given, the cryptainer, validation and CLI file tests SHALL run against them, and the parity tests SHALL compare their outputs with those of the other builds.
 
 #### Scenario: Interop suite over the Java tools
 - **WHEN** the interop suite runs with the Java tools' build directory listed
@@ -183,6 +181,11 @@ The pytest interop suite SHALL drive these tools like the C and Rust builds, ski
 #### Scenario: Parity with the Rust and C builds
 - **WHEN** the parity tests run with the Java tools and a Rust or C build listed
 - **THEN** every cryptainer and payload file of the Java tools is byte-identical to that of the other builds
+
+### Requirement: Batch mode of the Java test driver
+The Java test driver SHALL offer a batch mode, the subcommand `batch` listed by its `build-info`, in which one process runs the requests read from its standard input, each the command line of one driver run, and answers each with the exit code, standard output and standard error of a single run, byte for byte.
+
+The interop suite SHALL use it for the builds listing `batch`, and one process per call for the others.
 
 #### Scenario: Batch mode of the Java driver
 - **WHEN** the same driver command lines, usage errors and failures included, are run as requests of one batch process and as single runs

@@ -17,18 +17,26 @@ of JAVA_HOME, as <tool>.bat on Windows). Each build reports its implementation (
 "go" or "java"), its crypto backend, its document formats, its target architecture ("native" when it does not say)
 and the driver subcommands it offers (all of them when it does not say), through the "build-info" driver subcommand.
 A test needing a subcommand that a build does not offer is skipped for that build (the Java driver offers only
-build-info, load-profile and encrypt-cryptainer). Every test is skipped when no build is given.
+build-info, load-profile and encrypt-cryptainer). A driver listing the "batch" subcommand (the Java one) runs all
+the calls of a build after its build-info in one process, kept for the session, whose responses are those of single
+runs (DriverBatchProcess); WA_FLIGHTBOX_NO_BATCH=1 runs one process per call instead. Every test is skipped when no
+build is given.
 
 Run from the repository root, e.g.:
     WA_FLIGHTBOX_C_BUILD_DIR=build_mbedtls:build_wolfcrypt pytest reimplementations/c-language/tests/interop
 """
 
+import atexit
 import json
 import os
+import queue
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import weakref
 from functools import lru_cache
 from pathlib import Path
 
@@ -60,6 +68,13 @@ MAXIMUM_INLINE_BYTES_ARGUMENTS_LENGTH = 8 * 1024
 
 NODE_ENVIRONMENT_VARIABLE = "WA_FLIGHTBOX_NODE"
 
+# The driver subcommand running many calls in one process (DriverBatchProcess), and the variable disabling its use
+BATCH_SUBCOMMAND = "batch"
+NO_BATCH_ENVIRONMENT_VARIABLE = "WA_FLIGHTBOX_NO_BATCH"
+
+# Seconds given to a driver call or a CLI run
+TOOL_TIMEOUT = 600
+
 # Tests skipped for the wasm32-wasip1 builds, by test function name, with the reason: WASI has no device and inode
 # numbers in stable Rust, so these builds compare lexically normalized absolute paths to detect an output being an
 # input, and do not see through hard links or symbolic links
@@ -75,9 +90,158 @@ JAVA_ON_WINDOWS_UNSUPPORTED_TESTS = {
 }
 
 
+# The batch processes of the session, stopped at its end
+_BATCH_PROCESSES = weakref.WeakSet()
+
+
+@atexit.register
+def _stop_batch_processes():
+    for batch_process in list(_BATCH_PROCESSES):
+        batch_process.stop()
+
+
+def _kill_process_tree(process):
+    """Kill a process and its children: on Windows, the start script run by cmd.exe and its java process."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=60)
+    process.kill()
+
+
+def _read_exactly(stream, length) -> bytes:
+    chunks = []
+    while length:
+        chunk = stream.read(length)
+        if not chunk:
+            raise EOFError
+        chunks.append(chunk)
+        length -= len(chunk)
+    return b"".join(chunks)
+
+
+class DriverBatchProcess:
+    """A driver running in batch mode ("<driver> batch"), which runs driver calls one after the other in one process,
+    giving each the exit code, stdout and stderr of a single run. Requests and responses are framed by 32-bit
+    big-endian integers:
+
+        request   argument count N, then N times: byte length, UTF-8 bytes of the argument
+        response  exit code, byte length of stdout, stdout, byte length of stderr, stderr
+
+    The process ends when its standard input is closed: by stop(), at the end of the Python process at the latest. It
+    is started again by a call once it has ended, or once the current directory has changed (the process resolving
+    relative paths against its own). A process that does not respond in time is killed, the call raising
+    subprocess.TimeoutExpired as a single run does; one ending without responding makes the call raise RuntimeError
+    with its exit code and standard error, the next call starting another."""
+
+    def __init__(self, driver_command):
+        self.command = [*driver_command, BATCH_SUBCOMMAND]
+        self.start_count = 0
+        self._lock = threading.Lock()
+        self._process = None
+        self._responses = None
+        self._stderr_file = None
+        self._working_dir = None
+        _BATCH_PROCESSES.add(self)
+
+    @property
+    def pid(self):
+        """The process identifier of the running process, None when there is none."""
+        return None if self._process is None else self._process.pid
+
+    def _start(self):
+        self._stderr_file = tempfile.TemporaryFile()
+        self._working_dir = os.getcwd()
+        self._process = subprocess.Popen(
+            self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr_file
+        )
+        # The responses are read by a thread, so that a call can time out on any platform
+        self._responses = queue.Queue()
+        reader = threading.Thread(
+            target=self._read_responses, args=(self._process.stdout, self._responses), daemon=True
+        )
+        reader.start()
+        self.start_count += 1
+
+    @staticmethod
+    def _read_responses(stream, responses):
+        """Put each response read from stream in responses, then None once the stream ends or breaks."""
+        try:
+            while True:
+                (exit_code,) = struct.unpack(">i", _read_exactly(stream, 4))
+                stdout = _read_exactly(stream, struct.unpack(">I", _read_exactly(stream, 4))[0])
+                stderr = _read_exactly(stream, struct.unpack(">I", _read_exactly(stream, 4))[0])
+                responses.put((exit_code, stdout, stderr))
+        except (EOFError, OSError, ValueError):
+            responses.put(None)
+
+    def _read_stderr(self) -> str:
+        try:
+            self._stderr_file.seek(0)
+            return self._stderr_file.read().decode(errors="replace")
+        except (OSError, ValueError):
+            return ""
+
+    def stop(self, kill=False):
+        """End the running process, if any: close its standard input and wait for its end, or kill it."""
+        process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        if not kill:
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                kill = True
+        if kill:
+            _kill_process_tree(process)
+            process.wait(timeout=60)
+        self._stderr_file.close()
+
+    @staticmethod
+    def encode_request(arguments) -> bytes:
+        parts = [struct.pack(">I", len(arguments))]
+        for argument in arguments:
+            data = str(argument).encode("utf-8")
+            parts += [struct.pack(">I", len(data)), data]
+        return b"".join(parts)
+
+    def run(self, arguments, timeout=TOOL_TIMEOUT) -> tuple:
+        """(exit code, stdout, stderr) of a driver call with these command line arguments (strings)."""
+        request = self.encode_request(arguments)
+        with self._lock:
+            if self._process is not None and (self._process.poll() is not None or os.getcwd() != self._working_dir):
+                self.stop()
+            if self._process is None:
+                self._start()
+            try:
+                self._process.stdin.write(request)
+                self._process.stdin.flush()
+            except OSError:
+                pass  # The process has ended, and so have its responses
+            try:
+                response = self._responses.get(timeout=timeout)
+            except queue.Empty:
+                self.stop(kill=True)
+                raise subprocess.TimeoutExpired([*self.command, *arguments], timeout) from None
+            if response is None:
+                stderr = self._read_stderr()
+                process = self._process
+                self.stop(kill=True)
+                raise RuntimeError(
+                    "the driver batch process %s ended without responding to %s (exit code %s): %s"
+                    % (self.command, list(arguments[:3]), process.returncode, stderr)
+                )
+            return response
+
+
 class CBuild:
     """A build directory of the C library, or of the Rust, Go or Java tools, with its tools, implementation ("c",
     "rust", "go" or "java"), crypto backend, enabled document formats and driver subcommands."""
+
+    # The process running the driver calls of a build offering the batch mode, started by the first of them
+    _batch_process = None
 
     def __init__(self, build_dir: Path):
         self.build_dir = build_dir
@@ -152,6 +316,21 @@ class CBuild:
             pytest.skip("%s build: no %s driver subcommand" % (self.implementation, subcommand))
 
     @property
+    def offers_batch_mode(self) -> bool:
+        """Whether the driver lists the batch subcommand: the C, Rust and Go drivers, which do not list their
+        subcommands, have none."""
+        return self.subcommands is not None and BATCH_SUBCOMMAND in self.subcommands
+
+    def _uses_batch_mode(self, command_arguments) -> bool:
+        """Whether a driver call goes to the batch process: not when disabled, nor for a call reading the standard
+        input ("-"), which carries the requests of that process."""
+        return (
+            self.offers_batch_mode
+            and os.environ.get(NO_BATCH_ENVIRONMENT_VARIABLE, "") in ("", "0")
+            and "-" not in command_arguments
+        )
+
+    @property
     def is_c_implementation(self):
         return self.implementation == "c"
 
@@ -167,14 +346,23 @@ class CBuild:
 
         Arguments are strings (short hex ones included) or paths; bytes are passed in hex, or through temporary
         files ("@FILE") beyond the command line limits: what may be long is to be given as bytes. The running test is
-        skipped when the driver does not offer the subcommand."""
+        skipped when the driver does not offer the subcommand. A driver offering the batch mode runs the call in its
+        batch process, with the same result."""
         self.skip_unless_subcommand(str(arguments[0]))
         self._skip_if_unsupported()
         with tempfile.TemporaryDirectory() as temporary_dir:
-            command = [*self.driver_command, *self.get_driver_command_arguments(arguments, temporary_dir)]
-            process = subprocess.run(command, capture_output=True, timeout=600)
-        assert process.returncode == 0, (arguments[:3], process.returncode, process.stderr.decode(errors="replace"))
-        return json.loads(process.stdout)
+            command_arguments = self.get_driver_command_arguments(arguments, temporary_dir)
+            if self._uses_batch_mode(command_arguments):
+                if self._batch_process is None:
+                    self._batch_process = DriverBatchProcess(self.driver_command)
+                returncode, stdout, stderr = self._batch_process.run(command_arguments, timeout=TOOL_TIMEOUT)
+            else:
+                process = subprocess.run(
+                    [*self.driver_command, *command_arguments], capture_output=True, timeout=TOOL_TIMEOUT
+                )
+                returncode, stdout, stderr = process.returncode, process.stdout, process.stderr
+        assert returncode == 0, (arguments[:3], returncode, stderr.decode(errors="replace"))
+        return json.loads(stdout)
 
     @staticmethod
     def get_driver_command_arguments(arguments, temporary_dir) -> list:
@@ -197,7 +385,11 @@ class CBuild:
     def run_cli(self, *arguments, cwd=None, input_bytes=None) -> subprocess.CompletedProcess:
         self._skip_if_unsupported()
         return subprocess.run(
-            [*self.cli_command, *map(str, arguments)], capture_output=True, cwd=cwd, input=input_bytes, timeout=600
+            [*self.cli_command, *map(str, arguments)],
+            capture_output=True,
+            cwd=cwd,
+            input=input_bytes,
+            timeout=TOOL_TIMEOUT,
         )
 
     def __repr__(self):

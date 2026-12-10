@@ -190,12 +190,17 @@ Development
   run against a `wasm32-wasip1` build of the Rust host tools (`tox -e typescript_flightbox`, CI job
   `typescript-flightbox`)
 * Add Java and Swift bindings over the Rust flightbox library (`bindings/`, see its README.md): one native library
-  (`bindings/rust_ffi/`, the Rust library with its RustCrypto backend) with a JNI edge for the Java wrapper (Android
-  AAR and desktop natives, `bindings/java/`) and a C ABI edge for the Swift package `WAFlightbox` (iOS 15 and
-  macOS 12, XCFramework, privacy manifest, `bindings/swift/`); platform randomness only, outputs produced by each
-  call, errors carrying the status names and locations of the C library, panics contained at the boundary; replayed
-  against the shared golden cases, with the cryptainers decrypted by wacryptolib, and the Java host tools joining the
-  interop tests (`tox -e swift_flightbox`, CI job `swift-flightbox`)
+  (`bindings/rust_ffi/`, the Rust library with its RustCrypto backend, built with `opt-level = 3`) with a JNI edge
+  for the Java wrapper and a C ABI edge for the Swift package `WAFlightbox` (iOS 15 and macOS 12, XCFramework,
+  privacy manifest, `bindings/swift/`); platform randomness only, outputs produced by each call, errors carrying the
+  status names and locations of the C library, panics contained at the boundary. The Java wrapper
+  (`bindings/java/`, Java 11 class files, usable from Kotlin through JSpecify nullness) is delivered as a JAR with
+  desktop natives and as an Android AAR (API 24 and later, 16 KB aligned libraries, R8 rules); its host tools
+  (`wa_flightbox_test_driver`, with a batch mode that runs many requests in one JVM, and
+  `wa_flightbox_encrypt_file_cli`) join the interop tests. Replayed against the shared golden cases, with the
+  cryptainers decrypted by wacryptolib (`tox -e java_flightbox` and `tox -e swift_flightbox`, CI job
+  `swift-flightbox`, the Java CI jobs being still to add). The Java desktop part has so far been verified on
+  Windows only, and the Swift tests on Linux only, not yet on Apple platforms
 * Add a Go flightbox encryptor for Linux hosts and single-board computers (`reimplementations/go/`, see its
   README.md), with the feature set of the C and Rust ones: a pure-Go module (no cgo, Go 1.26 or later) over the
   standard library's crypto, `golang.org/x/crypto` for ChaCha20 and Poly1305 and `filippo.io/bigmod` for raw RSA;

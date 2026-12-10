@@ -1,15 +1,15 @@
 # Bindings over the Rust flightbox library
 
-Apart from the Go reimplementation, languages other than C and Rust create cryptainers through a binding to the
+Apart from Python (wacryptolib), C, Rust and Go, languages create cryptainers through a binding to the
 Rust library of `reimplementations/rust/`, rather than through their own copy of the algorithm. Each binding wraps
 the library's public API unchanged and is tested against the same shared fixtures, so that every binding produces
 the bytes of the Rust library and its outputs are decrypted by wacryptolib.
 
 | Binding | Directory | Mechanism | Status |
 |---|---|---|---|
-| TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`) |
-| Java and Kotlin (Android, desktop and server JVMs) | [`java/`](java/README.md), over [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Java wrapper over the JNI edge of a native library over the Rust library, packaged as an Android archive and a JAR with desktop natives | built and tested on Windows x86_64 and on Android emulators (API 24 and a 16 KB page API 36); desktop tested on Windows x86_64 only (OpenSpec change `add-java-swift-flightbox-bindings`) |
-| Swift (iOS, macOS) | [`swift/`](swift/README.md) | a Swift layer over the C ABI of `rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux; the Apple packaging and the macOS and iOS tests are written but have never been run (OpenSpec change `add-java-swift-flightbox-bindings`) |
+| TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`, archived as `openspec/changes/archive/2026-12-10-add-typescript-flightbox-wasm-bindings`; main specs `rust-flightbox-wasm` and `typescript-flightbox-bindings`) |
+| Java and Kotlin (Android, desktop and server JVMs) | [`java/`](java/README.md), over [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Java wrapper over the JNI edge of a native library over the Rust library, packaged as an Android archive and a JAR with desktop natives | built and tested on Windows x86_64 and Linux x86_64 (WSL), on Android emulators (API 24, API 36 with 16 KB pages) and on one arm64 phone (Fairphone FP3, Android 13); macOS and linux-aarch64 not run (OpenSpec change `add-java-swift-flightbox-bindings`) |
+| Swift (iOS, macOS) | [`swift/`](swift/README.md), over [`rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Swift layer over the C ABI of `rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux; the Apple packaging and the macOS and iOS tests are written but have never been run (OpenSpec change `add-java-swift-flightbox-bindings`) |
 
 The encryptor specification describes each binding in its subsection "Bindings over the Rust library"
 (`docs/flightbox_specifications/flightbox_encryptor_specification.md`).
@@ -22,12 +22,14 @@ Every binding follows these rules, so that they can be compared and tested in th
   returns the rest of the payload ciphertext and the cryptainer document. The binding holds no file or stream of the
   caller, apart from optional helpers of its language (such as a file helper) built on top of these calls.
 - **Randomness comes from the operating system or the platform**, through the binding's random source (for
-  instance `crypto.getRandomValues` in JavaScript). A deterministic generator exists only in a test build, behind
+  instance `crypto.getRandomValues` in JavaScript); callers cannot supply their own randomness (no caller-supplied
+  source, design Open Question 9). A deterministic generator exists only in a test build, behind
   the cargo feature `test-support`, which is off by default; each binding's release checks prove that its release
   artifact does not contain it.
 - **Errors carry the status names of section 5.5** of the encryptor specification ("Error categories"), such as
   `WA_STATUS_INVALID_PROFILE`, with the library's description and error location. Each binding maps every error
-  category of the library, and fails to build when the library adds one.
+  category of the library. The TypeScript binding fails to build when the library adds one; the native layer
+  (`rust_ffi/`) fails its build or its tests (a unit test of `status.rs`).
 - **The golden cases** of `golden_cases/cases.json` are reproduced byte for byte by every binding, in every
   runtime it supports, with the test build's deterministic generator.
 - **The locked crate versions** shared with `reimplementations/rust/Cargo.lock` are the same: a binding with its

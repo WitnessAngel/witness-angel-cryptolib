@@ -15,7 +15,7 @@ GPL-2.0-or-later like the repository, and an app that links it is a combined wor
 
 | Part | State |
 |---|---|
-| `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08): JDK 11, JDK 25, `-Xcheck:jni`, and the release library |
+| `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08) and on Linux x86_64 (WSL, 2026-12-10): JDK 11, JDK 25, `-Xcheck:jni`, and the release library |
 | `flightbox-android` (the AAR) | built, with Android lint and the 16 KB alignment check; run in the R8 release build of `android-test-app` |
 | `kotlin-usage-check` | the Kotlin example below, compiled with warnings as errors and run, and the nullness check |
 | `android-test-app` | the instrumented tests pass on API 24 and on an API 36 16 KB page emulator (2026-12-08), driven by hand with `adb`, and the R8 release build creates a cryptainer on both |
@@ -302,6 +302,8 @@ With the batch mode of the Java driver (task 6.5, one JVM process for many drive
 | tox golden cases and interop step, 4 builds | 1092 s | 473 s |
 
 The whole `tox -e java_flightbox` run was then measured end to end (Windows x86_64, 2026-12-10, with the opt-level 3 library): 596 s wall time (9 min 56 s), made of 13 s of set-up, 86 s of the Rust tests and native build checks, 31 s of the golden cases and decryption checks and 460 s of the interop suite (2221 passed, 253 skipped, 458 s of pytest), under the 15 minutes. The encrypt-file CLI still starts one JVM per run.
+
+On Linux x86_64 (WSL2 Ubuntu 24.04, 16 cores, JAVA_HOME on Temurin 25, JDK 11 and 21 found by Gradle) the run took 895 s (about 15 minutes) with the Java and Rust tools only, no C build: 30 s of set-up, 181 s for the Rust tests, native build and Gradle checks, 116 s for the golden cases and decryption checks, and 568 s for the interop suite (1021 passed, 237 skipped, the C-only tests having no C build). The build directory and the Cargo target directory were in the WSL home, the repository being on a slow `/mnt` drive.
 
 ## Benchmark
 

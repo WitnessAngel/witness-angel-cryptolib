@@ -121,8 +121,9 @@
 
 ## 7. tox, CI and device checks
 
-- [ ] 7.1 Add the tox environment `java_flightbox` running the steps of design D17; verified by `tox -e java_flightbox` passing on Linux and on Windows
-  - _Passes on Windows (2026-12-10): `tox -e java_flightbox` OK in 596 s, interop 2221 passed and 253 skipped. Not ticked: the Linux run is still to be done._
+- [x] 7.1 Add the tox environment `java_flightbox` running the steps of design D17; verified by `tox -e java_flightbox` passing on Linux and on Windows
+  - _Passes on Windows (2026-12-10): `tox -e java_flightbox` OK in 596 s, interop 2221 passed and 253 skipped._
+  - _Passes on Linux x86_64 (WSL2 Ubuntu 24.04, 2026-12-10): `tox -e java_flightbox` OK in 895 s, JAVA_HOME on Temurin 25.0.5, JDK 11.0.33 and 21.0.13 found by Gradle, no C build so the interop suite is 1021 passed and 237 skipped, the 4 binding output directories decrypted by wacryptolib (4 passed each); no change was needed in the bindings, the build script or the interop support. The JDK 21 is needed by the Kotlin check toolchain._
   - _Added, with `bindings/java/build_and_test_java_bindings.sh`; `tox -e java_flightbox` passed on Windows (2026-12-09) with the Java tools, the Rust host tools and two C builds. Not ticked: not run on Linux, WSL having no JDK here._
 - [ ] 7.2 Add the tox environment `swift_flightbox`; verified by `tox -e swift_flightbox` passing on macOS
 - [ ] 7.3 Add the CI jobs `java-flightbox`, `java-flightbox-hosts` (`ubuntu-24.04-arm`, `macos-26`, `windows-latest`) and `swift-flightbox` of design D17, with cbindgen 0.29.4, `cargo deny`, the lockfile comparison, the `unsafe` placement check, Miri, the emulator tests and the reproducibility checks; verified by all jobs passing on the change's pull request

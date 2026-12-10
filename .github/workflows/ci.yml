@@ -140,6 +140,160 @@ jobs:
       - run: python -m pip install tox
       - run: python -m tox -e typescript_flightbox
 
+  java-flightbox:  # Flightbox Java bindings over the Rust library: Rust checks, JVM tests (JDK 11, 25, -Xcheck:jni), AAR, emulators (API 24, API 36 with 16 KB pages), reproducibility (never run)
+    runs-on: ubuntu-latest
+    env:
+      WA_REQUIRE_ALL_STEPS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      # JDK 11, 21 and 25 for the Gradle toolchains, then JDK 17 last, which runs Gradle (the last one becomes JAVA_HOME)
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            11
+            21
+            25
+            17
+      # Gradle never downloads a JDK: the installations are listed for it, from the JAVA_HOME_<version>_<arch> variables
+      - name: List the JDKs for Gradle
+        shell: bash
+        run: |
+          paths=""
+          for version in 11 21 25; do
+            jdk="$(env | sed -n "s/^JAVA_HOME_${version}_[A-Za-z0-9]*=//p" | head -n 1)"
+            [ -n "$jdk" ] || { echo "JDK $version not found" >&2; exit 1; }
+            command -v cygpath >/dev/null && jdk="$(cygpath -m "$jdk")"
+            paths="${paths:+$paths,}$jdk"
+          done
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.java.installations.paths=$paths" >> "$HOME/.gradle/gradle.properties"
+          cat "$HOME/.gradle/gradle.properties"
+      # Validates the Gradle wrapper and caches the Gradle home (the dependency locks are enforced by Gradle itself)
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c  # v6.4.1
+      # The toolchains come from the rust-toolchain.toml files; nightly provides Miri, for the C ABI tests
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: bindings/rust_ffi
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: reimplementations/rust
+      - run: rustup toolchain install nightly --profile minimal --component miri
+      - run: cargo install --locked cbindgen --version 0.29.4 && cargo install --locked cargo-deny --version 0.22.0
+      - name: Rust checks of the FFI crate
+        working-directory: bindings/rust_ffi
+        run: |
+          cargo deny --all-features check
+          python ../scripts/compare_locked_crate_versions.py Cargo.lock
+          python check_unsafe_code_placement.py
+          cargo clippy --locked --all-targets --features c-abi,jni,test-support -- -D warnings
+          MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --features c-abi,test-support --test c_abi_boundary
+      # The Android SDK with platform 37 (compileSdk) and NDK r30
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd  # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-37 ndk;30.0.16248370"
+      # Hardware acceleration of the emulators
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: python -m pip install tox -r pip_requirements_export.txt  # tox, and pytest and wacryptolib's dependencies for the emulator outputs
+      # The Android and desktop libraries, in bindings/rust_ffi/build/native, for the Android modules; then task 3.10: two
+      # clean builds from different directories give identical libraries
+      - run: bash bindings/rust_ffi/build_native_libraries.sh build --android --desktop
+      - run: bash bindings/rust_ffi/build_native_libraries.sh check-reproducibility --android --desktop
+      # Rust tests, header check, desktop libraries, JVM tests (JDK 11, JDK 25, -Xcheck:jni, release library), host tools, golden cases, interop
+      - run: python -m tox -e java_flightbox
+      # The AAR (lint with NewApi as an error, alignment and release-marker checks) and the APKs of the test app
+      - run: ./gradlew --console=plain :flightbox-android:check :flightbox-android:assembleRelease :android-test-app:assembleDebug :android-test-app:assembleDebugAndroidTest :android-test-app:assembleRelease
+        working-directory: bindings/java
+      - run: unzip -l bindings/java/flightbox-android/build/outputs/aar/flightbox-android-release.aar
+      # The dependency locks are up to date: writing them again changes nothing
+      - run: ./gradlew --console=plain resolveAndLockAll --write-locks
+        working-directory: bindings/java
+      - run: git diff --exit-code -- bindings/java
+      # The test app on an API 24 emulator, then on an API 36 emulator with 16 KB pages (API 37 has no 16 KB image)
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 24
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot-save
+          script: bash bindings/java/run_android_emulator_tests.sh ${{ runner.temp }}/emulator-api24
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis_ps16k
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot-save
+          script: bash bindings/java/run_android_emulator_tests.sh ${{ runner.temp }}/emulator-api36-16k
+      # The cryptainers that both runs made are decrypted by wacryptolib
+      - name: Decrypt the cryptainers of the emulators
+        shell: bash
+        env:
+          WA_RUST_ENCRYPT_FILE_CLI: ${{ github.workspace }}/bindings/java/build/native_rust/debug/wa_flightbox_encrypt_file_cli
+        run: |
+          for outputs_dir in "$RUNNER_TEMP/emulator-api24/instrumented" "$RUNNER_TEMP/emulator-api24/r8" \
+              "$RUNNER_TEMP/emulator-api36-16k/instrumented" "$RUNNER_TEMP/emulator-api36-16k/r8"; do
+            WA_BINDING_OUTPUTS_DIR="$outputs_dir" python -m pytest bindings/tests/test_binding_outputs_decryption.py
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: java-flightbox-emulator-outputs
+          path: |
+            ${{ runner.temp }}/emulator-api24
+            ${{ runner.temp }}/emulator-api36-16k
+          if-no-files-found: ignore
+
+  java-flightbox-hosts:  # Flightbox Java bindings: host native build, JVM tests, golden cases and interop tests on each desktop platform (never run)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-26, windows-latest]
+    env:
+      WA_REQUIRE_ALL_STEPS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            11
+            21
+            25
+            17
+      - name: List the JDKs for Gradle
+        shell: bash
+        run: |
+          paths=""
+          for version in 11 21 25; do
+            jdk="$(env | sed -n "s/^JAVA_HOME_${version}_[A-Za-z0-9]*=//p" | head -n 1)"
+            [ -n "$jdk" ] || { echo "JDK $version not found" >&2; exit 1; }
+            command -v cygpath >/dev/null && jdk="$(cygpath -m "$jdk")"
+            paths="${paths:+$paths,}$jdk"
+          done
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.java.installations.paths=$paths" >> "$HOME/.gradle/gradle.properties"
+          cat "$HOME/.gradle/gradle.properties"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c  # v6.4.1
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: bindings/rust_ffi
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: reimplementations/rust
+      - run: cargo install --locked cbindgen --version 0.29.4
+      - run: python -m pip install tox
+      - run: python -m tox -e java_flightbox
+
   swift-flightbox:  # Flightbox Swift layer over the C ABI: XCFrameworks, swift test on macOS, iOS simulator tests, device link (never run)
     runs-on: macos-26
     env:
@@ -155,6 +309,9 @@ jobs:
       # The toolchain and its Apple targets come from bindings/rust_ffi/rust-toolchain.toml
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: bindings/rust_ffi
+      # The Rust host tools of the golden case and decryption checks
+      - run: rustup show active-toolchain || rustup toolchain install
+        working-directory: reimplementations/rust
       - run: python -m pip install tox
       - run: python -m tox -e swift_flightbox
       # Task 3.10: two clean builds of the Apple static libraries from different directories give identical libraries

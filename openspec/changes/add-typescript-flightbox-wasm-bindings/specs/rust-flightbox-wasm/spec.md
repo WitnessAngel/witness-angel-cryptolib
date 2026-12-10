@@ -9,29 +9,42 @@ The WebAssembly module SHALL expose the encryptor workflow of the `rust-flightbo
 - loading a device profile from WA-CBOR bytes, with given limits;
 - creating an encryptor from a loaded profile, optional metadata and options, with an inline or an offloaded payload ciphertext;
 - encrypting payload chunks of any length, including empty ones;
-- finalizing the encryptor, which yields the finished cryptainer serialized in the document format chosen at creation;
-- the lowercase cryptainer suffix of each document format and the offloaded payload suffix.
+- finalizing the encryptor, which yields the finished serialized cryptainer.
 
-It SHALL implement these by calling the public API of the Rust library with its pure-Rust crypto backend. It SHALL NOT reimplement any part of the algorithm, the codecs or the cryptographic constructions. For any input, an operation through the module SHALL:
-- accept or reject exactly what the Rust library accepts or rejects, with the same error category and error location;
-- produce the same bytes for the same randomness and clock.
+#### Scenario: Workflow through the module
+- **WHEN** a profile is loaded, an encryptor created, chunks of any length (one empty) encrypted and the encryptor finalized
+- **THEN** the finished cryptainer is returned serialized in the document format chosen at creation
 
-Both document formats SHALL be available in every build. A loaded profile SHALL be immutable and usable by any number of encryptors.
+### Requirement: Delegation to the Rust library
+The module SHALL implement these operations by calling the public API of the Rust library with its pure-Rust crypto backend, and SHALL NOT reimplement any part of the algorithm, the codecs or the cryptographic constructions. It SHALL also expose the lowercase cryptainer suffix of each document format and the offloaded payload suffix.
+
+#### Scenario: Suffixes of the formats
+- **WHEN** the module is asked for the suffix of each document format and of the offloaded payload
+- **THEN** it returns those of the Rust library
+
+### Requirement: Same verdicts and bytes as the Rust library
+For any input, an operation through the module SHALL accept or reject exactly what the Rust library accepts or rejects, with the same error category and error location, and SHALL produce the same bytes for the same randomness and clock.
 
 #### Scenario: Same verdicts as the Rust library
 - **WHEN** every device profile sample of the shared test vectors, valid or invalid, is loaded through the module and through the Rust library built for the host
 - **THEN** each is accepted by both or rejected by both, with the same error category and the same error location
+
+### Requirement: Formats and profile reuse
+Both document formats SHALL be available in every build. A loaded profile SHALL be immutable and usable by any number of encryptors.
 
 #### Scenario: Cryptainer decrypted by wacryptolib
 - **WHEN** a payload of 4099 bytes is encrypted through the module with a profile exported from the compatibility corpus, offloaded, once in each document format
 - **THEN** wacryptolib loads the cryptainer and its payload file, validates the cryptainer strictly, and decrypts the original payload with no error in the operation report
 
 ### Requirement: Outputs returned to the caller
-The module SHALL return to its caller every byte it produces, and SHALL NOT call caller-supplied JavaScript code during an operation. With an offloaded ciphertext:
-- each chunk call SHALL return the payload ciphertext bytes that became available during that call, possibly none;
-- finalization SHALL return the remaining payload ciphertext bytes and the serialized cryptainer, as two separate byte sequences.
+The module SHALL return to its caller every byte it produces, and SHALL NOT call caller-supplied JavaScript code during an operation.
 
-With an inline ciphertext, chunk calls SHALL return nothing, and finalization SHALL return the serialized cryptainer holding the ciphertext. Whatever the chunk sizes, the concatenation of the payload bytes returned by the chunk calls and by finalization SHALL be the offloaded payload ciphertext of the Rust library.
+#### Scenario: No callback into the caller
+- **WHEN** an operation runs
+- **THEN** no JavaScript code supplied by the caller is called
+
+### Requirement: Offloaded output
+With an offloaded ciphertext, each chunk call SHALL return the payload ciphertext bytes that became available during that call, possibly none, and finalization SHALL return the remaining payload ciphertext bytes and the serialized cryptainer, as two separate byte sequences. Whatever the chunk sizes, the concatenation of the payload bytes returned by the chunk calls and by finalization SHALL be the offloaded payload ciphertext of the Rust library.
 
 #### Scenario: Chunked payload output
 - **WHEN** a payload is fed in chunks of 1, 15, 16, 17 and 4099 bytes to an offloaded `AES_CBC` encryptor under deterministic randomness
@@ -39,6 +52,9 @@ With an inline ciphertext, chunk calls SHALL return nothing, and finalization SH
   - the bytes returned so far are a prefix of the payload ciphertext that the Rust library writes to its payload sink for the same randomness;
   - they are at most as long as the payload submitted so far;
   - their concatenation with what finalization returns equals that ciphertext
+
+### Requirement: Inline output
+With an inline ciphertext, chunk calls SHALL return nothing, and finalization SHALL return the serialized cryptainer holding the ciphertext.
 
 #### Scenario: Inline output
 - **WHEN** an inline encryptor is fed a 255-byte payload and finalized
@@ -87,11 +103,21 @@ A build option, disabled by default, SHALL add to the module a way to create an 
 - **THEN** they produce byte-identical cryptainers and payload ciphertexts
 
 ### Requirement: Parity through the shared golden cases
-A test build of the module SHALL reproduce every golden case of the repository's shared bindings golden cases. Each case is a device profile, a payload, a chunking, metadata, a document format, a ciphertext location, a seed and a start time, with the cryptainer and payload ciphertext of the Rust test driver. The module SHALL reproduce those bytes exactly. The golden cases SHALL cover every payload cipher, every asymmetric key cipher, Shamir shared secrets and nested symmetric layers. A check SHALL fail when a golden file differs from a fresh generation by the Rust test driver.
+A test build of the module SHALL reproduce every golden case of the repository's shared bindings golden cases. Each case is a device profile, a payload, a chunking, metadata, a document format, a ciphertext location, a seed and a start time, with the cryptainer and payload ciphertext of the Rust test driver. The module SHALL reproduce those bytes exactly.
 
 #### Scenario: Golden cases reproduced
 - **WHEN** every golden case is run through a test build of the module under Node.js
 - **THEN** every cryptainer and payload ciphertext equals the golden bytes
+
+### Requirement: Coverage of the golden cases
+The golden cases SHALL cover every payload cipher, every asymmetric key cipher, Shamir shared secrets and nested symmetric layers.
+
+#### Scenario: Cases for every construction
+- **WHEN** the golden cases are listed
+- **THEN** they include every payload cipher, every asymmetric key cipher, a Shamir shared secret and nested symmetric layers
+
+### Requirement: Freshness of the golden files
+A check SHALL fail when a golden file differs from a fresh generation by the Rust test driver.
 
 #### Scenario: Stale golden files
 - **WHEN** a golden file is altered by hand
@@ -130,38 +156,66 @@ Symmetric keys, sub-keys, Shamir shards and coefficients, HPKE ephemeral private
 - **THEN** none is found
 
 ### Requirement: 32-bit WebAssembly interoperability build
-The Rust host tools of the `rust-flightbox-encryptor` capability SHALL be built, from unchanged library and backend sources, for a 32-bit WebAssembly target with a system interface. Run by Node.js, they SHALL form one more build of the interoperability suite. That build SHALL be identified by its target architecture beside its implementation and crypto backend. It SHALL pass every test of the suite except those depending on an operating-system feature that the system interface lacks, which SHALL be listed and skipped by name. In the parity test, it SHALL produce the same bytes as the native builds.
+The Rust host tools of the `rust-flightbox-encryptor` capability SHALL be built, from unchanged library and backend sources, for a 32-bit WebAssembly target with a system interface. Run by Node.js, they SHALL form one more build of the interoperability suite.
 
-#### Scenario: Interop suite on wasm32
-- **WHEN** the interoperability suite is run with the native Rust build and the wasm32 build of the host tools
-- **THEN** every test that applies to the wasm32 build passes, the parity test finds both builds byte-identical, and the skipped tests are exactly the listed ones
+#### Scenario: Build from unchanged sources
+- **WHEN** the 32-bit WebAssembly host tools are built
+- **THEN** the library and backend sources are the unchanged ones of the Rust workspace
+
+### Requirement: Identity of the 32-bit build
+The 32-bit build SHALL be identified by its target architecture beside its implementation and crypto backend.
 
 #### Scenario: Build identity
 - **WHEN** the wasm32 test driver is asked for its build information
 - **THEN** it reports the Rust implementation, the RustCrypto backend, both document formats and the `wasm32` target architecture
 
-### Requirement: WebAssembly module build
-The release module SHALL be built for the `wasm32-unknown-unknown` target with the Rust library's pure-Rust crypto backend only, using no WebAssembly feature beyond the default feature set of the pinned toolchain. The crate SHALL contain no hand-written `unsafe` code, except the one file of the global allocator that wipes every freed block. Two release builds of the same source, with the same pinned toolchains, made in different directories, SHALL produce byte-identical `.wasm` and JavaScript glue files.
+### Requirement: Tests passed by the 32-bit build
+The 32-bit build SHALL pass every test of the suite except those depending on an operating-system feature that the system interface lacks, which SHALL be listed and skipped by name. In the parity test, it SHALL produce the same bytes as the native builds.
 
-#### Scenario: Reproducible module
-- **WHEN** the release module is built twice from the same commit in two different directories
-- **THEN** the `.wasm` files and the glue files are byte-identical
+#### Scenario: Interop suite on wasm32
+- **WHEN** the interoperability suite is run with the native Rust build and the wasm32 build of the host tools
+- **THEN** every test that applies to the wasm32 build passes, the parity test finds both builds byte-identical, and the skipped tests are exactly the listed ones
+
+### Requirement: WebAssembly module build
+The release module SHALL be built for the `wasm32-unknown-unknown` target with the Rust library's pure-Rust crypto backend only, using no WebAssembly feature beyond the default feature set of the pinned toolchain.
+
+#### Scenario: Target and backend
+- **WHEN** the release module is built
+- **THEN** its target is `wasm32-unknown-unknown`, its only crypto backend is the pure-Rust one, and it uses no feature beyond the default set of the pinned toolchain
+
+### Requirement: No unsafe code in the module crate
+The crate SHALL contain no hand-written `unsafe` code, except the one file of the global allocator that wipes every freed block.
 
 #### Scenario: No other hand-written unsafe code
 - **WHEN** an `unsafe` block is added by hand to any file of the crate other than the wiping allocator
 - **THEN** the automated checks fail
 
-### Requirement: Dependency hygiene of the WebAssembly layer
-The exact versions of every dependency of the module and of its build tools SHALL be locked in the repository. Every Rust crate shared with the Rust workspace SHALL resolve to the same version in both lockfiles. The automated checks SHALL fail when a locked Rust dependency:
-- has a known security advisory that is not explicitly waived with a written reason;
-- has a licence incompatible with GPL-2.0-or-later.
+### Requirement: Reproducible module build
+Two release builds of the same source, with the same pinned toolchains, made in different directories, SHALL produce byte-identical `.wasm` and JavaScript glue files.
 
-The module SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library.
+#### Scenario: Reproducible module
+- **WHEN** the release module is built twice from the same commit in two different directories
+- **THEN** the `.wasm` files and the glue files are byte-identical
+
+### Requirement: Locked dependencies of the WebAssembly layer
+The exact versions of every dependency of the module and of its build tools SHALL be locked in the repository. Every Rust crate shared with the Rust workspace SHALL resolve to the same version in both lockfiles.
 
 #### Scenario: Diverging shared crate
 - **WHEN** the lockfile of the WebAssembly workspace resolves a crate shared with the Rust workspace to a different version
 - **THEN** the lockfile comparison fails, naming the crate
 
+### Requirement: Advisories and licences of the WebAssembly layer
+The automated checks SHALL fail when a locked Rust dependency:
+- has a known security advisory that is not explicitly waived with a written reason;
+- has a licence incompatible with GPL-2.0-or-later.
+
 #### Scenario: Disallowed licence
 - **WHEN** a Rust dependency whose licence is not on the allowed list is added to the module
 - **THEN** the dependency check fails, naming it
+
+### Requirement: Forbidden dependencies of the WebAssembly layer
+The module SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library.
+
+#### Scenario: No forbidden dependency
+- **WHEN** the dependencies of the module are listed
+- **THEN** no general-purpose random generator crate and no C cryptographic library appears

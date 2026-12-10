@@ -25,7 +25,7 @@ static void test_builders_and_accessors(void)
     wa_value_t *array = NULL;
     wa_value_t *item = NULL;
     const wa_value_t *found;
-    const char *text;
+    const char *text = NULL;
     size_t length;
     const uint8_t *bytes;
     int64_t integer;

@@ -298,7 +298,7 @@ With the batch mode of the Java driver (task 6.5, one JVM process for many drive
 | Java, Rust and `gcc_mbedtls` | 851 s | 357 s |
 | tox golden cases and interop step, 4 builds | 1092 s | 473 s |
 
-The whole `tox -e java_flightbox` run is estimated at about 11 minutes (not measured end to end). The encrypt-file CLI still starts one JVM per run.
+The whole `tox -e java_flightbox` run was then measured end to end (Windows x86_64, 2026-12-10, with the opt-level 3 library): 596 s wall time (9 min 56 s), made of 13 s of set-up, 86 s of the Rust tests and native build checks, 31 s of the golden cases and decryption checks and 460 s of the interop suite (2221 passed, 253 skipped, 458 s of pytest), under the 15 minutes. The encrypt-file CLI still starts one JVM per run.
 
 ## Benchmark
 

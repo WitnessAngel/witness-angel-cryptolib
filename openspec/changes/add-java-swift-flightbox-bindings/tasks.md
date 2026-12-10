@@ -127,6 +127,7 @@
 - [ ] 7.2 Add the tox environment `swift_flightbox`; verified by `tox -e swift_flightbox` passing on macOS
 - [ ] 7.3 Add the CI jobs `java-flightbox`, `java-flightbox-hosts` (`ubuntu-24.04-arm`, `macos-26`, `windows-latest`) and `swift-flightbox` of design D17, with cbindgen 0.29.4, `cargo deny`, the lockfile comparison, the `unsafe` placement check, Miri, the emulator tests and the reproducibility checks; verified by all jobs passing on the change's pull request
 - [ ] 7.4 Run the Android test app on one physical arm64 phone and the Swift tests on one physical iPhone, and record the models and OS versions in the READMEs; verified by the recorded results
+  - _Android phone done, iPhone left. Fairphone FP3 (arm64-v8a, Android 13 / API 33, security patch 2026-05-05, 4 KB pages), 2026-12-10, USB `adb`: the 46 instrumented tests passed with the opt-level 3 libraries (19 cryptainers decrypted by the pytest check), and the R8 release app created a cryptainer decrypted by the same check; the test app was uninstalled afterwards._
 
 ## 8. Documentation
 

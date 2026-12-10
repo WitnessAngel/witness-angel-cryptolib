@@ -269,6 +269,9 @@ executable JAR, put `Enable-Native-Access: ALL-UNNAMED` in its manifest. A later
 - The minimum API level is 24. The archive holds the native libraries for `arm64-v8a`, `armeabi-v7a` and `x86_64`
   and no desktop library. The 64-bit libraries are aligned for 16 KB pages, as Google Play requires; the build checks
   it, and the instrumented tests passed on an API 36 emulator with 16 KB pages.
+- The test app also ran on a physical arm64 phone, a Fairphone FP3 (Android 13, API 33, security patch 2026-05-05,
+  4 KB pages) driven with `adb` (2026-12-10): the 46 instrumented tests passed, their 19 cryptainers and the one of the
+  R8 release build were decrypted by wacryptolib.
 - The archive brings consumer shrinker rules keeping what the native layer binds and constructs, so an app built with
   R8 code shrinking and obfuscation needs no rule of its own: the release build of `android-test-app` proves it.
 - The wrapper uses only APIs of API level 24 (Android lint fails the build otherwise). The Java example above is

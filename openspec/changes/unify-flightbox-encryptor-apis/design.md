@@ -1,0 +1,144 @@
+## Context
+
+The six encryptors produce byte-identical cryptainers and share error categories, golden cases and interop suites, but their public APIs were designed one change at a time (inventory: `___REPORT_FEATURES_AND_PUBLIC_API.md`, sections 3 to 5). Three facts shape the approach:
+
+- The three bindings wrap the Rust library through two internal layers, the WASM glue (`bindings/typescript/rust/`) and `wa_flightbox_ffi` (`bindings/rust_ffi/`). Renaming in Rust therefore ripples into both layers. Their own boundaries change only for the finalizing entry point, which is renamed at every level (D1): the C ABI function `wa_ffi_encryptor_finish`, the package-private JNI native, and the method of the WASM handle.
+- Nothing outside CPython is published, so the renames are made without aliases. CPython is published on PyPI, so its rename goes through a deprecation.
+- `add-java-swift-flightbox-bindings` is still open (46 of 60 tasks) and edits the same Java and Swift files.
+
+## Goals / Non-Goals
+
+**Goals:**
+- One name per concept across C, Rust, Go, TypeScript, Java and Swift, as listed in `specs/flightbox-encryptor-api/spec.md`.
+- No change of bytes, behaviour or error categories: every golden case, test vector and interop test passes unchanged, apart from renamed calls.
+- A mechanical, reviewable rename. Each tree changes in its own commits, and the tree builds and passes its tests after each step.
+
+**Non-Goals:**
+- Identical signatures. Parameter order, optional parameters, error mechanisms and resource release stay idiomatic (D4).
+- Changing the internal C ABI of `wa_flightbox_ffi`, the JNI bridge or the WASM glue beyond their renamed finalizing entry point, or the test-driver command-line protocol (only the `build-info` fields grow).
+- Async APIs, new features, or MicroPython.
+
+## Decisions
+
+### D1. `finalize_cryptainer` is the common name of the finalizing operation
+The operation ends step 2, runs step 3 and writes `cryptainer_state: "FINISHED"`. Its name is `finalize_cryptainer` (`finalizeCryptainer`, `FinalizeCryptainer`, `wa_cryptainer_encryptor_finalize_cryptainer`), chosen by the author on 2026-12-10 over the bare `finish` of an earlier draft of this change:
+
+- **It is explicit at the call site.** `encryptor.finalizeCryptainer()` says what is produced, while `encryptor.finish()` only reads well once the variable's type is known. It is also the verb plus object of the other calls: `encryptChunk`, and C's `wa_cryptainer_encryptor_write_cryptainer`.
+- **The compound name avoids the clashes of the bare `finalize`**, which names garbage-collection machinery in most of the covered languages:
+  - `Object.finalize()` in Java, which `finalizeCryptainer()` doesn't override;
+  - `weakref.finalize` in Python;
+  - finalizers (`runtime.SetFinalizer`) in Go;
+  - `FinalizationRegistry` in JavaScript.
+- **Small change for most trees.** C, Rust, Go, TypeScript and CPython keep the "finalize" vocabulary they already use, as do the existing main specs ("a chunk after finalization", D10). Only Java and Swift change verb, from `finish`.
+
+**Accepted trade-off:** the call is named "finalize", while its result keeps the names `FinishedCryptainer` and `cryptainer_state: "FINISHED"`, which are part of the wire format and of four public APIs. The TypeScript binding's own `FinalizationRegistry` stays a private detail of its implementation file.
+
+The internal layers follow the public name (the author's choice), so that a call can be traced through every level under one name:
+- the C ABI `wa_ffi_encryptor_finish` becomes `wa_ffi_encryptor_finalize_cryptainer`;
+- the JNI native `finishEncryptor` becomes `finalizeCryptainer`;
+- the WASM handle method `finalize` becomes `finalizeCryptainer`.
+
+Other names considered:
+- the bare `finalize`: the GC clashes above;
+- `finish`: too generic outside its type, though it matches `FINISHED`;
+- `finish_cryptainer`: explicit and matching `FINISHED`, but a change of verb in five trees instead of two;
+- `seal`: it already names the HPKE seal, and AEAD encryption in general;
+- `complete`: says nothing of the result;
+- `close`: names the release of resources;
+- `end`: means "no more writes" in Node.js streams.
+
+### D2. Two creation calls select the ciphertext location
+Rust (`create` / `create_offloaded`), Java (`createInline` / `createOffloaded`) and Swift (`init(inline:)` / `init(offloaded:)`) already select the ciphertext location by the call itself, and Rust uses the type system for it (`NoPayloadSink`). C (an option and a sink in the options), Go (a nil or non-nil `PayloadSink`) and TypeScript (a `ciphertextLocation` string) switch on a value instead. Separate calls make the payload destination a required argument exactly when it is needed, and remove an invalid combination: an offloaded C encryptor with no sink. Rust's `create` becomes `create_inline` so that neither variant is the implicit one.
+
+In TypeScript, `createOffloaded` takes no destination, because the ciphertext is returned by each call. The C options lose `ciphertext_location` and `payload_ciphertext_sink`. The Go options lose `PayloadSink` and `Metadata`.
+
+Rejected: keeping the option everywhere and adding it to Java, Rust and Swift. This would lose Rust's compile-time guarantee and bring back the sink-without-offloading case.
+
+### D3. Metadata is an argument, wrapped where the binding converts it
+Four of the six languages already take metadata as a separate argument, as CPython does (`cryptainer_metadata=`). Go and TypeScript move it out of their options.
+
+TypeScript gets a `CryptainerMetadata` class (`of(tree)`, `fromWaCbor(bytes)`), as Java and Swift have. Conversion errors are then raised when the metadata is built, with their location kept (`metadata.sensors[2]`), and a metadata object can be reused across encryptors without being converted again. Its internal content is the WA-CBOR bytes, as in Java. Go keeps `map[string]any` plus `DecodeMetadataFromCBOR`, and C and Rust keep their value trees: these languages have no binding conversion step to wrap.
+
+### D4. Idioms that stay different
+- **Payload ciphertext delivery:**
+  - returned by each call in TypeScript;
+  - an `OutputStream` in Java;
+  - a closure or `FileHandle` in Swift;
+  - a sink in C and Rust;
+  - an `io.Writer` in Go.
+
+  Forcing returned bytes onto Java and Swift would add a copy per chunk and lose streaming to files. The bindings README is corrected instead.
+- **Chunk call:** Go keeps `Write` and `ReadFrom`, so that `io.Copy` works; Swift keeps `encrypt(chunk:)` (argument label).
+- **Release:**
+  - `destroy` in C;
+  - drop in Rust;
+  - `Close` in Go (encryptor only; a Go profile holds no secret);
+  - `close()` plus `AutoCloseable` or `Symbol.dispose` in the bindings.
+- **Errors:** status codes in C, `Result` in Rust, `error` in Go, exceptions or `throws` in the bindings. Field names stay idiomatic (`kind`, `getStatus()`, `status`).
+- **Optional parameters** come last in TypeScript and Swift. So `encryptPayloadInOneCall(profile, payload, metadata?, options?)`, while C, Rust, Go and Java keep `profile, metadata, options, payload`.
+
+### D5. Names of the finished cryptainer's members
+The serialized cryptainer is called the **document** everywhere, as in Java (`getDocumentLength`) and Swift (`document`): TypeScript's `cryptainer` field becomes `document`.
+
+Rust's `FinishedCryptainer::write_cryptainer(sink)` becomes `write_to(sink)`, in line with `writeTo` (Java), `write(to:)` (Swift) and `WriteTo` (Go). C keeps `wa_cryptainer_encryptor_write_cryptainer`, since its finished state lives in the encryptor and a C function name needs its object.
+
+Go's `Format()` becomes `DocumentFormat()`. Rust and Go gain `cryptainer_suffix()` / `CryptainerSuffix()`. The tree accessors `cryptainer()` (Rust) and `Cryptainer()` (Go) stay as language extras.
+
+### D6. Error message layout
+The layout is `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. The leading status name is what TypeScript and Swift print today; it is greppable and matches the C names in logs. ` (at <location>)` is what Rust and Go print today. `: <detail>` is Go's wrapping convention (a sink's error), which TypeScript's `(detail)` joins. Java's `description [WA_STATUS_X] at location` changes.
+
+Only the text changes. Error kinds, locations and detail fields keep their accessors.
+
+### D7. Version and build information
+The content reuses the keys of `wa_flightbox_ffi`'s build information: `implementation`, `version`, `backend`, `document_formats`, `test_support`, plus `native_library_version` in the bindings. Each language exposes it in its idiom:
+
+| Language | Version | Build information |
+|---|---|---|
+| C | `WA_FLIGHTBOX_VERSION` (from the CMake project version) | `wa_flightbox_get_build_information()`: a static JSON string |
+| Rust | `wa_flightbox::VERSION` (`CARGO_PKG_VERSION`) | `build_information::<B>()`: a struct, with the backend named by a new associated constant `CryptoBackend::NAME` |
+| Go | `flightbox.Version` | `flightbox.GetBuildInformation()`: a struct |
+| TypeScript | `FLIGHTBOX_VERSION` | `getBuildInformation()`: a frozen object, read from the module's JSON |
+| Java | `FlightboxLibrary.getVersion()` | `FlightboxLibrary.getBuildInformation()` |
+| Swift | `FlightboxLibrary.version` | `FlightboxLibrary.buildInformation` |
+
+Versions stay per tree (the CMake project, the Cargo workspace, `package.json`, Gradle). The Go and Swift constants are bumped by hand, and a unit test of each tree compares them with the version written in its README.
+
+The test drivers' `build-info` subcommand prints the same object, which the interop suite already parses. `implementation` and `backend` are already there for Go and Rust; the other fields are added.
+
+Adding `NAME` to the Rust backend trait breaks third-party backends. Since none is published, this is accepted.
+
+### D8. File helpers
+TypeScript's `encryptFileToCryptainer` becomes `encryptToFiles` and keeps its parameter object. Java's `CryptainerFiles.encryptToFiles` returns a new `EncryptedFiles` (`getCryptainerFile()`, `getPayloadFile()` nullable) instead of a `File`, and throws `FileAlreadyExistsException` (a subclass of `IOException`, so callers still compile). Java's `cryptainerFileName` keeps its meaning and gains `normalizeCryptainerBasename`. TypeScript gains `cryptainerFileName`. Swift renames `normalizedBasename` to `normalizedCryptainerBasename` and gains `cryptainerFileName(basename:format:)`.
+
+Go promotes the file logic of `internal/hosttools` (temporary file, sync, rename, refusal to overwrite) to a public `flightbox.EncryptToFiles(profile, metadata, source io.Reader, directory, basename string, offloaded bool, options) (EncryptedFiles, error)`, and its CLI calls it.
+
+C and Rust keep their file code in their host tools. Their libraries target devices without a portable file API (spec non-goal).
+
+### D9. CPython deprecation
+`CryptainerEncryptionPipeline.finalize_cryptainer()` holds the current body of `finalize()`, which calls it after `warnings.warn(..., DeprecationWarning, stacklevel=2)`. Its internal callers (`sensor.py`) switch to `finalize_cryptainer()`, so that the library itself never warns.
+
+The test configuration turns `DeprecationWarning` from wacryptolib into errors, except in the single test of the alias. The removal of `finalize()` is left to a later release, noted in the CHANGELOG. `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` produce no cryptainer, only payload ciphertext and integrity tags, so `finalize_cryptainer` would misname them. They keep their name, and `_encryption_pipeline.py` keeps calling `PayloadEncryptionPipeline.finalize()`.
+
+### D10. Existing specs keep their wording
+The main specs of C, Rust, TypeScript and the WASM glue, and `rust-flightbox-ffi`, describe behaviour ("a chunk after finalization") without naming the call, and their wording already matches `finalize_cryptainer`, so they get no delta. Only the requirements that name identifiers are modified: Go's "Error reporting", and the Java and Swift requirements that require `finish`. The Java and Swift deltas target main specs that `add-java-swift-flightbox-bindings` creates when archived, which is why this change is archived after it.
+
+## Risks / Trade-offs
+
+- [Conflicts with the open Java and Swift change] → Apply after `add-java-swift-flightbox-bindings` is archived. If that is delayed, rebase the Java and Swift tasks of this change on top of it, since both touch the same files.
+- [A missed rename leaves one language on an old name] → A check script lists the public declarations of each tree (C headers, `pub` items, exported Go identifiers, the TypeScript `.d.ts`, Java public members, Swift `public` declarations) and fails on a bare `finalize` or `finish`, `wa_ffi_encryptor_finish`, `ciphertextLocation`, `encryptInOneCall`, `FlightboxLimits` and the other retired names. The check runs in each tree's build-and-test script.
+- [Breaking changes for unknown early adopters of the unpublished trees] → Accepted. One CHANGELOG entry lists every rename, old name to new name.
+- [CPython users see deprecation warnings] → Only callers of `finalize()` see them, once per call site (the default filter), with the replacement named in the message.
+- [Metadata conversion in TypeScript moves from creation to `CryptainerMetadata.of`] → Locations keep the `metadata.` prefix, and the existing metadata tests are kept with the new entry point.
+- [The Rust trait constant breaks out-of-tree backends] → None exist. Documented in the Rust README.
+
+## Migration Plan
+
+1. Rust library first (`create_inline`, `encrypt_chunk`, `finalize_cryptainer`, `write_to`, getters, `VERSION`, `build_information`, `CryptoBackend::NAME`), then its host tools, conformance crate, footprint probe and fuzzers.
+2. The internal layers over Rust: the WASM glue and `wa_flightbox_ffi`. Their finalizing entry points are renamed (C ABI, JNI native, WASM handle method); their other boundaries are unchanged, apart from the build information content.
+3. C library, tools and tests.
+4. Go library, `cmd/` and tests.
+5. TypeScript, Java and Swift layers, their tests and golden-case replays.
+6. CPython (`finalize_cryptainer()` and the deprecated `finalize()`).
+7. Docs (specification section 10 and the API table, the READMEs, the CHANGELOG) and the retired-name check.
+
+Each step ends with that tree's tests and the interop suite where the tree takes part. Rollback is a revert of the step's commits; no data, file or wire format changes.

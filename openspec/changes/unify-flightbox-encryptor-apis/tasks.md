@@ -1,0 +1,122 @@
+## 1. Prerequisites
+
+- [ ] 1.1 Check that `add-java-swift-flightbox-bindings` is archived, or else that its remaining tasks touch none of the Java and Swift public declarations renamed here (design, Risks). Verified when `openspec list` no longer shows it and `openspec/specs/java-flightbox-bindings/` and `openspec/specs/swift-flightbox-bindings/` exist (the targets of this change's MODIFIED deltas, without which archiving this change is refused), or when the overlap is recorded in design.md with the order agreed.
+- [ ] 1.2 Write `scripts/flightbox/check_retired_api_names.py` (design, Risks). It reads the public declarations of each tree:
+  - the C headers under `include/`;
+  - the `pub` items of `wa_flightbox`;
+  - the exported identifiers of the Go package `flightbox`;
+  - the generated TypeScript `.d.ts`;
+  - Java's public members;
+  - Swift's `public` declarations.
+
+  It fails, naming the file and line, on any retired name: a bare `finalize` or `finish` as an encryptor method, `wa_ffi_encryptor_finish`, `create` as the inline Rust constructor, `ciphertext_location`, `payload_ciphertext_sink`, `PayloadSink`, `ciphertextLocation`, `metadataCbor`, `FlightboxLimits`, `keyCipherNestingDepth`, `rsaModulusMaxBits`, `DEFAULT_LIMITS`, `encryptInOneCall`, `encryptFileToCryptainer`, `normalizedBasename`, `write_cryptainer` on the Rust finished cryptainer, and Go's `Limits`, `NewLimits`, `DefaultLimits`, `NewEncryptor` and `Format()`. Accept a per-tree selection (`--tree c|rust|go|typescript|java|swift`). Verified by a pytest test feeding it small declaration samples: an old name (including `finish()` and `finalize()`) is reported, the new names pass, and `PayloadEncryptionPipeline.finalize()` is not flagged.
+
+## 2. Rust library
+
+- [ ] 2.1 In `wa_flightbox`, rename `CryptainerEncryptor::create` to `create_inline`, `encrypt_payload_chunk` to `encrypt_chunk`, `finalize` to `finalize_cryptainer`, and `FinishedCryptainer::write_cryptainer` to `write_to`. Update every caller in the workspace: host tools, conformance crate, footprint probe, fuzz targets and tests. Verified by `build_and_test_all_backends.sh` passing, with the test vectors unchanged.
+- [ ] 2.2 Add `document_format()` and `is_offloaded()` to `CryptainerEncryptor`, and `cryptainer_suffix()` to `FinishedCryptainer`. Verified by unit tests on an inline JSON and an offloaded CBOR encryptor, before and after `finalize_cryptainer`.
+- [ ] 2.3 Add `wa_flightbox::VERSION`, the associated constant `CryptoBackend::NAME` (`RUSTCRYPTO`, `WOLFCRYPT`) and `build_information::<B>()`, which returns the common fields (`implementation` `rust`, `version`, `backend`, `document_formats`, `test_support`). Make the `build-info` subcommand of `wa_flightbox_test_driver` print them. Verified by unit tests under each cargo feature combination, and by the interop suite's `build-info` parsing.
+- [ ] 2.4 Make `Display` of `Error` follow the layout `WA_STATUS_<NAME>: <description> (at <location>)`. Verified by unit tests with and without a location.
+- [ ] 2.5 Update `reimplementations/rust/README.md` (API section, examples, the trait constant in the backend section) and run `check_retired_api_names.py --tree rust`. Verified by the README examples compiling as doctests or an example target, and the check passing.
+
+## 3. Bindings' internal layers over Rust
+
+- [ ] 3.1 Update the WebAssembly glue (`bindings/typescript/rust/`) and `wa_flightbox_ffi` (`bindings/rust_ffi/`) to the renamed Rust API, and rename their finalizing entry points:
+  - the C ABI function `wa_ffi_encryptor_finish` becomes `wa_ffi_encryptor_finalize_cryptainer` (`c_abi.rs`);
+  - the JNI native `finishEncryptor` becomes `finalizeCryptainer` (`jni_edge.rs`, `NATIVE_BRIDGE_METHODS`, and the package-private `NativeBridge` of the Java layer, which must change in the same commit);
+  - the WASM handle method `finalize` becomes `finalizeCryptainer` (`wa_flightbox_wasm/src/encryptor.rs`), with its TypeScript call in `api.ts`.
+
+  Regenerate `include/wa_flightbox_ffi.h`, and update the Swift glue's call in `CryptainerEncryptor.swift`. Their other boundaries stay unchanged. Verified by:
+  - `cargo test` in both workspaces;
+  - the header freshness check, the header declaring no `wa_ffi_encryptor_finish`;
+  - the golden-case replay tests of the three bindings.
+- [ ] 3.2 Rename the build information key `library` to `implementation` in `wa_flightbox_ffi`'s build information, and add `native_library_version`. Verified by the updated `the_build_information_is_a_json_object_of_the_enabled_features` test.
+
+## 4. C library
+
+- [ ] 4.1 In `wa_cryptainer_encryptor.h`, replace `wa_cryptainer_encryptor_create` with two functions:
+  - `wa_cryptainer_encryptor_create_inline(profile, metadata_or_null, options, out, error_location_buffer, size)`;
+  - `wa_cryptainer_encryptor_create_offloaded(profile, metadata_or_null, options, payload_sink, out, error_location_buffer, size)`.
+
+  Remove `ciphertext_location` and `payload_ciphertext_sink` from the options. Rename `encrypt_payload_chunk` to `wa_cryptainer_encryptor_encrypt_chunk` and `wa_cryptainer_encryptor_finalize` to `wa_cryptainer_encryptor_finalize_cryptainer`. Update the one-call helper, both tools, the fuzzers and the unit tests. Verified by `build_and_test_all_backends.sh` passing on both backends.
+- [ ] 4.2 Make both creation functions write the location of a faulty metadata item into the caller's buffer. Verified by unit tests for:
+  - an ill-formed text deep in metadata;
+  - a too-deep metadata tree;
+  - a NULL buffer.
+- [ ] 4.3 Add `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded`, `WA_OFFLOADED_PAYLOAD_SUFFIX`, `WA_FLIGHTBOX_VERSION` (from the CMake project version) and `wa_flightbox_get_build_information()`. Make the test driver's `build-info` print the common fields. Verified by unit tests, and by the interop suite parsing `build-info`.
+- [ ] 4.4 Update `reimplementations/c-language/README.md` (API, examples, footprint table if the symbols change) and run `check_retired_api_names.py --tree c`. Verified by the README example compiling in the CMake example target, or by a test building it, and the check passing.
+
+## 5. Go library
+
+- [ ] 5.1 Replace `NewEncryptor` with `NewInlineEncryptor(profile, metadata, options)` and `NewOffloadedEncryptor(profile, metadata, payloadWriter, options)`. Remove `EncryptorOptions.Metadata` and `PayloadSink`, rename `Format` to `DocumentFormat`, and rename `Finalize` to `FinalizeCryptainer`. Rename `Limits`, `DefaultLimits` and `NewLimits` to `EncryptorLimits`, `DefaultEncryptorLimits` and `NewEncryptorLimits`. Update `cmd/`, the tests and the fuzz targets. Verified by `build_and_test_go.sh` (tests, race detector, `go vet`, `govulncheck`) passing, and the interop suite against the Go host tools.
+- [ ] 5.2 Add the getters, constants and one-call helper:
+  - `(*Encryptor).DocumentFormat()` and `IsOffloaded()`;
+  - `(*FinishedCryptainer).DocumentFormat()` (replacing `Format()`) and `CryptainerSuffix()`;
+  - `EncryptPayloadInOneCall(profile, metadata, payload, options) ([]byte, error)`.
+
+  Verified by unit tests, including the scenario "Same bytes as the streaming calls" under deterministic hooks.
+- [ ] 5.3 Promote the file logic of `internal/hosttools` to a public `EncryptToFiles(...) (EncryptedFiles, error)`, with `NormalizeCryptainerBasename` and `CryptainerFileName`, and make `wa_flightbox_encrypt_file_cli` use it. Verified by:
+  - unit tests for inline and offloaded files;
+  - a test that an existing file gives an error matching `fs.ErrExist` and stays unchanged;
+  - the CLI interop tests.
+- [ ] 5.4 Add `Version`, `GetBuildInformation()` and the error layout `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Make `build-info` print the common fields, and add a test comparing `Version` with the version stated in the README. Verified by unit tests.
+- [ ] 5.5 Update `reimplementations/go/README.md` and the package documentation, and run `check_retired_api_names.py --tree go`. Verified by the `Example` functions compiling and passing under `go test`, and the check passing.
+
+## 6. TypeScript binding
+
+- [ ] 6.1 Replace `CryptainerEncryptor.create` and the `ciphertextLocation`, `metadata` and `metadataCbor` options with:
+  - `CryptainerEncryptor.createInline(profile, metadata?, options?)` and `createOffloaded(profile, metadata?, options?)`;
+  - a `CryptainerMetadata` class (`of(tree)`, `fromWaCbor(bytes)`) that converts and validates at construction.
+
+  Rename `finalize()` to `finalizeCryptainer()` and the result field `cryptainer` to `document`. Change the one-call helper to `encryptPayloadInOneCall(profile, payload, metadata?, options?)`. Verified by the vitest suites under Node.js, Deno and Bun, the browser runs, and the golden-case replays.
+- [ ] 6.2 Rename `FlightboxLimits` to `EncryptorLimits`, with the members `maxKeyCipherNestingDepth`, `maxCborNestingDepth` and `maxRsaModulusBits`, and `DEFAULT_LIMITS` to `DEFAULT_ENCRYPTOR_LIMITS`. Add `DeviceProfile.limits`, and the `documentFormat` and `isOffloaded` getters on the encryptor. Verified by the limits and options tests (including the range refusals with their new locations, e.g. `limits.maxCborNestingDepth`).
+- [ ] 6.3 Adapt the helpers:
+  - the Web Streams adapter keeps its shape over `createOffloaded` and `finalizeCryptainer`;
+  - in the Node.js entry point, rename `encryptFileToCryptainer` to `encryptToFiles`;
+  - add `cryptainerFileName`.
+
+  Verified by the stream and file helper tests, including an existing target file.
+- [ ] 6.4 Add `FLIGHTBOX_VERSION` and `getBuildInformation()`, and apply the error text layout (`WA_STATUS_<NAME>: <description> (at <location>): <detail>`) in `FlightboxError`. Update `src/testing/` (`createDeterministicEncryptor` takes the inline or offloaded choice and a metadata argument). Verified by unit tests and the release check that the test build is absent from `dist/`.
+- [ ] 6.5 Update `bindings/typescript/README.md` and run `check_retired_api_names.py --tree typescript` on the generated `.d.ts`. Verified by the README examples run as tests (or type-checked by `tsc`) and the check passing.
+
+## 7. Java binding
+
+- [ ] 7.1 Rename `CryptainerEncryptor.finish()` to `finalizeCryptainer()` and `CryptainerEncryptor.encryptInOneCall` to `encryptPayloadInOneCall`. Make `CryptainerFiles.encryptToFiles` return a new `EncryptedFiles` (`getCryptainerFile()`, nullable `getPayloadFile()`) and throw `FileAlreadyExistsException` for an existing file. Add `CryptainerFiles.normalizeCryptainerBasename`. Verified by the JUnit tests, the Kotlin usage check (`ReadmeExample.kt`), and the R8 release check of the Android archive, whose consumer rules keep the renamed native.
+- [ ] 7.2 Change the `FlightboxException` message to `WA_STATUS_<NAME>: <description> (at <location>)`, and add `FlightboxLibrary` (`getVersion()`, `getBuildInformation()`). Update `FlightboxTestSupport.buildInformation()` and the two host tools. Verified by unit tests on desktop, and the Android instrumented tests on the API 24 and API 36 16 KB emulators.
+- [ ] 7.3 Update `bindings/java/README.md` and the Kotlin example, and run `check_retired_api_names.py --tree java`. Verified by `kotlin-usage-check` compiling and the check passing.
+
+## 8. Swift binding
+
+- [ ] 8.1 Add the following, and rename `finish()` to `finalizeCryptainer()` and `encryptInOneCall` to `encryptPayloadInOneCall`:
+  - `DeviceProfile.close()`, idempotent; creation from a closed profile throws `wrongState`;
+  - `CryptainerEncryptor.isOffloaded`;
+  - `CryptainerFiles.normalizedCryptainerBasename`, replacing `normalizedBasename`, and `cryptainerFileName(basename:format:)`.
+
+  Verified by the Swift tests on Linux, and the `check_no_trapping_code.py` lint.
+- [ ] 8.2 Apply the error text layout in `FlightboxError.description` and `errorDescription`, and add `FlightboxLibrary.version` and `FlightboxLibrary.buildInformation`, read from `wa_ffi_build_information`. Verified by unit tests, including a test comparing `version` with the README.
+- [ ] 8.3 Update `bindings/swift/README.md` and run `check_retired_api_names.py --tree swift`. Verified by the README example compiling in the test target and the check passing. The macOS and iOS runs stay as pending as in the Java and Swift change.
+
+## 9. CPython
+
+- [ ] 9.1 Add `finalize_cryptainer()` to `CryptainerEncryptionPipeline`, holding the current body. Keep `finalize()` as an alias that emits a `DeprecationWarning` naming `finalize_cryptainer()`. Switch its callers (`_shortcuts.py:70`, `sensor.py:479` and `:514`) and the tests to `finalize_cryptainer()`. Leave `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` unchanged (design D9). Verified by a test of the alias (same cryptainer, one warning), and the full pytest suite passing with wacryptolib's `DeprecationWarning`s turned into errors.
+- [ ] 9.2 Add a CHANGELOG entry: the CPython deprecation, and the list of renames of the C, Rust, Go, TypeScript, Java and Swift APIs, old name to new name. Verified by review against the spec's scenarios.
+
+## 10. Specification and shared documentation
+
+- [ ] 10.1 Add to section 10 of `docs/flightbox_specifications/flightbox_encryptor_specification.md` the cross-language API table (operation × language, as in the spec's scenarios), and update the C, Rust, Go and bindings subsections to the new names. Verified by a grep for retired names in `docs/flightbox_specifications/` finding none.
+- [ ] 10.2 Correct `bindings/README.md`:
+  - the output delivery convention per binding;
+  - the removal of the `async` Swift claim (line 79);
+  - the common API vocabulary.
+
+  Verified by the scenario "Bindings documentation" of the spec.
+
+## 11. Integration checks
+
+- [ ] 11.1 Run `check_retired_api_names.py` on all trees, the interop suite against the C (both backends), Rust (both backends, and the `wasm32-wasip1` build), Go and Java host tools, `bindings/tests/test_binding_outputs_decryption.py` with fresh outputs from every binding, and `PYTHONPATH=src python -m pytest bindings/golden_cases`. Verified by all passing with `bindings/golden_cases/cases.json` and `reimplementations/rust/test_vectors/` unchanged (`git diff --exit-code` on both).
+- [ ] 11.2 Run `openspec validate unify-flightbox-encryptor-apis --strict`. Verified by it passing.
+
+## Workflow follow-up
+
+- Archive the change once reviewed; the archive creates the `flightbox-encryptor-api` main spec and updates `go-flightbox-encryptor`.
+- Delete `___REPORT_FEATURES_AND_PUBLIC_API.md` or refresh it from the new API table.

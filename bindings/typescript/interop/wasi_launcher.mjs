@@ -6,9 +6,11 @@
 // never shipped. The tool's .wasm file lies beside its launcher, under the same name.
 //
 // The tool sees the host file system through preopened directories, and its relative paths through "." mapped to
-// the current directory. On POSIX, "/" is preopened to "/", so absolute paths need no change. On Windows, each
+// the current directory. "/" is never preopened, since wasi-libc would then resolve relative paths against it instead
+// of ".". On POSIX, the top-level directory of each argument that is an absolute path, or "@" followed by one (the
+// driver's file arguments), is preopened to itself (for example "/tmp"), the paths needing no change. On Windows, each
 // drive is preopened as "/<letter>" (for example "/p" to "P:\"), and the arguments that are absolute drive paths,
-// or "@" followed by one (the driver's file arguments), are rewritten into that form, with forward slashes.
+// or "@" followed by one, are rewritten into that form, with forward slashes.
 // The tool's exit code becomes the launcher's.
 
 import { readFile } from "node:fs/promises";
@@ -40,7 +42,11 @@ export async function runWasiTool(wasmUrl, toolName) {
         for (const drive of drives) preopens[`/${drive}`] = `${drive.toUpperCase()}:\\`;
     } else {
         args.push(...process.argv.slice(2));
-        preopens["/"] = "/";
+        for (const original of args.slice(1)) {
+            const path = original.startsWith("@") ? original.slice(1) : original;
+            const top = /^\/[^/]+/.exec(path);
+            if (top) preopens[top[0]] = top[0];
+        }
     }
     const wasi = new WASI({ version: "preview1", args, env: process.env, preopens, returnOnExit: true });
     const module = await WebAssembly.compile(await readFile(wasmUrl));

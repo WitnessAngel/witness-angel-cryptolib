@@ -456,7 +456,7 @@ The tests load the test-support build from `dist-test/`, never from `dist/`.
 
 **Build.** `reimplementations/rust` is built with `cargo build --release --target wasm32-wasip1 -p wa_flightbox_host_tools`, under the Rust workspace's own lockfile and toolchain. The build script adds the target with `rustup target add --toolchain 1.96.1 wasm32-wasip1`, leaving the Rust workspace's `rust-toolchain.toml` unchanged.
 
-**Launchers.** `bindings/typescript/interop/<tool>.mjs` are copied beside the `.wasm` files into `$WA_BUILD_ROOT/wasi_host_tools/`. Each runs its tool with `node:wasi` (`version: "preview1"`, `args`, `env`, preopens `/` to `/` and `.` to the current directory) and exits with its exit code. They also run on Windows, with drive paths rewritten (see "Implementation findings and deviations").
+**Launchers.** `bindings/typescript/interop/<tool>.mjs` are copied beside the `.wasm` files into `$WA_BUILD_ROOT/wasi_host_tools/`. Each runs its tool with `node:wasi` (`version: "preview1"`, `args`, `env`, preopens `.` to the current directory, and on POSIX the top-level directory of each absolute argument to itself, `/` itself never being preopened because wasi-libc would then resolve relative paths against it) and exits with its exit code. They also run on Windows, with drive paths rewritten (see "Implementation findings and deviations").
 
 **Changes to `c_flightbox_interop_support.py`:**
 - `_find_executable` also accepts `name.mjs`, run as `[node, "--no-warnings", path]`, with `node` from `WA_FLIGHTBOX_NODE` or `PATH`;

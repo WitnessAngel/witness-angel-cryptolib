@@ -8,21 +8,35 @@ Exposes the Rust flightbox encryptor to other languages through one native layer
 The FFI layer SHALL expose the encryptor workflow of the `rust-flightbox-encryptor` capability, referred to below as "the Rust library":
 - loading a device profile from WA-CBOR bytes, with given limits;
 - creating an encryptor from a loaded profile, optional metadata and options, with an inline or an offloaded payload ciphertext;
-- encrypting payload chunks of any length, including empty ones;
-- finalizing the encryptor, which yields the finished cryptainer serialized in the document format chosen at creation;
-- the status name and description of each error category.
+- encrypting payload chunks of any length, including empty ones.
 
-It SHALL implement them by calling the public API of the Rust library, with its pure-Rust crypto backend, and SHALL NOT reimplement any part of the algorithm, the codecs or the cryptographic constructions. For any input, an operation through the FFI layer SHALL accept or reject exactly what the Rust library accepts or rejects, with the same error category and error location, and SHALL produce the same bytes for the same randomness and clock. Both document formats SHALL be available in every build.
+#### Scenario: Empty chunk
+- **WHEN** an empty chunk is submitted to an encryptor
+- **THEN** the call succeeds and the encryptor accepts the following chunks
 
-A loaded profile SHALL be immutable, usable by any number of encryptors from any thread, and SHALL remain valid for the encryptors created from it after its own handle is released.
+### Requirement: Encryptor finalization and error names
+The FFI layer SHALL expose the finalization of the encryptor, which yields the finished cryptainer serialized in the document format chosen at creation, and the status name and description of each error category.
+
+#### Scenario: Finalized document format
+- **WHEN** an encryptor created for WA-CBOR is finalized
+- **THEN** the cryptainer is serialized in WA-CBOR
+
+### Requirement: Implementation over the Rust library API
+The FFI layer SHALL implement these operations by calling the public API of the Rust library, with its pure-Rust crypto backend, and SHALL NOT reimplement any part of the algorithm, the codecs or the cryptographic constructions. Both document formats SHALL be available in every build.
+
+#### Scenario: Cryptainer decrypted by wacryptolib
+- **WHEN** a payload of 4099 bytes is encrypted through the FFI layer with a profile exported from the compatibility corpus, offloaded, once in each document format
+- **THEN** wacryptolib loads the cryptainer and its payload file, validates the cryptainer strictly, and decrypts the original payload with no error in the operation report
+
+### Requirement: Parity of verdicts and bytes with the Rust library
+For any input, an operation through the FFI layer SHALL accept or reject exactly what the Rust library accepts or rejects, with the same error category and error location, and SHALL produce the same bytes for the same randomness and clock.
 
 #### Scenario: Same verdicts as the Rust library
 - **WHEN** every device profile sample of the shared test vectors, valid or invalid, is loaded through the FFI layer and through the Rust library
 - **THEN** each is accepted by both or rejected by both, with the same error category and the same error location
 
-#### Scenario: Cryptainer decrypted by wacryptolib
-- **WHEN** a payload of 4099 bytes is encrypted through the FFI layer with a profile exported from the compatibility corpus, offloaded, once in each document format
-- **THEN** wacryptolib loads the cryptainer and its payload file, validates the cryptainer strictly, and decrypts the original payload with no error in the operation report
+### Requirement: Loaded profile sharing
+A loaded profile SHALL be immutable, usable by any number of encryptors from any thread, and SHALL remain valid for the encryptors created from it after its own handle is released.
 
 #### Scenario: Profile released before its encryptor
 - **WHEN** an encryptor is created from a profile, the profile handle is released, and the encryptor is then fed and finalized
@@ -33,60 +47,75 @@ The FFI layer SHALL return to the caller every byte it produces, and SHALL NOT c
 - each chunk call SHALL return the payload ciphertext bytes that became available during that call, possibly none;
 - finalization SHALL return the remaining payload ciphertext bytes and the serialized cryptainer, as two separate byte sequences.
 
-With an inline ciphertext, chunk calls SHALL return nothing, and finalization SHALL return the serialized cryptainer holding the ciphertext. The concatenation of the payload bytes returned by the chunk calls and by finalization SHALL be the offloaded payload ciphertext of the Rust library, whatever the chunk sizes. The memory held by an offloaded encryptor between calls SHALL NOT grow with the payload size.
-
 #### Scenario: Chunked payload output
 - **WHEN** a payload is fed in chunks of 1, 15, 16, 17 and 4099 bytes to an offloaded `AES_CBC` encryptor under deterministic randomness
 - **THEN** after each chunk call, the bytes returned so far are a prefix of the payload ciphertext that the Rust library writes to its payload sink for the same randomness, at most as long as the payload submitted so far, and the concatenation with what finalization returns equals that ciphertext
 
+### Requirement: Inline output
+With an inline ciphertext, chunk calls SHALL return nothing, and finalization SHALL return the serialized cryptainer holding the ciphertext.
+
 #### Scenario: Inline output
 - **WHEN** an inline encryptor is fed a 255-byte payload and finalized
 - **THEN** the chunk call returns no bytes, and finalization returns a cryptainer whose `payload_ciphertext_struct` holds the ciphertext inline, and no separate payload bytes
+
+### Requirement: Offloaded output continuity and bounded memory
+The concatenation of the payload bytes returned by the chunk calls and by finalization SHALL be the offloaded payload ciphertext of the Rust library, whatever the chunk sizes. The memory held by an offloaded encryptor between calls SHALL NOT grow with the payload size.
 
 #### Scenario: Bounded memory for a long recording
 - **WHEN** 1 GiB of payload is fed in 64 KiB chunks to an offloaded encryptor
 - **THEN** the memory held by the encryptor between calls stays below a fixed bound independent of the payload size
 
 ### Requirement: C-compatible interface
-The FFI layer SHALL offer a C-compatible interface, described by one header file committed in the repository, made of opaque profile and encryptor handles, functions returning a status code, and byte outputs lent to the caller. In this interface:
-- status codes SHALL have the numeric values and the order of the status codes of the C library (`wa_status_t`), success being 0;
-- a failed profile load SHALL write the error location, NUL-terminated and possibly truncated, into a caller-given buffer when one is given;
-- output bytes returned by a chunk call SHALL remain valid until the next call on the same encryptor or its release, and those returned by finalization until the encryptor's release;
-- every function SHALL reject a null handle or a null pointer paired with a non-zero length with the invalid-argument status, and releasing a null handle SHALL do nothing;
-- calls on one encryptor SHALL NOT be made concurrently by the caller, which the header documents, while one encryptor MAY be used from different threads in turn;
-- its symbols SHALL carry a prefix distinct from those of the C library, so that both libraries can be linked into one program.
+The FFI layer SHALL offer a C-compatible interface, described by one header file committed in the repository, made of opaque profile and encryptor handles, functions returning a status code, and byte outputs lent to the caller. Its status codes SHALL have the numeric values and the order of the status codes of the C library (`wa_status_t`), success being 0.
 
-A check SHALL fail when the committed header differs from the header generated from the FFI crate's sources.
+#### Scenario: Status values of the C library
+- **WHEN** each error category is reported through the C-compatible interface
+- **THEN** its status code equals the value of the matching `wa_status_t` constant of the C library's header
+
+### Requirement: C interface header and symbols
+The symbols of the C-compatible interface SHALL carry a prefix distinct from those of the C library, so that both libraries can be linked into one program. A check SHALL fail when the committed header differs from the header generated from the FFI crate's sources.
 
 #### Scenario: Header up to date
 - **WHEN** an exported function of the C-compatible interface changes its signature without the committed header being regenerated
 - **THEN** the header freshness check fails
 
-#### Scenario: Status values of the C library
-- **WHEN** each error category is reported through the C-compatible interface
-- **THEN** its status code equals the value of the matching `wa_status_t` constant of the C library's header
+### Requirement: C interface error buffer and output lifetime
+A failed profile load through the C-compatible interface SHALL write the error location, NUL-terminated and possibly truncated, into a caller-given buffer when one is given. Output bytes returned by a chunk call SHALL remain valid until the next call on the same encryptor or its release, and those returned by finalization until the encryptor's release.
+
+#### Scenario: Truncated error location
+- **WHEN** a profile load fails with an error location longer than the caller-given buffer
+- **THEN** the buffer holds the beginning of the location, NUL-terminated
+
+### Requirement: C interface argument checks and threading
+Every function of the C-compatible interface SHALL reject a null handle or a null pointer paired with a non-zero length with the invalid-argument status, and releasing a null handle SHALL do nothing. Calls on one encryptor SHALL NOT be made concurrently by the caller, which the header documents, while one encryptor MAY be used from different threads in turn.
 
 #### Scenario: Null arguments
 - **WHEN** a chunk call is made with a null encryptor handle, or with a null chunk pointer and a length of 1
 - **THEN** it returns the invalid-argument status without any other effect
 
 ### Requirement: JVM native interface
-The FFI layer SHALL offer a JVM native interface, used only by the Java wrapper of the `java-flightbox-bindings` capability. In this interface:
-- its native methods SHALL be bound when the library is loaded, by name and signature, so that a library and a Java wrapper that do not match fail at load time rather than at the first call;
-- every error SHALL be raised as the wrapper's exception with its status and location, every output SHALL be returned as a new Java byte array, or none when empty;
-- no JVM object reference SHALL be kept by the native layer beyond a call, except references to the wrapper's own classes taken at load time;
-- payload chunks given as direct buffers SHALL be read in place, and those given as Java arrays SHALL be copied into a native scratch buffer, bounded in size, without suspending the garbage collector.
+The FFI layer SHALL offer a JVM native interface, used only by the Java wrapper of the `java-flightbox-bindings` capability. Its native methods SHALL be bound when the library is loaded, by name and signature, so that a library and a Java wrapper that do not match fail at load time rather than at the first call.
 
 #### Scenario: Mismatched wrapper
 - **WHEN** the native library is loaded by a wrapper class that lacks one of the native methods the library registers
 - **THEN** loading fails with a linkage error naming the method, and no encryptor can be created
 
+### Requirement: JVM native interface errors and outputs
+In the JVM native interface, every error SHALL be raised as the wrapper's exception with its status and location, and every output SHALL be returned as a new Java byte array, or none when empty.
+
 #### Scenario: Error raised as the wrapper exception
 - **WHEN** a profile whose `device_profile_format` is unknown is loaded through the JVM native interface
 - **THEN** the wrapper's exception is raised with the unsupported-format status and the location `device_profile_format`, and no other exception is pending
 
+### Requirement: JVM native interface references and buffers
+The native layer SHALL keep no JVM object reference beyond a call, except references to the wrapper's own classes taken at load time. Payload chunks given as direct buffers SHALL be read in place, and those given as Java arrays SHALL be copied into a native scratch buffer, bounded in size, without suspending the garbage collector.
+
+#### Scenario: Large array chunk
+- **WHEN** a 64 MiB payload chunk is given as a Java array
+- **THEN** it is encrypted through a scratch buffer whose size does not depend on the chunk size, and the output equals that of the same chunk given as a direct buffer
+
 ### Requirement: Operating-system randomness and clock
-In every build, the FFI layer SHALL take all randomness of a cryptainer from the cryptographically secure generator of the operating system, and the clock from the system wall clock, through the platform hooks of the Rust library. The public interfaces of a release build SHALL NOT let the caller supply randomness, a seed or a clock. A failure of the operating-system generator SHALL abort the creation with the randomness error, without falling back to another source and without returning any output.
+In every build, the FFI layer SHALL take all randomness of a cryptainer from the cryptographically secure generator of the operating system, and the clock from the system wall clock, through the platform hooks of the Rust library. The public interfaces of a release build SHALL NOT let the caller supply randomness, a seed or a clock.
 
 #### Scenario: Fresh secrets per cryptainer
 - **WHEN** the same payload is encrypted twice through the FFI layer with the same profile
@@ -95,6 +124,13 @@ In every build, the FFI layer SHALL take all randomness of a cryptainer from the
 #### Scenario: No randomness parameter in release builds
 - **WHEN** the exported interfaces of a release build of the native library are inspected
 - **THEN** they have no function, method or type taking a seed, a random source or a time
+
+### Requirement: Operating-system randomness failure
+A failure of the operating-system generator SHALL abort the creation with the randomness error, without falling back to another source and without returning any output.
+
+#### Scenario: Generator failure
+- **WHEN** the operating-system generator fails during the creation of an encryptor
+- **THEN** creation fails with the randomness error, and no output is returned
 
 ### Requirement: Test-only deterministic randomness
 A build option, disabled by default and in every release artifact, SHALL add to both native interfaces a way to create an encryptor whose randomness and clock are the deterministic generator and incrementing clock of the C and Rust test drivers, from a seed and a start time. A build with that option SHALL report it in its build information. The build of every release artifact SHALL fail when that option is enabled, or when the artifact contains the marker or the symbols that the option adds.
@@ -119,21 +155,25 @@ For the same device profile, payload, chunking, metadata, document format, ciphe
 - **THEN** the freshness check fails, naming the case
 
 ### Requirement: Errors across the boundary
-Every fallible operation SHALL report failures with one documented set of categories, one per error category of the Rust library (from invalid argument to internal error), never by aborting the process nor by unwinding into foreign frames. Each error SHALL carry:
+Every fallible operation SHALL report failures with one documented set of categories, one per error category of the Rust library (from invalid argument to internal error), never by aborting the process nor by unwinding into foreign frames.
+
+#### Scenario: Every category mapped
+- **WHEN** an error of each category of the Rust library is converted to the FFI error set
+- **THEN** each gets a distinct category with the status name and description of the Rust library
+
+### Requirement: Error contents
+Each error SHALL carry:
 - its category;
 - the status name of that category, as printed by the C and Rust host tools (e.g. `WA_STATUS_MISSING_PUBLIC_KEY`);
 - the human-readable description of the Rust library;
 - the error location, for profile and metadata errors, and an empty location otherwise.
 
-A Rust panic during an operation SHALL be reported as the internal error, and the encryptor concerned SHALL then refuse every further operation. Release builds of the native library SHALL be compiled so that panics can be caught at the boundary. An allocation failure that the Rust library does not report as an error MAY abort the process, which the documentation SHALL state.
-
 #### Scenario: Missing public key
 - **WHEN** the device profile sample `missing_public_key_in_shard` of the shared test vectors, whose key cipher layer inside the second shard of the second key cipher layer of the second payload layer references a trustee without public key entry, is loaded
 - **THEN** the error has the missing-public-key category, the status name `WA_STATUS_MISSING_PUBLIC_KEY` and the location `cryptoconf.payload_cipher_layers[1].key_cipher_layers[1].key_shared_secret_shards[1].key_cipher_layers[0]`
 
-#### Scenario: Every category mapped
-- **WHEN** an error of each category of the Rust library is converted to the FFI error set
-- **THEN** each gets a distinct category with the status name and description of the Rust library
+### Requirement: Panics and allocation failures
+A Rust panic during an operation SHALL be reported as the internal error, and the encryptor concerned SHALL then refuse every further operation. Release builds of the native library SHALL be compiled so that panics can be caught at the boundary. An allocation failure that the Rust library does not report as an error MAY abort the process, which the documentation SHALL state.
 
 #### Scenario: Panic contained
 - **WHEN** a test build triggers a panic inside an encryptor operation, through each native interface
@@ -166,11 +206,14 @@ The FFI layer SHALL take metadata as WA-CBOR bytes, or none, decoded by the Rust
 - **THEN** creation fails with the unsupported-type error before any random draw
 
 ### Requirement: Limits and options
-The FFI layer SHALL expose the limits of the Rust library (key cipher nesting depth, CBOR nesting depth, largest RSA modulus) and its options (document format, processing slice size) as values with the Rust library's defaults: 8, 64, 4096 bits, Extended JSON and 4096 bytes. Only the Extended JSON and WA-CBOR formats SHALL be selectable, never a build default. Values outside the ranges of the Rust library SHALL be rejected with the invalid-argument error before any profile is loaded or any random draw.
+The FFI layer SHALL expose the limits of the Rust library (key cipher nesting depth, CBOR nesting depth, largest RSA modulus) and its options (document format, processing slice size) as values with the Rust library's defaults: 8, 64, 4096 bits, Extended JSON and 4096 bytes.
 
 #### Scenario: Defaults
 - **WHEN** limits and options are created without arguments
 - **THEN** they hold 8, 64, 4096, Extended JSON and 4096
+
+### Requirement: Limits and options validation
+Only the Extended JSON and WA-CBOR formats SHALL be selectable, never a build default. Values outside the ranges of the Rust library SHALL be rejected with the invalid-argument error before any profile is loaded or any random draw.
 
 #### Scenario: CBOR depth above the format maximum
 - **WHEN** limits with a CBOR nesting depth of 65 are given to profile loading
@@ -208,6 +251,11 @@ The native library SHALL be built for at least:
 - Apple: iOS devices (arm64), iOS simulators (arm64 and x86_64) and macOS (arm64 and x86_64);
 - desktop JVMs: Linux x86_64 and arm64, macOS arm64 and x86_64, and Windows x86_64.
 
+#### Scenario: Targets built
+- **WHEN** the native library builds are listed
+- **THEN** a library exists for every target of the list
+
+### Requirement: Release builds backend and reproducibility
 Release builds SHALL use the Rust library's pure-Rust crypto backend only. Two release builds of the same source, with the same pinned toolchains, made in different directories, SHALL produce byte-identical native library files for each Android and Apple target.
 
 #### Scenario: Reproducible native libraries
@@ -219,11 +267,14 @@ Release builds SHALL use the Rust library's pure-Rust crypto backend only. Two r
 - **THEN** it contains no crypto backend other than the pure-Rust one, and no C cryptographic library
 
 ### Requirement: Dependency hygiene of the FFI layer
-The exact versions of every dependency of the FFI layer and of the language layers SHALL be locked in the repository. The automated checks SHALL fail when a locked Rust dependency has a known security advisory that is not explicitly waived with a written reason, or a licence incompatible with GPL-2.0-or-later. The FFI layer SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library. The crates it shares with the Rust workspace of `reimplementations/rust/` SHALL resolve to the same versions in both lockfiles.
+The exact versions of every dependency of the FFI layer and of the language layers SHALL be locked in the repository. The automated checks SHALL fail when a locked Rust dependency has a known security advisory that is not explicitly waived with a written reason, or a licence incompatible with GPL-2.0-or-later.
 
 #### Scenario: Disallowed licence
 - **WHEN** a Rust dependency whose licence is not on the allowed list is added to the FFI layer
 - **THEN** the dependency check fails, naming it
+
+### Requirement: Dependencies of the FFI layer
+The FFI layer SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library. The crates it shares with the Rust workspace of `reimplementations/rust/` SHALL resolve to the same versions in both lockfiles.
 
 #### Scenario: Diverging shared crate
 - **WHEN** the two lockfiles resolve different versions of a crate they share

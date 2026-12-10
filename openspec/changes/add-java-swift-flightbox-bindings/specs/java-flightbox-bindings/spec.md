@@ -5,19 +5,14 @@ Lets Android apps and desktop or server JVM programs, written in Java or Kotlin,
 ## ADDED Requirements
 
 ### Requirement: Java encryptor API
-The Java wrapper SHALL expose, over the `rust-flightbox-ffi` capability, referred to below as "the FFI layer":
-- a device profile type, loaded from a byte array, with optional limits;
-- an encryptor created from a profile, optional metadata and options, with either an inline ciphertext or an offloaded ciphertext written to a caller-given `java.io.OutputStream`;
-- chunk encryption from a byte array (whole, or with an offset and a length), from a `java.nio.ByteBuffer` (its remaining bytes, its position advancing to its limit), and from a `java.io.InputStream` read to its end;
-- an operation named `finish`, not `finalize`, which ends step 2 and runs step 3, writes the remaining payload ciphertext to the payload stream, and returns a finished cryptainer;
-- a finished cryptainer whose document can be obtained as a new byte array or written to an `OutputStream`, and whose document format and file suffix can be read;
-- a one-call operation encrypting a whole byte array payload into an inline cryptainer document.
-
-Limits and options SHALL be immutable values with the defaults of the FFI layer, each setting changed by a method returning a new value. The wrapper SHALL hold no cryptographic code and SHALL NOT re-validate what the FFI layer validates. Payload bytes written to the payload stream SHALL be the payload ciphertext in order, and the wrapper SHALL NOT close a stream it was given.
+The Java wrapper SHALL expose, over the `rust-flightbox-ffi` capability, referred to below as "the FFI layer", a device profile type, loaded from a byte array with optional limits, and an encryptor created from a profile, optional metadata and options, with either an inline ciphertext or an offloaded ciphertext written to a caller-given `java.io.OutputStream`. The wrapper SHALL hold no cryptographic code and SHALL NOT re-validate what the FFI layer validates.
 
 #### Scenario: Offloaded encryption into streams
 - **WHEN** a Java program loads a corpus-derived profile, creates an offloaded encryptor writing to a `FileOutputStream`, feeds a 1 MiB payload in 4096-byte array chunks, finishes and writes the cryptainer to another `FileOutputStream`, in each document format
 - **THEN** wacryptolib decrypts the resulting cryptainer and payload file to the original payload
+
+### Requirement: Java chunk encryption
+The Java wrapper SHALL encrypt chunks from a byte array (whole, or with an offset and a length), from a `java.nio.ByteBuffer` (its remaining bytes, its position advancing to its limit), and from a `java.io.InputStream` read to its end. Payload bytes written to the payload stream SHALL be the payload ciphertext in order, and the wrapper SHALL NOT close a stream it was given.
 
 #### Scenario: Buffer input
 - **WHEN** chunks are given as direct, heap and read-only `ByteBuffer`s with non-zero positions
@@ -27,21 +22,46 @@ Limits and options SHALL be immutable values with the defaults of the FFI layer,
 - **WHEN** a payload is given as an `InputStream` that returns short reads
 - **THEN** the output equals that of the same payload given as one byte array, and the stream is read to its end and left open
 
+### Requirement: Java finishing and finished cryptainers
+The Java wrapper SHALL provide an operation named `finish`, not `finalize`, which ends step 2 and runs step 3, writes the remaining payload ciphertext to the payload stream, and returns a finished cryptainer. A finished cryptainer SHALL give its document as a new byte array or written to an `OutputStream`, and SHALL give its document format and file suffix.
+
+#### Scenario: Finishing an offloaded encryptor
+- **WHEN** a Java program feeds a payload to an offloaded encryptor and calls `finish`
+- **THEN** the remaining payload ciphertext is written to the payload stream, and the finished cryptainer gives its document as a byte array and written to an `OutputStream`, with the same bytes, and gives its document format and file suffix
+
+### Requirement: Java one-call encryption
+The Java wrapper SHALL offer a one-call operation encrypting a whole byte array payload into an inline cryptainer document.
+
+#### Scenario: One-call inline encryption
+- **WHEN** a byte array payload is given to the one-call operation with a corpus-derived profile
+- **THEN** the document returned is an inline cryptainer that wacryptolib decrypts to the payload
+
+### Requirement: Java limits and options
+Limits and options SHALL be immutable values with the defaults of the FFI layer, each setting changed by a method returning a new value.
+
+#### Scenario: Changing a limit
+- **WHEN** a setting of a limits value is changed by its method
+- **THEN** a new value holding the change is returned, and the original value still holds its previous setting
+
 ### Requirement: Java exceptions
 Every error of the FFI layer SHALL be thrown as one checked exception class of the wrapper, exposing:
 - its status, a Java enum with one constant per error category of the FFI layer;
 - the status name (e.g. `WA_STATUS_INVALID_PROFILE`) and the description of the FFI layer;
 - the error location, an empty string when there is none.
 
-An `IOException` thrown by a caller's stream SHALL be propagated unchanged and SHALL put the encryptor in the failed state, every later call then throwing the wrong-state exception. A call on a closed or finished encryptor, or on a closed profile, SHALL throw the wrong-state exception. A null argument where none is allowed, or an offset and length outside a byte array, SHALL throw the standard unchecked Java exception for it (`NullPointerException`, `IndexOutOfBoundsException`) before any native call, and SHALL NOT change the state of the encryptor.
-
 #### Scenario: Status of a rejected profile
 - **WHEN** a profile with a cryptoconf holding a signature conf is loaded
 - **THEN** the exception thrown has the unsupported-signature status, its status name is `WA_STATUS_UNSUPPORTED_SIGNATURE`, and its location is not null
 
+### Requirement: Java stream failures and wrong state
+An `IOException` thrown by a caller's stream SHALL be propagated unchanged and SHALL put the encryptor in the failed state, every later call then throwing the wrong-state exception. A call on a closed or finished encryptor, or on a closed profile, SHALL throw the wrong-state exception.
+
 #### Scenario: Failing payload stream
 - **WHEN** the payload `OutputStream` throws an `IOException` during a chunk, and another chunk is then submitted
 - **THEN** the first call rethrows that `IOException`, and the second throws the wrong-state exception
+
+### Requirement: Java argument checks
+A null argument where none is allowed, or an offset and length outside a byte array, SHALL throw the standard unchecked Java exception for it (`NullPointerException`, `IndexOutOfBoundsException`) before any native call, and SHALL NOT change the state of the encryptor.
 
 #### Scenario: Bad slice of an array
 - **WHEN** a chunk is given with an offset of 10 and a length of 10 over an 8-byte array, then a valid chunk is given
@@ -53,7 +73,7 @@ The wrapper SHALL take metadata as a `java.util.Map` with `String` keys, or null
 - `java.util.List` of such values;
 - `java.util.Map` with `String` keys of such values.
 
-Any other value type, or a non-`String` key, SHALL throw `IllegalArgumentException` naming the path of the value. Nesting beyond the WA-CBOR maximum of 64 levels, including through a cycle, SHALL throw the nesting-too-deep exception without exhausting the stack. Every other rule on metadata SHALL be applied by the FFI layer. The wrapper SHALL also accept metadata given as WA-CBOR bytes.
+Any other value type, or a non-`String` key, SHALL throw `IllegalArgumentException` naming the path of the value.
 
 #### Scenario: Map metadata decoded by wacryptolib
 - **WHEN** a cryptainer is created with the metadata `{"device_id": "fb-07", "sequence": 42, "tags": ["a", "b"], "session": a UUID, "raw": 3 bytes}`
@@ -63,16 +83,22 @@ Any other value type, or a non-`String` key, SHALL throw `IllegalArgumentExcepti
 - **WHEN** the metadata holds a `Double` at the key `ratio` of a nested map `stats`
 - **THEN** creation throws `IllegalArgumentException` naming `stats.ratio`, before any native call
 
+### Requirement: Java metadata nesting and encoded form
+Nesting beyond the WA-CBOR maximum of 64 levels, including through a cycle, SHALL throw the nesting-too-deep exception without exhausting the stack. Every other rule on metadata SHALL be applied by the FFI layer. The wrapper SHALL also accept metadata given as WA-CBOR bytes.
+
 #### Scenario: Cyclic metadata
 - **WHEN** a metadata map contains a list that contains the map itself
 - **THEN** creation throws the nesting-too-deep exception
 
 ### Requirement: Java lifecycle and reclamation
-Device profiles and encryptors SHALL implement `java.lang.AutoCloseable`, with a `close()` method that throws no checked exception, may be called any number of times in any state, and releases the native object, wiping the secrets of an unfinished encryptor. A finished cryptainer SHALL hold no native object and need no closing. The native object of a profile or encryptor that the program drops without closing SHALL be released after the garbage collector has reclaimed its Java object, at the latest during a later creation of a profile or encryptor, without any thread of the wrapper's own. The documentation SHALL state that closing is required for prompt wiping.
+Device profiles and encryptors SHALL implement `java.lang.AutoCloseable`, with a `close()` method that throws no checked exception, may be called any number of times in any state, and releases the native object, wiping the secrets of an unfinished encryptor. A finished cryptainer SHALL hold no native object and need no closing.
 
 #### Scenario: Try-with-resources
 - **WHEN** an encryptor is used in a try-with-resources block that finishes it, then the block exits
 - **THEN** the encryptor is closed, and a further call on it throws the wrong-state exception
+
+### Requirement: Java reclamation of unclosed objects
+The native object of a profile or encryptor that the program drops without closing SHALL be released after the garbage collector has reclaimed its Java object, at the latest during a later creation of a profile or encryptor, without any thread of the wrapper's own. The documentation SHALL state that closing is required for prompt wiping.
 
 #### Scenario: Forgotten encryptor
 - **WHEN** a test drops 1000 unfinished encryptors without closing them, forces garbage collection, and creates one more encryptor
@@ -101,26 +127,28 @@ The wrapper SHALL be written in Java, compiled to Java 11 class files, and SHALL
 - **THEN** the Android build fails, naming the call
 
 ### Requirement: Kotlin interoperability without a Kotlin layer
-The wrapper SHALL be usable from Kotlin through its Java API alone, with no Kotlin source, artifact or dependency. Every public type, parameter and return value of the wrapper SHALL carry JSpecify nullness information, the wrapper's packages being null-marked, so that Kotlin sees non-null and nullable types instead of platform types. Profiles and encryptors SHALL work with Kotlin's `use {}`, limits and options SHALL be readable as Kotlin properties, and the documentation SHALL include a complete Kotlin example.
+The wrapper SHALL be usable from Kotlin through its Java API alone, with no Kotlin source, artifact or dependency. Every public type, parameter and return value of the wrapper SHALL carry JSpecify nullness information, the wrapper's packages being null-marked, so that Kotlin sees non-null and nullable types instead of platform types.
 
 #### Scenario: Null-safe Kotlin call sites
 - **WHEN** a Kotlin test module, compiled with warnings as errors, passes a nullable value where the wrapper requires a non-null one
 - **THEN** compilation fails with a nullability error
+
+### Requirement: Kotlin idioms and example
+Profiles and encryptors SHALL work with Kotlin's `use {}`, limits and options SHALL be readable as Kotlin properties, and the documentation SHALL include a complete Kotlin example.
 
 #### Scenario: Kotlin example
 - **WHEN** the Kotlin example of the documentation is compiled and run against the wrapper on the JVM
 - **THEN** it writes a cryptainer and its payload file that wacryptolib decrypts
 
 ### Requirement: Java cryptainer files
-The wrapper SHALL provide a helper creating a cryptainer file, and its payload file when offloaded, in a given directory from a given basename and an input stream, with the naming and ordering rules of sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification:
-- a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix of the basename, in any letter case, is stripped, and the lowercase suffix of the chosen format is appended, with `.payload` after it for the payload file;
-- existing files are never overwritten, files being created exclusively;
-- the payload file is complete, flushed and synchronized to storage before the cryptainer file is created;
-- on any failure, the files the helper created are deleted, and the exception is thrown.
+The wrapper SHALL provide a helper creating a cryptainer file, and its payload file when offloaded, in a given directory from a given basename and an input stream, with the naming and ordering rules of sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification. A trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix of the basename, in any letter case, SHALL be stripped, and the lowercase suffix of the chosen format appended, with `.payload` after it for the payload file.
 
 #### Scenario: Files written in order
 - **WHEN** the helper encrypts a payload offloaded in WA-CBOR with the basename `Clip.CRYPT`
 - **THEN** it writes `Clip.crypt.cbor.payload` then `Clip.crypt.cbor`, and wacryptolib decrypts them
+
+### Requirement: Java cryptainer file safety
+The file helper SHALL never overwrite an existing file, files being created exclusively. The payload file SHALL be complete, flushed and synchronized to storage before the cryptainer file is created. On any failure, the files the helper created SHALL be deleted, and the exception thrown.
 
 #### Scenario: No partial files
 - **WHEN** the payload source fails midway through an offloaded encryption with the helper
@@ -136,24 +164,26 @@ On Android, the wrapper SHALL load the native library packaged in the app. On ot
 2. the library found on `java.library.path`;
 3. the library of the running operating system and architecture, from the desktop natives JAR on the class path, extracted into a new directory readable only by the current user.
 
-When none is found, the first wrapper call SHALL throw an `UnsatisfiedLinkError` naming the operating system, the architecture and the places searched. The documentation SHALL state that JDK 24 and later warn about native access unless the application enables it (`--enable-native-access=ALL-UNNAMED`, or the `Enable-Native-Access` manifest attribute of an executable JAR).
-
 #### Scenario: Library from the natives JAR
 - **WHEN** a JVM program with the wrapper and the desktop natives JAR on its class path, and no system property set, creates a cryptainer on Linux x86_64, macOS arm64 and Windows x86_64
 - **THEN** the cryptainer is created, the library having been extracted into a directory accessible only to the current user
+
+### Requirement: Missing native library and native access
+When no native library is found, the first wrapper call SHALL throw an `UnsatisfiedLinkError` naming the operating system, the architecture and the places searched. The documentation SHALL state that JDK 24 and later warn about native access unless the application enables it (`--enable-native-access=ALL-UNNAMED`, or the `Enable-Native-Access` manifest attribute of an executable JAR).
 
 #### Scenario: Missing library
 - **WHEN** a JVM program uses the wrapper without the natives JAR on an operating system with no library on `java.library.path`
 - **THEN** the first call throws `UnsatisfiedLinkError` naming the operating system, the architecture and the places searched
 
 ### Requirement: Android packaging
-The wrapper SHALL be packaged as an Android library archive containing its classes and the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, with:
-- every 64-bit native library having LOAD segments aligned to 16 KB, and a `GNU_RELRO` segment compliant with 16 KB pages as defined by the Android documentation on page sizes;
-- a minimum API level of 24;
-- consumer shrinker rules keeping what the native interface binds and constructs, so that an app built with R8 code shrinking and obfuscation still works;
-- no desktop native library.
+The wrapper SHALL be packaged as an Android library archive containing its classes and the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, with a minimum API level of 24 and no desktop native library.
 
-The build SHALL fail when an alignment check of the packaged libraries fails.
+#### Scenario: Archive contents
+- **WHEN** the Android library archive is listed
+- **THEN** it holds the classes and the native libraries of the three ABIs, no desktop native library, and declares a minimum API level of 24
+
+### Requirement: Android 16 KB page alignment
+Every 64-bit native library of the Android archive SHALL have LOAD segments aligned to 16 KB, and a `GNU_RELRO` segment compliant with 16 KB pages as defined by the Android documentation on page sizes. The build SHALL fail when an alignment check of the packaged libraries fails.
 
 #### Scenario: 16 KB page device
 - **WHEN** the instrumented tests run on an Android emulator booted with 16 KB pages
@@ -163,16 +193,29 @@ The build SHALL fail when an alignment check of the packaged libraries fails.
 - **WHEN** the packaged archive is checked with the Android alignment tooling
 - **THEN** every `arm64-v8a` and `x86_64` library is reported aligned
 
+### Requirement: Android shrinker rules
+The Android archive SHALL carry consumer shrinker rules keeping what the native interface binds and constructs, so that an app built with R8 code shrinking and obfuscation still works.
+
 #### Scenario: Shrunk app
 - **WHEN** a test app depending on the archive is built in release mode with R8 enabled, creates a cryptainer, and triggers a profile error
 - **THEN** the cryptainer is created and valid, and the error is thrown as the wrapper's exception with its status
 
 ### Requirement: Java host tools in the interop suite
-The Java wrapper SHALL come with two host tools, built over a test build of the native library and runnable on Linux, macOS and Windows, that follow the command-line protocol of the C and Rust tools:
-- `wa_flightbox_encrypt_file_cli`, with the arguments, outputs, exit codes and file rules of the C tool;
-- `wa_flightbox_test_driver`, with the subcommands `build-info`, `load-profile` and `encrypt-cryptainer`, whose `build-info` reports the implementation `java`, the backend, both document formats and the list of subcommands it offers.
+The Java wrapper SHALL come with two host tools, built over a test build of the native library and runnable on Linux, macOS and Windows, that follow the command-line protocol of the C and Rust tools. The tool `wa_flightbox_encrypt_file_cli` SHALL have the arguments, outputs, exit codes and file rules of the C tool.
 
-The pytest interop suite SHALL drive these tools like the C and Rust builds, skipping for a build only the tests that need a subcommand the build does not list. With the Java tools among the builds given, the cryptainer, validation and CLI file tests SHALL run against them, and the parity tests SHALL compare their outputs with those of the other builds.
+#### Scenario: File tool of the Java wrapper
+- **WHEN** `wa_flightbox_encrypt_file_cli` is run with the arguments of a C tool run
+- **THEN** its outputs, exit code and files are those of the C tool
+
+### Requirement: Java test driver subcommands
+The tool `wa_flightbox_test_driver` SHALL have the subcommands `build-info`, `load-profile` and `encrypt-cryptainer`, and its `build-info` SHALL report the implementation `java`, the backend, both document formats and the list of subcommands it offers.
+
+#### Scenario: Build information of the Java driver
+- **WHEN** `build-info` of the Java test driver is run
+- **THEN** it reports the implementation `java`, the backend, both document formats and the subcommands `build-info`, `load-profile` and `encrypt-cryptainer`
+
+### Requirement: Interop suite use of the Java host tools
+The pytest interop suite SHALL drive the Java host tools like the C and Rust builds, skipping for a build only the tests that need a subcommand the build does not list. With the Java tools among the builds given, the cryptainer, validation and CLI file tests SHALL run against them, and the parity tests SHALL compare their outputs with those of the other builds.
 
 #### Scenario: Interop suite over the Java tools
 - **WHEN** the interop suite runs with the Java tools' build directory listed

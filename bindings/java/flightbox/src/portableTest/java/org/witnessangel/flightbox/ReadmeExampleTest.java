@@ -11,6 +11,7 @@ import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeNotNull;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -66,9 +67,12 @@ public final class ReadmeExampleTest {
             assertEquals(new File(directory, "java_example.crypt.cbor"), cryptainerFile);
             File payloadFile = new File(directory, "java_example.crypt.cbor.payload");
             assertTrue(payloadFile.length() >= payload.length);
-            byte[] document = Files.readAllBytes(cryptainerFile.toPath());
+            int firstByte;
+            try (FileInputStream input = new FileInputStream(cryptainerFile)) {
+                firstByte = input.read();
+            }
             // A WA-CBOR document is a map
-            assertEquals(0xa0, document[0] & 0xe0);
+            assertEquals(0xa0, firstByte & 0xe0);
             if (kept != null) {
                 BindingOutputs.keepFiles(
                         "java_readme_example",

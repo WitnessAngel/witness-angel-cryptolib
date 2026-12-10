@@ -105,7 +105,7 @@ static File encryptRecording(File profileFile, File recordingFile, File outputDi
     metadataValues.put("empty", new LinkedHashMap<String, Object>());
     try {
         CryptainerMetadata metadata = CryptainerMetadata.of(metadataValues);
-        try (DeviceProfile profile = DeviceProfile.load(Files.readAllBytes(profileFile.toPath()));
+        try (DeviceProfile profile = DeviceProfile.load(readFile(profileFile));
                 FileOutputStream payloadStream = new FileOutputStream(payloadFile);
                 CryptainerEncryptor encryptor =
                         CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream)) {
@@ -142,6 +142,18 @@ static File encryptRecording(File profileFile, File recordingFile, File outputDi
         throw error;
     }
     return cryptainerFile;
+}
+
+// File.toPath and Files.readAllBytes are API level 26: a FileInputStream works from API level 24
+private static byte[] readFile(File file) throws IOException {
+    try (InputStream input = new FileInputStream(file)) {
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int count; (count = input.read(buffer)) >= 0; ) {
+            content.write(buffer, 0, count);
+        }
+        return content.toByteArray();
+    }
 }
 ```
 
@@ -259,9 +271,8 @@ executable JAR, put `Enable-Native-Access: ALL-UNNAMED` in its manifest. A later
   it, and the instrumented tests passed on an API 36 emulator with 16 KB pages.
 - The archive brings consumer shrinker rules keeping what the native layer binds and constructs, so an app built with
   R8 code shrinking and obfuscation needs no rule of its own: the release build of `android-test-app` proves it.
-- The wrapper uses only APIs of API level 24 (Android lint fails the build otherwise). The Java example above does
-  not: `Files.readAllBytes` is API level 26, so below it read the profile with a `FileInputStream`, as the Kotlin
-  example does with `readBytes()`.
+- The wrapper uses only APIs of API level 24 (Android lint fails the build otherwise). The Java example above is
+  tested on API 24 too, reading the profile with a `FileInputStream` (`Files.readAllBytes` is API level 26).
 - Keep large payloads off the main thread (see "Threading"). The examples delete both files when a call fails, so no
   partial output is left in the app's storage.
 - The Android modules are configured, and their tests run, only with an Android SDK (see "Building and testing").

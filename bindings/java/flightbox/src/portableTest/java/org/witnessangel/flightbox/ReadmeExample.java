@@ -4,12 +4,12 @@
 
 package org.witnessangel.flightbox;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -38,7 +38,7 @@ final class ReadmeExample {
         metadataValues.put("empty", new LinkedHashMap<String, Object>());
         try {
             CryptainerMetadata metadata = CryptainerMetadata.of(metadataValues);
-            try (DeviceProfile profile = DeviceProfile.load(Files.readAllBytes(profileFile.toPath()));
+            try (DeviceProfile profile = DeviceProfile.load(readFile(profileFile));
                     FileOutputStream payloadStream = new FileOutputStream(payloadFile);
                     CryptainerEncryptor encryptor =
                             CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream)) {
@@ -75,5 +75,17 @@ final class ReadmeExample {
             throw error;
         }
         return cryptainerFile;
+    }
+
+    // File.toPath and Files.readAllBytes are API level 26: a FileInputStream works from API level 24
+    private static byte[] readFile(File file) throws IOException {
+        try (InputStream input = new FileInputStream(file)) {
+            ByteArrayOutputStream content = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            for (int count; (count = input.read(buffer)) >= 0; ) {
+                content.write(buffer, 0, count);
+            }
+            return content.toByteArray();
+        }
     }
 }

@@ -1293,7 +1293,7 @@ names. What differs:
 
 ### 10.5 Bindings over the Rust library
 
-Languages other than C, Rust and Go create cryptainers through bindings to the Rust library rather than through
+Languages other than Python (wacryptolib), C, Rust and Go create cryptainers through bindings to the Rust library rather than through
 their own copy of the algorithm (`bindings/`, whose `README.md` lists them with their shared conventions). A binding
 has the feature set and the input of the Rust profile above, and reproduces its bytes: each one replays the shared
 golden cases byte for byte under a test-only deterministic generator, and its outputs made with platform randomness

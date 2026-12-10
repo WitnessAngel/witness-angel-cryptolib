@@ -18,8 +18,8 @@ GPL-2.0-or-later like the repository, and an app that links it is a combined wor
 | `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08) and on Linux x86_64 (WSL, 2026-12-10): JDK 11, JDK 25, `-Xcheck:jni`, and the release library |
 | `flightbox-android` (the AAR) | built, with Android lint and the 16 KB alignment check; run in the R8 release build of `android-test-app` |
 | `kotlin-usage-check` | the Kotlin example below, compiled with warnings as errors and run, and the nullness check |
-| `android-test-app` | the instrumented tests pass on API 24 and on an API 36 16 KB page emulator (2026-12-08), driven by hand with `adb`, and the R8 release build creates a cryptainer on both |
-| `flightbox-host-tools` | build script only |
+| `android-test-app` | the instrumented tests pass on API 24 and on an API 36 16 KB page emulator (2026-12-08), driven by hand with `adb`, and the R8 release build creates a cryptainer on both; the same on a Fairphone FP3 phone (Android 13, 2026-12-10) |
+| `flightbox-host-tools` | the two host tools (`wa_flightbox_test_driver` with its batch mode, `wa_flightbox_encrypt_file_cli`) are tested and run in the interop suite (see "Interop suite duration") |
 
 ## Building and testing
 

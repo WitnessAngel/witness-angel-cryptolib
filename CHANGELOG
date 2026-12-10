@@ -199,7 +199,7 @@ Development
   (`wa_flightbox_test_driver`, with a batch mode that runs many requests in one JVM, and
   `wa_flightbox_encrypt_file_cli`) join the interop tests. Replayed against the shared golden cases, with the
   cryptainers decrypted by wacryptolib (`tox -e java_flightbox` and `tox -e swift_flightbox`, CI job
-  `swift-flightbox`, the Java CI jobs being still to add). The Java desktop part has been verified on
+  `swift-flightbox`; the CI jobs `java-flightbox` and `java-flightbox-hosts` are written in `ci.yml` and not yet run). The Java desktop part has been verified on
   Windows and on Linux x86_64 (WSL), and the Swift tests on Linux only, not yet on Apple platforms
 * Add a Go flightbox encryptor for Linux hosts and single-board computers (`reimplementations/go/`, see its
   README.md), with the feature set of the C and Rust ones: a pure-Go module (no cgo, Go 1.26 or later) over the

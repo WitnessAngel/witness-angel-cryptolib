@@ -146,7 +146,7 @@ Confidence: high (about 90%) that JNI is right for Android. About 80% that Rust 
 | Limits as options | run-time values (`EncryptorLimits`) | compile-time macros: one build per set of limits |
 | Toolchain on Android and Apple | rustup targets and the NDK linker; Xcode for the XCFramework | the NDK's CMake and Xcode natively; Mbed TLS fetched at configure time, or vendored |
 | Crypto backend in release | RustCrypto: pure Rust, constant-time software AES (fixsliced) | Mbed TLS 3.6 (Apache-2.0 or GPL-2.0+), mlkem-native |
-| Binary size per ABI (measured on `arm64-v8a` on 2026-11-23, task 3.9) | 766,848 bytes stripped, with `std` and `jni` | 189,960 bytes stripped (Mbed TLS backend, no JNI glue) |
+| Binary size per ABI (measured on `arm64-v8a` on 2026-11-23, task 3.9) | 766,704 bytes stripped, with `std` and `jni` (an earlier version of this table gave 766,848, a figure that matches no recorded measurement; 766,704 is the one in the sizes table of `bindings/README.md`, verified by `sizes.txt` of the build) | 189,960 bytes stripped (Mbed TLS backend, no JNI glue) |
 | Parity | byte-identical to C under the deterministic generator (tested) | byte-identical to Rust (tested) |
 | Allocation failure | small allocations abort (as an app's own Java or Swift code would) | always reported |
 
@@ -544,7 +544,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 
   The same applies to the Java classes it uses. Google Play accepts GPL apps whose source is offered. The App Store's terms are widely held to conflict with GPL distribution, which led to VLC's removal in 2011 **(a legal question, not verified)**. In practice, closed-source apps and App Store apps need another licence from the copyright holder.
 - **Dependencies.**
-  - `jni`, `getrandom` and the RustCrypto crates are MIT or Apache-2.0.
+  - `jni`, `getrandom` and the RustCrypto crates are MIT, Apache-2.0 or BSD-3-Clause (`x25519-dalek` 3.0.0, `curve25519-dalek` 5.1.0 and `subtle` 2.6.1, through the RustCrypto backend, are BSD-3-Clause; `bindings/rust_ffi/Cargo.lock`), all allowed by `deny.toml`.
   - JSpecify is Apache-2.0. Apache-2.0 is compatible with GPL-3.0, which "or later" allows, as `deny.toml` already notes.
   - cbindgen (MPL-2.0) is a build tool whose output, the header, is not a derivative of it **(unverified legal reading: a legal question for the author, with Open Question 3, which no technical check settles)**.
   - No LGPL or MPL code is linked, since there is no JNA and no UniFFI.
@@ -716,7 +716,7 @@ Rules shared by these methods:
 
 **Task 3.9: sizes.** The sizes are in bytes, from the release profile (`opt-level = 3` since 2026-12-09, LTO, one codegen unit, `strip = "symbols"`; first measured at `opt-level = "s"`) built from the staged workspace. They are recorded in `bindings/README.md`.
 - Release libraries at `opt-level = 3` (2026-12-09): arm64-v8a 856,000, armeabi-v7a 592,628 and x86_64 978,880 (+11.6, +12.1 and +11.7 %). At `opt-level = "s"` (2026-11-23) they were 766,704, 528,588 and 876,624.
-- Desktop libraries: windows-x86_64 793,088 at `opt-level = 3` (653,824 at `"s"`, +21 %) and linux-x86_64 855,904, measured at `"s"` only, built in WSL (Ubuntu 24.04), where `check-reproducibility --desktop` also passed.
+- Desktop libraries: windows-x86_64 793,088 at `opt-level = 3` (653,824 at `"s"`, +21 %) and linux-x86_64 855,904 at `"s"` (2026-11-23) and 953,384 at `opt-level = 3` (test-support 973,176 against 874,168 at `"s"`, +11.4 %; built in WSL, Ubuntu 24.04, on 2026-12-10), where `check-reproducibility --desktop` also passed. Only the Apple figures remain at `"s"`.
 - The C library for arm64-v8a is 189,960 bytes. It was built with Mbed TLS 3.6.8 and mlkem-native (`WA_LIBRARY_ONLY=ON`, `MinSizeRel`, NDK r30, API 24), linked into a stripped shared library with `--whole-archive` of `libwa_flightbox.a` and `--gc-sections`, with the same page size flags. It has no JNI glue and no operating-system hooks.
 - The Rust library is therefore about 4.5 times larger for `arm64-v8a`, at 0.82 MiB (0.73 MiB at `"s"`). That is well below the 2 MB threshold of D3, which stands.
 
@@ -747,7 +747,7 @@ Rules shared by these methods:
   - `boolean`, with `value`;
   - `integer`, with `value` as a decimal string, so that 64-bit values survive JSON readers;
   - `text`, with `value`;
-  - `bytes`, with `value` in base64;
+  - `bytes`, with `base64`, its content in base64 (the key of the generator and of `cases.json`);
   - `uuid`, with `value` in canonical text form;
   - `array`, with `items`;
   - `map`, with `entries`, a list of `{"key": text, "value": description}` in the order of the Python dictionary, the encoders sorting the keys.

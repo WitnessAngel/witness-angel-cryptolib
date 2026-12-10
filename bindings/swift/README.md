@@ -91,6 +91,11 @@ every later call then throwing the wrong-state error. No error of the library is
 (`check_no_trapping_code.py`) refuses force unwraps, `try!`, `as!`, `fatalError`, `precondition` and `assert` in
 `Sources/`.
 
+A panic of the native layer is caught at the C ABI and reported as the internal-error status, the encryptor then refusing
+every call. Two cases are not caught and abort the process: a second panic during the unwinding of a first one, and
+the failure of a small allocation inside the Rust library (design D9). Only the buffers whose size comes from the
+caller or from an input report an out-of-memory error.
+
 ### Threads and tasks
 
 Every call is synchronous and CPU-bound, and runs on the caller's thread: move long encryptions off the main actor

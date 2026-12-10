@@ -327,9 +327,13 @@ Two rules, which belong to the format and are not optional:
    both trees and compares the rest. From a `FINISHED` map to a later amendment, the only change allowed is the
    addition of missing `payload_signature_struct` fields.
 
-A file failing the check is refused by strict validation. Decryption should at least report it, and can still
-proceed with the last map; whether it must refuse instead is an open point (section 7). The check also bounds what
-an appended map can do: it cannot change the keys or the metadata of a cryptainer, only add signatures.
+Decision (2026-12-10): a file failing the check is still decrypted, with its last map, and an error entry is added
+to the operation report. This is what the decryptor already does for an invalid signature or a metadata mismatch.
+The check runs when the file is loaded, so its result has to reach the operation report of the decryption. A
+command which validates a cryptainer file reports the same failure.
+
+The check also bounds what an appended map can do: a map changing the keys or the metadata of a cryptainer, instead
+of only adding signatures, is reported.
 
 Checks which already exist settle part of the question, whichever map is read:
 
@@ -418,8 +422,7 @@ container with one contiguous ciphertext span does not. Segmented AEAD is indepe
 4. **Several payloads.** Is one container expected to hold several streams one day (video, audio, GPS track)?
 
 Smaller points, to settle once the direction is chosen: the suffix of the new format, whether the footer of section
-4.4 is part of the first version, the flush and `fsync` policy between chunks, and whether a file failing the
-consistency check of section 4.5 is refused by decryption, or decrypted with an error entry in the operation report.
+4.4 is part of the first version, and the flush and `fsync` policy between chunks.
 
 ---
 

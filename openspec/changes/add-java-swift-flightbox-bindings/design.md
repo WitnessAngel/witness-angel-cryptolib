@@ -905,6 +905,7 @@ The tests of `src/portableTest/java` are also the instrumented tests of `android
 - `connectedAndroidTest` uninstalls the app at the end, and the `binding-outputs` external files directory goes with it. The runs therefore installed the debug and test APKs and ran `adb shell am instrument -w`, then `adb pull` of the directory and the pytest decryption check. A Gradle task doing this, or a test option keeping the outputs, remains to be written.
 - On API 36, an `adb pull` run right after the release activity had logged its result got an empty cryptainer file and no manifest; the same pull a few seconds later got both files whole. The activity closes its streams without `sync()`, so the emulator's external storage layer may lag. Any automation should wait for, or poll, the manifest.
 - Under Git Bash, device paths given to `adb` need `MSYS_NO_PATHCONV=1`, or they are rewritten into Windows paths.
+- **Re-run with the opt-level 3 libraries (2026-12-10).** Both emulators pass the 46 portable tests, the R8 release APK creates a cryptainer on both, and the wacryptolib check passes on all four pulled directories (the manifest was polled for before each `adb pull`). The run found that `ReadmeExample` used `File.toPath` and `Files.readAllBytes` (API level 26), which fail with `NoSuchMethodError` on API 24: the example now reads the profile with a `FileInputStream`. With `MSYS_NO_PATHCONV=1` the host paths given to `adb install` and `adb pull` must be Windows paths (`cygpath -m`).
 
 ### Implementation notes of the Java host tools (2026-12-08)
 

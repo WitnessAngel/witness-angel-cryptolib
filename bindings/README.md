@@ -215,13 +215,28 @@ Keys, shards, ephemeral private keys, shared secrets and plaintext key structs a
 and never cross either edge; an encryptor released in any state wipes them, which a test checks under a scanning
 allocator. Nothing wipes what the app's runtime holds: the plaintext in the app's own buffers, copies made by the
 garbage collector or by copy-on-write, and an encryptor that is never closed, which the Java wrapper reclaims only at
-a later creation after collection. Process memory (swap, core dumps) is outside the library's control, as for every
-implementation.
+a later creation after collection. Process memory (swap, core dumps) and memory compression are outside the library's
+control, as for every implementation (section 8 of the encryptor specification). Payload chunks given as direct
+buffers or Swift bytes are read in place; chunks copied from Java arrays go through the wiped native scratch buffer,
+and a read-only heap `ByteBuffer` through a window array that is zero-filled after use.
+
+The profile, the metadata and every output are public data by the specification: the metadata is in clear in the
+cryptainer, and the library wipes secrets, not these.
 
 ### Licence
 
 The repository is GPL-2.0-or-later, and an app linking the native library, dynamically through JNI or statically on
-Apple platforms, is a combined work under the GPL. The App Store's terms are widely held to conflict with GPL
-distribution; closed-source and App Store apps need another licence from the copyright holder. The crate's
-dependencies (`jni`, `getrandom`, the RustCrypto crates, `zeroize`) are MIT or Apache-2.0, checked by
-`cargo deny`; cbindgen (MPL-2.0) is a build tool, not linked.
+Apple platforms, is a combined work under the GPL. Google Play accepts GPL apps whose source is offered. The App
+Store's terms are widely held to conflict with GPL distribution; closed-source and App Store apps would need another
+licence from the copyright holder.
+
+The licences of the crate's dependencies (`jni`, `getrandom`, the RustCrypto crates, `zeroize`) are MIT, Apache-2.0 or
+BSD-3-Clause (`x25519-dalek` 3.0.0, `curve25519-dalek` 5.1.0 and `subtle` 2.6.1 are BSD-3-Clause, through the RustCrypto
+backend), all allowed by `deny.toml` and checked by `cargo deny`. The Java JAR has one dependency, JSpecify
+(Apache-2.0, an `api` dependency), and Apache-2.0 is compatible with GPL-3.0, which "or later" allows. cbindgen
+(MPL-2.0) is a build tool, not linked; that its generated header is not a derivative of it is a reading that nobody
+has verified.
+
+The legal readings in this section (the App Store conflict, the status of the generated header) are not verified, and
+no technical check settles them. Whether to offer another licence or an exception is for the author to decide (design,
+Open Question 3).

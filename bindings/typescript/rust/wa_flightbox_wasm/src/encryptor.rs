@@ -30,6 +30,7 @@ use crate::javascript_bytes::{
 use crate::metadata::WasmMetadataBuilder;
 use crate::platform::JavaScriptPlatformHooks;
 use crate::profile::WasmProfile;
+use crate::stack_scrub::scrub_unused_stack;
 
 /// The crypto backend of the module: the pure-Rust one, the only one that builds for `wasm32-unknown-unknown`.
 pub type Backend = RustCryptoBackend;
@@ -238,6 +239,8 @@ impl EncryptorCore {
         offloaded: bool,
         hooks: &mut dyn PlatformHooks,
     ) -> Result<Self, WasmError> {
+        // A clean stack, so that the stack slots the library copies into its heap structures hold no stale secret
+        scrub_unused_stack();
         let encryptor = if offloaded {
             let queue = PayloadCiphertextQueue::default();
             let encryptor =
@@ -272,12 +275,14 @@ impl EncryptorCore {
             self.state = EncryptorState::Failed;
         }
         self.scratch.zeroize();
+        scrub_unused_stack();
     }
 
     /// Abandon the cryptainer, in any state. Idempotent.
     pub fn close(&mut self) {
         self.state = EncryptorState::Closed;
         self.scratch.zeroize();
+        scrub_unused_stack();
     }
 
     /// Step 2: encrypt a chunk, piece by piece, and return the payload ciphertext produced with its length (the
@@ -379,6 +384,13 @@ impl EncryptorCore {
     /// End of step 2 and step 3, then the serialization: at most once. Any error moves the encryptor to the failed
     /// state.
     pub fn finalize(&mut self) -> Result<FinishedOutputs, WasmError> {
+        let outputs = self.finalize_unscrubbed();
+        // The secrets of the library are dropped by now, on success and on error alike
+        scrub_unused_stack();
+        outputs
+    }
+
+    fn finalize_unscrubbed(&mut self) -> Result<FinishedOutputs, WasmError> {
         self.check_open()?;
         self.scratch.zeroize();
         let EncryptorState::Open(encryptor) = core::mem::replace(&mut self.state, EncryptorState::Failed) else {

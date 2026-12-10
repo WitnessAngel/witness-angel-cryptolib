@@ -141,14 +141,14 @@ The Rust host tools of the `rust-flightbox-encryptor` capability SHALL be built,
 - **THEN** it reports the Rust implementation, the RustCrypto backend, both document formats and the `wasm32` target architecture
 
 ### Requirement: WebAssembly module build
-The release module SHALL be built for the `wasm32-unknown-unknown` target with the Rust library's pure-Rust crypto backend only, using no WebAssembly feature beyond the default feature set of the pinned toolchain. The crate SHALL contain no hand-written `unsafe` code. Two release builds of the same source, with the same pinned toolchains, made in different directories, SHALL produce byte-identical `.wasm` and JavaScript glue files.
+The release module SHALL be built for the `wasm32-unknown-unknown` target with the Rust library's pure-Rust crypto backend only, using no WebAssembly feature beyond the default feature set of the pinned toolchain. The crate SHALL contain no hand-written `unsafe` code, except the one file of the global allocator that wipes every freed block. Two release builds of the same source, with the same pinned toolchains, made in different directories, SHALL produce byte-identical `.wasm` and JavaScript glue files.
 
 #### Scenario: Reproducible module
 - **WHEN** the release module is built twice from the same commit in two different directories
 - **THEN** the `.wasm` files and the glue files are byte-identical
 
-#### Scenario: No hand-written unsafe code
-- **WHEN** an `unsafe` block is added by hand to the crate
+#### Scenario: No other hand-written unsafe code
+- **WHEN** an `unsafe` block is added by hand to any file of the crate other than the wiping allocator
 - **THEN** the automated checks fail
 
 ### Requirement: Dependency hygiene of the WebAssembly layer

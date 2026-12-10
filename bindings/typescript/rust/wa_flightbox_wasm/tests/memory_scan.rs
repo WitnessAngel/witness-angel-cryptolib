@@ -151,22 +151,33 @@ fn assert_found(needle: &Needle) {
     assert!(found.len() == 1, "not found: {}", needle.description);
 }
 
-/// The search finds secrets left in each place where a forgotten wipe leaves them, each searched right after it
-/// is left (a later allocation of the same size would reuse a freed block), and does not find bytes that were
-/// never written to linear memory.
+fn assert_not_found(needle: &Needle) {
+    let found = found_needles(core::slice::from_ref(needle));
+    assert!(found.is_empty(), "left in linear memory: {}", needle.description);
+}
+
+/// The search finds secrets left in the places that the module does not wipe (a live block, a returned stack
+/// frame), each searched right after it is left, and does not find bytes that were never written to linear memory.
+/// The freed blocks, which the wiping allocator zeroes, hold none: the search there is the check of that allocator.
 #[wasm_bindgen_test]
 fn the_scan_finds_deliberately_left_secrets() {
     let mut guards = Vec::new();
 
-    let freed_alone = secret_needle("key freed unwiped in a block of its own", 32, 9001);
+    let freed_alone = secret_needle("key freed in a block of its own", 32, 9001);
     guards.push(free_before_a_live_block(freed_alone.bytes.to_vec()));
-    assert_found(&freed_alone);
+    assert_not_found(&freed_alone);
 
-    let freed_inside = secret_needle("key freed unwiped inside a larger block", 32, 9002);
+    let freed_inside = secret_needle("key freed inside a larger block", 32, 9002);
     let mut block = vec![0u8; 200];
     freed_inside.bytes.copy_to(&mut block[37..69]);
     guards.push(free_before_a_live_block(block));
-    assert_found(&freed_inside);
+    assert_not_found(&freed_inside);
+
+    let grown = secret_needle("key in a buffer that was grown by reallocation", 32, 9007);
+    let mut buffer = grown.bytes.to_vec();
+    buffer.reserve(4096);
+    guards.push(free_before_a_live_block(buffer));
+    assert_not_found(&grown);
 
     let live = secret_needle("key in a live block", 32, 9003);
     let live_block = live.bytes.to_vec();
@@ -178,8 +189,8 @@ fn the_scan_finds_deliberately_left_secrets() {
 
     let plaintext = pattern_array(2048, 9005);
     guards.push(free_before_a_live_block(plaintext.to_vec()));
-    assert_found(&Needle {
-        description: "window of a plaintext freed unwiped".to_owned(),
+    assert_not_found(&Needle {
+        description: "window of a freed plaintext".to_owned(),
         bytes: plaintext.slice(1024, 1024 + WINDOW_LENGTH),
         searched_by_windows: false,
     });

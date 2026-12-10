@@ -11,7 +11,7 @@
 //! `Uint8Array`s; no caller code runs during a call. Randomness comes from `crypto.getRandomValues` and the clock
 //! from `Date.now()`; the `test-support` feature adds the deterministic generator of the test drivers.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 // Faults of inputs are errors, never panics: a panic is a trap of the whole instance
 #![cfg_attr(
     not(test),
@@ -31,5 +31,7 @@ pub mod javascript_bytes;
 pub mod metadata;
 pub mod platform;
 pub mod profile;
+pub mod stack_scrub;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+pub mod wiping_allocator;

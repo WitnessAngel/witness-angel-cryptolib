@@ -1,13 +1,13 @@
 Metadata-Version: 2.4
 Name: extjson
-Version: 0.2.0
+Version: 0.2.1
 Summary: Extended JSON serialization library supporting main BSON types (datetime, bytes, UUID, Decimal, …)
 License-Expression: MIT
 License-File: LICENSE
 Keywords: json,extended json,extjson,bson,mongodb,serialization,datetime,uuid,decimal
 Author: Pascal Chambon
 Requires-Python: >=3.11
-Classifier: Development Status :: 4 - Beta
+Classifier: Development Status :: 5 - Production/Stable
 Classifier: Intended Audience :: Developers
 Classifier: Operating System :: OS Independent
 Classifier: Programming Language :: Python
@@ -204,7 +204,16 @@ milliseconds, and `decimal.InvalidOperation` for an invalid `$numberDecimal`.
   - it imports even without the `typing` and `decimal` modules;
   - if no `decimal` port is installed, decoding a `$numberDecimal` raises `ImportError`;
   - `sort_keys` is not applied by the `dump_to_json_*` helpers;
-  - on single-precision float builds, `$numberDouble` values can't round-trip exactly.
+  - `$date` ISO strings are normalized before being parsed by micropython-lib's `datetime.fromisoformat`,
+    which doesn't support the `Z` suffix, and only parses fractional seconds of exactly 6 digits (or of 3 digits
+    not followed by a negative UTC offset); so `"...:40.001-05:30"` is parsed as `"...:40.001000-05:30"`,
+    and `"...:40,5Z"` as `"...:40.500000+00:00"`, decoding to the same values as on CPython; malformed
+    strings raise `ValueError`, as do the few ISO 8601 forms that CPython parses but micropython-lib doesn't
+    (e.g. `"+0530"` offsets, basic `"20240102T030405"` and week `"2024-W01-2"` dates), whereas `extjson`
+    always emits `"YYYY-MM-DDTHH:MM:SS[.fff]<Z or ±HH:MM[:SS[.ffffff]]>"`;
+  - on single-precision float builds, `$numberDouble` values can't round-trip exactly;
+  - micropython-lib's `uuid.UUID` has no `__eq__`/`__hash__`, so decoded UUIDs compare by identity:
+    compare their `.bytes` instead (or use a fuller `uuid` implementation).
 
 ## Development
 
@@ -214,6 +223,13 @@ poetry run pytest test_extjson.py   # current interpreter
 poetry run pytest test_extjson.py --cov   # with branch coverage report
 poetry run tox                      # all supported Python versions
 poetry run ruff check . && poetry run ruff format --check .
+```
+
+`test_extjson_portable.py` only uses portable features, so that it also runs as a plain script under
+MicroPython (e.g. its Unix port), with the micropython-lib modules listed above in its path:
+
+```bash
+MICROPYPATH=.:/path/to/micropython-lib-modules micropython test_extjson_portable.py
 ```
 
 ## License

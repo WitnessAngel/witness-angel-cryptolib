@@ -857,14 +857,14 @@ testing = ["hatch", "pre-commit", "pytest", "tox"]
 
 [[package]]
 name = "extjson"
-version = "0.2.0"
+version = "0.2.1"
 description = "Extended JSON serialization library supporting main BSON types (datetime, bytes, UUID, Decimal, …)"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "extjson-0.2.0-py3-none-any.whl", hash = "sha256:1ceffd8c50643f2641f378aef7c59beb4dda72fca7629e4a19098365e895de2d"},
-    {file = "extjson-0.2.0.tar.gz", hash = "sha256:ce333a012c6ab721c500227a67dcde9a73cb65b9755f6a3e7b43a65f0bdd2ef6"},
+    {file = "extjson-0.2.1-py3-none-any.whl", hash = "sha256:1f5177770119353f092d5647f1b138723fa22d30cdb7988c3c270e42b0d0b4b5"},
+    {file = "extjson-0.2.1.tar.gz", hash = "sha256:39404e5b3be1c0af18dd8e2851e047e75d7f0874b63c1045d8fffb4dfa7c0aaa"},
 ]
 
 [[package]]
@@ -3112,4 +3112,4 @@ fallbacks = ["ecdsa", "pkcs1", "pyaes"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11, <4.0"
-content-hash = "ebb88541c2eee8a8cbccb3333ee861eeae3e68fc6f815bf530dd048a14b4bd2c"
+content-hash = "b2371802eb72de84ce2cb461259e3ed792f82c72135f5670debbac200ce853bb"

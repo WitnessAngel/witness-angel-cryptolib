@@ -57,7 +57,7 @@ pyudev = { version = "^0.22.0 ", platform = 'linux' }
 uuid0 = "^0.2.7"
 schema = "^0.7.7"
 decorator = "^5.1"
-extjson = "^0.2.0"
+extjson = "^0.2.1"
 
 # Pure-python crypto, for the fallback backend, used where pycryptodome's native code can't load (iOS, micropython...)
 # Also vendored by reimplementations/micropython/vendor_dependencies.py, at the same locked versions

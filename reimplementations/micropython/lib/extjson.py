@@ -124,7 +124,7 @@ def convert_from_extjson(ext_obj: Any) -> Any:
 
 
 def _convert_primitive_from_extjson_dict(ext_obj_dict: Mapping[str, Any]) -> Any:
-    assert isinstance(ext_obj_dict, dict), type(ext_obj_dict)
+    assert isinstance(ext_obj_dict, dict), type(ext_obj_dict)  # Don't leak data in error messages
     match = None
     if len(ext_obj_dict) != 1:
         return ext_obj_dict  # We assume it's not a {$type: ...} dict
@@ -256,15 +256,93 @@ def _parse_canonical_datetime(doc: Any) -> datetime.datetime:
     if not isinstance(dtm, (str, int)) or isinstance(dtm, bool):  # Beware, bool is a subclass of int
         raise TypeError(f"Date must be iso string or millisecond int: {doc}")
     if isinstance(dtm, str):
-        if IS_MICROPYTHON and dtm.endswith("Z"):
-            # micropython-lib's datetime.fromisoformat has no "Z" support,
-            # but does parse numeric UTC offsets.
-            dtm = dtm[:-1] + "+00:00"
-        res = datetime.datetime.fromisoformat(dtm)
+        # Errors must report the original string, not its normalized form
+        parsable_dtm = _normalize_isoformat_for_micropython(dtm) if IS_MICROPYTHON else dtm
+        res = datetime.datetime.fromisoformat(parsable_dtm)
         if not _is_aware_datetime(res):
             raise TypeError(f"Unsupported naive datetime: {dtm}")
         return res
     return _millis_to_utc_datetime(dtm)
+
+
+def _matches_digit_pattern(s: str, pattern: str) -> bool:
+    """Check that s matches pattern, where "D" stands for an ASCII digit and other characters for themselves.
+
+    Unlike str.isdigit(), only ASCII digits match, and unlike int(), signs, spaces and underscores don't."""
+    if len(s) != len(pattern):
+        return False
+    for char, expected in zip(s, pattern):
+        if expected == "D":
+            if not "0" <= char <= "9":
+                return False
+        elif char != expected:
+            return False
+    return True
+
+
+def _normalize_isoformat_for_micropython(dtm: str) -> str:
+    """Adapt an ISO 8601 datetime string to micropython-lib's datetime.fromisoformat().
+
+    The latter doesn't support the "Z" suffix (but parses numeric UTC offsets), and
+    only parses fractional seconds of exactly 6 digits, or of 3 digits when they are
+    not followed by a negative UTC offset: after 3 digits, anything but "+" is read
+    as 3 more microsecond digits, so "...:40.001-05:30" is rejected, while
+    "...:40.001+05:30" is accepted.
+
+    So we replace "Z" with "+00:00", and rewrite the fractional seconds as exactly
+    6 digits after a ".", which doesn't change the value; like CPython, we thus
+    accept "," as decimal separator, and fractions of any length, truncated to
+    microseconds. For example:
+
+        "2024-01-02T03:04:05Z"                 -> "2024-01-02T03:04:05+00:00"
+        "2024-01-02T03:04:05.001-05:30"        -> "2024-01-02T03:04:05.001000-05:30"
+        "2024-01-02T03:04:05.5Z"               -> "2024-01-02T03:04:05.500000+00:00"
+        "2024-01-02T03:04:05,5Z"               -> "2024-01-02T03:04:05.500000+00:00"
+        "2024-01-02T03:04:05.123456789+02:00"  -> "2024-01-02T03:04:05.123456+02:00"
+
+    Since micropython-lib's parser is also too lenient (it uses int() on fixed-width
+    slices, and doesn't check most separators), the shape of the string is checked
+    first, and ValueError is raised, like on CPython, on malformed strings like
+    " 024-01-02", "...T03:04:+5", "...+05x30" or "2024-01-02Z", instead of
+    decoding them to wrong values. Only these forms are
+    accepted, where "T" can be any character: "YYYY-MM-DD", or
+    "YYYY-MM-DDTHH[:MM[:SS[.fff...]]]" followed by nothing, by "Z", or by an offset
+    "+HH:MM[:SS[.ffffff]]" (or with "-"). The fractional seconds can use "," as
+    decimal separator, but can't be empty (CPython only rejects "...:05.Z" and
+    "...:05.+02:00" since 3.14.8, but always rejected "...:05.").
+    """
+    original = dtm
+    offset = ""
+    if dtm.endswith("Z"):
+        dtm, offset = dtm[:-1], "+00:00"
+    else:
+        for i in range(11, len(dtm)):  # Offset signs are searched after the date and its separator
+            if dtm[i] in "+-":
+                dtm, offset = dtm[:i], dtm[i:]
+                break
+
+    date, separator, time, fraction = dtm[:10], dtm[10:11], dtm[11:], None
+    if len(time) > 8 and time[8] in ".,":
+        time, fraction = time[:8], time[9:]
+
+    is_valid = _matches_digit_pattern(date, "DDDD-DD-DD")
+    if separator:  # A time is then mandatory
+        is_valid = is_valid and any(_matches_digit_pattern(time, p) for p in ("DD", "DD:DD", "DD:DD:DD"))
+    if fraction is not None:
+        is_valid = is_valid and bool(fraction) and _matches_digit_pattern(fraction, "D" * len(fraction))
+    if offset:
+        # Like on CPython, out-of-range offset minutes and seconds are carried over (e.g. "+05:60" is "+06:00")
+        is_valid = (
+            is_valid
+            and bool(separator)  # An offset needs a time
+            and any(_matches_digit_pattern(offset[1:], p) for p in ("DD:DD", "DD:DD:DD", "DD:DD:DD.DDDDDD"))
+        )
+    if not is_valid:
+        raise ValueError("Invalid isoformat string: %r" % original)
+
+    if fraction is not None:
+        time += "." + (fraction + "000000")[:6]
+    return date + separator + time + offset
 
 
 def _parse_canonical_int32(doc: Any) -> int:
@@ -415,7 +493,7 @@ def load_from_json_str(data, **extra_options):
     of the underlying parsers propagate on malformed data (JSONDecodeError and
     other ValueError subclasses, OverflowError, decimal.InvalidOperation...).
     """
-    assert isinstance(data, str), type(data)
+    assert isinstance(data, str), type(data)  # Don't leak data in error messages
     return loads(data, **extra_options)
 
 

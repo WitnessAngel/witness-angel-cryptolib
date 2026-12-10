@@ -94,7 +94,7 @@
   Verify: `dist/` holds the files of design D7.
 - [x] 7.2 Add the release checks of design D4: no `test-support` in the feature resolution, and the exports equal to `bindings/typescript/rust/release_exports.txt`. Verify: the check passes on the release build and fails on the test build (spec "Release artifact without the test option").
 - [x] 7.3 Measure and record in the README, between markers, the `.wasm` size (raw, gzip, Brotli, for `-Os` and `-Oz`) and the JavaScript sizes. Also record throughput in Node.js, Chromium, Firefox and WebKit for `AES_EAX` and `CHACHA20_POLY1305`. Add the 10 % size check. Verify: spec "Size regression" passes with a padded test file.
-- [ ] 7.4 Add the reproducibility check: two release builds in two directories, compared. Verify: spec "Reproducible module" passes in CI.
+- [x] 7.4 Add the reproducibility check: two release builds in two directories, compared. Verify: spec "Reproducible module" passes in CI. *(2026-12-09: two release builds in two directories, plus a third, give identical `.wasm` and glue files, SHA-256 d94b7eb7…cbb4cf6, in WSL Ubuntu 24.04 through `WA_CHECK_REPRODUCIBILITY=1`; the CI run is skipped by the author's decision.)*
 - [x] 7.5 Check the manifest: no `dependencies` or `peerDependencies`, `private` set, and the `npm pack --dry-run` file list without `src/testing/`. Verify: spec "No runtime dependency" passes.
 
 ## 8. WASI interoperability build
@@ -115,7 +115,7 @@
 ## 10. tox and CI
 
 - [x] 10.1 Complete `build_and_test_typescript_bindings.sh` with the order of design D13, the `WA_REQUIRE_ALL_STEPS` behaviour, and `$WA_BUILD_ROOT/interop_build_dirs.txt`. Verify: a local run with every tool present ends with all steps reported as run.
-- [ ] 10.2 Add the tox env `typescript_flightbox` of design D13. Verify: `tox -e typescript_flightbox` passes locally on Linux.
+- [ ] 10.2 Add the tox env `typescript_flightbox` of design D13. Verify: `tox -e typescript_flightbox` passes locally on Linux. *(2026-12-09, WSL Ubuntu 24.04, `tox -e typescript_flightbox` not green: its script ran 23 steps, with Rust checks, `cargo deny`, the lockfile comparison, the 64 MiB test, the release and test builds with their checks, the reproducibility check, `tsc`, the package checks, Vitest under Node.js 26 (126 passed, 1 skipped) and 22 (125 passed, 1 skipped), Deno and Bun, and the WASI build all passing, and 3 failing: the memory scan (5.6), and, with the Playwright browsers not launchable in this WSL (missing system libraries, no root), the Vitest run in Chromium, Firefox and WebKit and the browser page scenarios. The interop and golden-case pytest run, made directly, gave 999 passed and 221 failed, all the failures in the wasm32 builds: the POSIX WASI launcher preopened `/`, which made wasi-libc resolve relative paths against `/`; fixed in `interop/wasi_launcher.mjs` (preopens `.` and the top-level directory of each absolute argument), then the wasm32 tests give 592 passed, 16 skipped. Remaining: the browser steps on a machine that can run them, and 5.6.)*
 - [ ] 10.3 Add the CI job `typescript-flightbox` on `ubuntu-latest`, with actions pinned by SHA, `WA_REQUIRE_ALL_STEPS=1` and `WA_RUN_LARGE_PAYLOAD_TESTS=1`. Verify: the job passes on the branch, and its duration is recorded (risk R5).
 
 ## 11. Documentation

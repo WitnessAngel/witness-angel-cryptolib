@@ -134,10 +134,10 @@
   - _`ReadmeExampleTests` (the README example is the compiled one, and it runs) passed in `swift test` on Linux, Swift 6.4.3, through `build_and_test_swift_bindings.sh` (2026-12-08)._
 - [x] 8.4 In `docs/flightbox_specifications/flightbox_encryptor_specification.md`, found by heading: create the §10 subsection "Bindings over the Rust library" after the last implementation profile subsection, or add this change's paragraph if the WebAssembly bindings created it, and add a sentence under the table of "Notes for new reimplementations"; verified by the Sphinx `doc` tox environment building without warnings
   - _Subsection 10.5 gained a Java and Swift paragraph, and 10.6 a sentence under its table. `tox -e doc` (WSL, `-W`) builds without warnings, but the specification is not in the Sphinx tree (no `toctree` entry), so that build does not read it._
-- [ ] 8.5 Add a CHANGELOG entry for the Java and Swift bindings; verified by review
-  - _Entry written under Development, before the Go one. Not ticked: it needs the review, and it describes the Java wrapper and the Java host tools, which are not finished (tasks 4 and 6)._
+- [x] 8.5 Add a CHANGELOG entry for the Java and Swift bindings; verified by review
+  - _Entry under Development, before the Go one, reviewed on 2026-12-10 against the finished Java work (wrapper, host tools with batch mode, AAR, `opt-level = 3`); it states that desktop Java is verified on Windows only, Swift on Linux only, and that the Java CI jobs are still to add._
 
 ## 9. Validation
 
-- [ ] 9.1 Run `openspec validate add-java-swift-flightbox-bindings --strict`; verified by it reporting the change as valid
-  - _Passes after groups 1 to 3 (2026-11-23). It is to be run again when the change is complete._
+- [x] 9.1 Run `openspec validate add-java-swift-flightbox-bindings --strict`; verified by it reporting the change as valid
+  - _Re-run on 2026-12-10, after splitting every requirement over 500 characters of the Java, Swift and Rust FFI specs: valid, no warning._

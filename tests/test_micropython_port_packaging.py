@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Tests of the packaging of the MicroPython flightbox port (reimplementations/micropython/): its vendored copies and
-patches, its platform utilities, and a smoke run of the port whose cryptainers wacryptolib decrypts. The smoke run uses
-CPython, plus the MicroPython interpreter of the WA_MICROPYTHON environment variable (or "micropython" in PATH), if
+"""Tests of the packaging of the MicroPython flightbox port (ports/reimplementations/micropython/): its vendored copies
+and patches, its platform utilities, and a smoke run of the port whose cryptainers wacryptolib decrypts. The smoke run
+uses CPython, plus the MicroPython interpreter of the WA_MICROPYTHON environment variable (or "micropython" in PATH), if
 any: e.g. WA_MICROPYTHON=/path/to/micropython (a command line, split on whitespace)."""
 
 import importlib
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
-MICROPYTHON_DIR = REPOSITORY_DIR / "reimplementations" / "micropython"
+MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
 
 
 def _load_module_from_path(name, path):

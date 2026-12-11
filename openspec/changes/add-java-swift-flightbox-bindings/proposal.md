@@ -2,11 +2,11 @@
 
 The Witness Angel apps that run on phones today are Python apps: the Authenticator for Android and iOS (`docs/flightbox_cli_tutorial.rst`) is built with python-for-android and kivy-ios over wacryptolib (`docs/audits/archives/post_quantum_algorithms_report.md`, section 7), and it is a trustee, not an encryptor. No native Android, JVM or Apple app can create cryptainers without embedding a Python runtime and pycryptodome. That native recorder apps, server-side Java services or third-party apps recording evidence will want to embed the encryptor is an **assumption of this proposal**: the repository does not document such consumers. What the repository does document is the target: the encryptor specification names Kotlin and Swift among its intended languages (its introduction).
 
-On 2026-11-22 the author decided that only Go gets a reimplementation of the encryptor, every other language using a binding to the Rust or C library, and that the JVM world gets **a thin Java wrapper, also used from Kotlin, with no Kotlin library**. This change replaces `add-kotlin-swift-flightbox-bindings`, whose UniFFI-generated Kotlin bindings no longer fit that decision. The Rust library (`reimplementations/rust/`, change `add-rust-flightbox-encryptor`) already implements steps 1 to 3 in memory-safe code, builds for Android and Apple targets with stock toolchains, and is byte-identical to the C library. One small native layer over it can serve both Java and Swift.
+On 2026-11-22 the author decided that only Go gets a reimplementation of the encryptor, every other language using a binding to the Rust or C library, and that the JVM world gets **a thin Java wrapper, also used from Kotlin, with no Kotlin library**. This change replaces `add-kotlin-swift-flightbox-bindings`, whose UniFFI-generated Kotlin bindings no longer fit that decision. The Rust library (`ports/reimplementations/rust/`, change `add-rust-flightbox-encryptor`) already implements steps 1 to 3 in memory-safe code, builds for Android and Apple targets with stock toolchains, and is byte-identical to the C library. One small native layer over it can serve both Java and Swift.
 
 ## What Changes
 
-- Add one native FFI crate over the existing `wa_flightbox` library and its RustCrypto backend, in its own cargo workspace under a new top-level `bindings/` tree (bindings are not reimplementations). The Rust library's public API is used as is, without modifying it. The crate has:
+- Add one native FFI crate over the existing `wa_flightbox` library and its RustCrypto backend, in its own cargo workspace under a new top-level `ports/bindings/` tree (bindings are not reimplementations). The Rust library's public API is used as is, without modifying it. The crate has:
   - a safe binding core: profile loading, the encryptor state machine, the "pull" model of outputs, OS randomness, error mapping, metadata decoding;
   - two thin edges over that core, which hold the only `unsafe` code, each block documented:
     - a small C ABI with a committed header, which Swift imports directly through a module map;
@@ -64,19 +64,19 @@ On 2026-11-22 the author decided that only Go gets a reimplementation of the enc
 
 ## Impact
 
-- Builds on `add-rust-flightbox-encryptor` (implemented, not yet archived), whose `wa_flightbox`, `wa_flightbox_backend_rustcrypto` and `wa_flightbox_backend_conformance` crates and host tools are used unchanged. Supersedes `add-kotlin-swift-flightbox-bindings`, which the coordinator removes. Shares the `bindings/` conventions (tree, golden cases, pull model, native randomness, test-only deterministic feature) with the sibling change `add-typescript-flightbox-wasm-bindings`.
-- New tree `bindings/`:
-  - `bindings/rust_ffi/`: a cargo workspace with the FFI crate, its own `Cargo.lock`, toolchain pin and `deny.toml`, and the committed C header;
-  - `bindings/java/`: a Gradle build with the wrapper, the desktop natives JAR, the AAR, the host tools and an R8 test app;
-  - `bindings/swift/`: the Swift package and the XCFramework script;
-  - `bindings/golden_cases/`.
-- New dependencies, for `bindings/` only:
+- Builds on `add-rust-flightbox-encryptor` (implemented, not yet archived), whose `wa_flightbox`, `wa_flightbox_backend_rustcrypto` and `wa_flightbox_backend_conformance` crates and host tools are used unchanged. Supersedes `add-kotlin-swift-flightbox-bindings`, which the coordinator removes. Shares the `ports/bindings/` conventions (tree, golden cases, pull model, native randomness, test-only deterministic feature) with the sibling change `add-typescript-flightbox-wasm-bindings`.
+- New tree `ports/bindings/`:
+  - `ports/bindings/native_rust_ffi/`: a cargo workspace with the FFI crate, its own `Cargo.lock`, toolchain pin and `deny.toml`, and the committed C header;
+  - `ports/bindings/java/`: a Gradle build with the wrapper, the desktop natives JAR, the AAR, the host tools and an R8 test app;
+  - `ports/bindings/swift/`: the Swift package and the XCFramework script;
+  - `ports/bindings/golden_parity_cases/`.
+- New dependencies, for `ports/bindings/` only:
   - Rust: `jni` 0.22 (MIT or Apache-2.0) and `getrandom` 0.4 (MIT or Apache-2.0);
   - Java: JSpecify 1.0 annotations (Apache-2.0);
   - tools: cbindgen 0.29 (MPL-2.0), used as a command-line tool to regenerate the header, not linked.
 
-  No dependency is added to wacryptolib nor to the Rust workspace of `reimplementations/rust/`. No JNA, no UniFFI.
-- `reimplementations/c-language/tests/interop/`: the support module learns one more implementation (`java`) and skips the driver subcommands that a build does not list in its `build-info`. Its start-script discovery accepts the `.bat` launchers of the Java tools on Windows. These edits sit beside those of `add-typescript-flightbox-wasm-bindings` (target architecture, `.mjs` launchers) and `add-go-flightbox-encryptor` in the same module. The C and Rust sources are not modified.
+  No dependency is added to wacryptolib nor to the Rust workspace of `ports/reimplementations/rust/`. No JNA, no UniFFI.
+- `ports/reimplementations/c-language/tests/interop/`: the support module learns one more implementation (`java`) and skips the driver subcommands that a build does not list in its `build-info`. Its start-script discovery accepts the `.bat` launchers of the Java tools on Windows. These edits sit beside those of `add-typescript-flightbox-wasm-bindings` (target architecture, `.mjs` launchers) and `add-go-flightbox-encryptor` in the same module. The C and Rust sources are not modified.
 - Licence: the bindings are GPL-2.0-or-later like the rest of the repository. An app embedding them is distributed, as a whole, under the GPL, which matters for closed-source apps and for the Apple App Store. This change states it and leaves the licensing decision to the author (design Open Questions).
 - `tox.ini` and `.github/workflows/ci.yml` gain two environments and the jobs that run them:
   - on `ubuntu-latest`: Rust with the Android targets, a JDK, Gradle, the Android SDK and NDK r30, and an x86_64 emulator with KVM;

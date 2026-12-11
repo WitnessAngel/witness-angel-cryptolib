@@ -115,7 +115,7 @@ Development
   it supports all algorithms of the pycryptodome backend (except ML_KEM_768, ML_DSA_65 and the Ed25519, Ed448 and curve448 ECC curves) and the PKCS#8/PKCS#1/SubjectPublicKeyInfo PEM formats it writes (not e.g. SEC1 or OpenSSH keys from other tools), except legacy DES3-protected private keys (DSA keys of wacryptolib <= 0.12, RSA keys of wacryptolib <= 0.8)
 * Test both crypto backends against official vectors (NIST, RFC, Wycheproof) and against each other
 * Stop vendoring rsa and pyasn1 for MicroPython, whose flightbox only encrypts with raw RSA public numbers
-* Move MicroPython flightbox sources to a `reimplementations/micropython/src/cryptainer/` package, whose `_flightbox.py` is now a verbatim
+* Move MicroPython flightbox sources to a `ports/reimplementations/micropython/src/cryptainer/` package, whose `_flightbox.py` is now a verbatim
   copy of wacryptolib's one (refreshed by `vendor_dependencies.py`) instead of an outdated fork
 * Accept ECC curve names case-insensitively, and hash algorithm names case-insensitively in the internal crypto backends (not in `hash_message()`), which now both reject hash algorithms other than SHA256, SHA512, SHA3_256 and SHA3_512 with a ValueError
 * Add post-quantum algorithms:
@@ -170,38 +170,39 @@ Development
 * Encryption rejects, before any key generation and in both key ciphertext formats, cryptainer metadata holding at
   any depth a single-key map whose key is an Extended JSON keyword (e.g. `{"$uuid": "..."}`): in Extended JSON
   cryptainers it was read back as a typed value, or made the cryptainer impossible to load
-* Add a portable C99 flightbox encryptor for microcontrollers (`reimplementations/c-language/`, see its README.md):
-  steps 1 to 3 of the encryptor specification, from a WA-CBOR device profile (cryptoconf plus raw trustee public keys,
-  specified in `docs/flightbox_specifications/flightbox_device_profile_specification.md` and exported by
-  `scripts/flightbox/export_device_profile.py`), with Mbed TLS (and mlkem-native) or wolfCrypt backends, Extended
-  JSON and/or WA-CBOR output selected at compile time, a host CLI, and unit, fuzz and interop tests against wacryptolib
+* Add a portable C99 flightbox encryptor for microcontrollers (`ports/reimplementations/c-language/`, see its
+  README.md): steps 1 to 3 of the encryptor specification, from a WA-CBOR device profile (cryptoconf plus raw trustee
+  public keys, specified in `docs/flightbox_specifications/flightbox_device_profile_specification.md` and exported by
+  `scripts/flightbox/export_device_profile.py`), with Mbed TLS (and mlkem-native) or wolfCrypt backends, Extended JSON
+  and/or WA-CBOR output selected at compile time, a host CLI, and unit, fuzz and interop tests against wacryptolib
   (`tox -e c_flightbox`)
-* Add a memory-safe Rust flightbox encryptor (`reimplementations/rust/`, see its README.md), with the feature set of
-  the C one: a `no_std` core crate without `unsafe` code nor crypto dependency, over a public crypto backend trait;
-  a pure-Rust RustCrypto backend (default) and a wolfCrypt backend through FFI bindings; Extended JSON and/or WA-CBOR
+* Add a memory-safe Rust flightbox encryptor (`ports/reimplementations/rust/`, see its README.md), with the feature set
+  of the C one: a `no_std` core crate without `unsafe` code nor crypto dependency, over a public crypto backend trait; a
+  pure-Rust RustCrypto backend (default) and a wolfCrypt backend through FFI bindings; Extended JSON and/or WA-CBOR
   output selected by cargo features; host tools following the command-line protocol of the C ones, so that the same
   interop tests drive both implementations and compare their outputs, byte-identical under the same random bytes and
   clock; conformance, unit and fuzz tests, Cortex-M33 and Cortex-M4 builds (`tox -e rust_flightbox`)
 * Add TypeScript bindings over the Rust flightbox library, compiled to WebAssembly: the private package
-  `@witnessangel/flightbox-wasm` (`bindings/typescript/`, see its README.md), with no runtime dependency, for
+  `@witnessangel/flightbox-wasm` (`ports/bindings/typescript/`, see its README.md), with no runtime dependency, for
   browsers, Workers, Node.js 22+, Deno and Bun, with a Web Streams adapter and a Node.js file helper; outputs returned
   by each call, platform randomness only; tested in Node.js 22 and 26, Chromium, Firefox, WebKit, Deno and Bun against
-  shared golden cases (`bindings/golden_cases/`), with its cryptainers decrypted by wacryptolib; the interop tests also
-  run against a `wasm32-wasip1` build of the Rust host tools (`tox -e typescript_flightbox`, CI job
+  shared golden cases (`ports/bindings/golden_parity_cases/`), with its cryptainers decrypted by wacryptolib; the
+  interop tests also run against a `wasm32-wasip1` build of the Rust host tools (`tox -e typescript_flightbox`, CI job
   `typescript-flightbox`)
-* Add Java and Swift bindings over the Rust flightbox library (`bindings/`, see its README.md): one native library
-  (`bindings/rust_ffi/`, the Rust library with its RustCrypto backend, built with `opt-level = 3`) with a JNI edge
-  for the Java wrapper and a C ABI edge for the Swift package `WAFlightbox` (iOS 15 and macOS 12, XCFramework,
-  privacy manifest, `bindings/swift/`); platform randomness only, outputs produced by each call, errors carrying the
-  status names and locations of the C library, panics contained at the boundary. The Java wrapper
-  (`bindings/java/`, Java 11 class files, usable from Kotlin through JSpecify nullness) is delivered as a JAR with
+* Add Java and Swift bindings over the Rust flightbox library (`ports/bindings/`, see its README.md): one native library
+  (`ports/bindings/native_rust_ffi/`, the Rust library with its RustCrypto backend, built with `opt-level = 3`) with a
+  JNI edge for the Java wrapper and a C ABI edge for the Swift package `WAFlightbox` (iOS 15 and macOS 12, XCFramework,
+  privacy manifest, `ports/bindings/swift/`); platform randomness only, outputs produced by each call, errors carrying
+  the status names and locations of the C library, panics contained at the boundary. The Java wrapper
+  (`ports/bindings/java/`, Java 11 class files, usable from Kotlin through JSpecify nullness) is delivered as a JAR with
   desktop natives and as an Android AAR (API 24 and later, 16 KB aligned libraries, R8 rules); its host tools
   (`wa_flightbox_test_driver`, with a batch mode that runs many requests in one JVM, and
   `wa_flightbox_encrypt_file_cli`) join the interop tests. Replayed against the shared golden cases, with the
-  cryptainers decrypted by wacryptolib (`tox -e java_flightbox` and `tox -e swift_flightbox`, CI job
-  `swift-flightbox`; the CI jobs `java-flightbox` and `java-flightbox-hosts` are written in `ci.yml` and not yet run). The Java desktop part has been verified on
-  Windows and on Linux x86_64 (WSL), and the Swift tests on Linux only, not yet on Apple platforms
-* Add a Go flightbox encryptor for Linux hosts and single-board computers (`reimplementations/go/`, see its
+  cryptainers decrypted by wacryptolib (`tox -e java_flightbox` and `tox -e swift_flightbox`, CI job `swift-flightbox`;
+  the CI jobs `java-flightbox` and `java-flightbox-hosts` are written in `ci.yml` and not yet run). The Java desktop
+  part has been verified on Windows and on Linux x86_64 (WSL), and the Swift tests on Linux only, not yet on Apple
+  platforms
+* Add a Go flightbox encryptor for Linux hosts and single-board computers (`ports/reimplementations/go/`, see its
   README.md), with the feature set of the C and Rust ones: a pure-Go module (no cgo, Go 1.26 or later) over the
   standard library's crypto, `golang.org/x/crypto` for ChaCha20 and Poly1305 and `filippo.io/bigmod` for raw RSA;
   a `flightbox` package taking native Go metadata and streaming through `io.Writer`, with every random draw through

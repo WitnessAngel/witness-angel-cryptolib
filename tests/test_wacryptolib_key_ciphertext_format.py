@@ -367,7 +367,7 @@ def test_flightbox_rejects_too_many_shards_before_any_random_draw(nested):
 
 def test_micropython_flightbox_core_is_a_verbatim_copy():
     original_path = REPOSITORY_DIR / "src" / "wacryptolib" / "cryptainer" / "_flightbox.py"
-    copy_path = REPOSITORY_DIR / "reimplementations" / "micropython" / "src" / "cryptainer" / "_flightbox.py"
+    copy_path = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython" / "src" / "cryptainer" / "_flightbox.py"
     assert copy_path.read_bytes() == original_path.read_bytes(), "Re-copy _flightbox.py into the MicroPython port"
 
 

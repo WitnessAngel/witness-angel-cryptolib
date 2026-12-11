@@ -224,7 +224,7 @@ Each covered implementation SHALL deliver payload ciphertext in its documented i
 The shared bindings documentation SHALL describe this convention, and SHALL promise no API that does not exist.
 
 #### Scenario: Bindings documentation
-- **WHEN** `bindings/README.md` is read
+- **WHEN** `ports/bindings/README.md` is read
 - **THEN** it states how each binding delivers payload ciphertext, and does not mention an `async` Swift API
 
 ### Requirement: CPython finalize_cryptainer with a deprecated finalize

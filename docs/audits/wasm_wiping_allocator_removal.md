@@ -1,10 +1,10 @@
 # Removing the wiping allocator of the WebAssembly module without leaking secrets
 
 Date: 2026-12-10. Status: audit and plan, no code changed by this document.
-Scope: `bindings/typescript/rust/wa_flightbox_wasm/src/wiping_allocator.rs`, the global allocator that zeroes every
-heap block when it is freed, and what the Rust library (`reimplementations/rust/`: `wa_flightbox` and
+Scope: `ports/bindings/typescript/rust/wa_flightbox_wasm/src/wiping_allocator.rs`, the global allocator that zeroes
+every heap block when it is freed, and what the Rust library (`ports/reimplementations/rust/`: `wa_flightbox` and
 `wa_flightbox_backend_rustcrypto`) would have to do so that the allocator can be deleted while the memory scan test
-(`bindings/typescript/rust/wa_flightbox_wasm/tests/memory_scan.rs`, task 5.6 of the OpenSpec change
+(`ports/bindings/typescript/rust/wa_flightbox_wasm/tests/memory_scan.rs`, task 5.6 of the OpenSpec change
 `add-typescript-flightbox-wasm-bindings`) still finds nothing. Complements the design of that change (decision D8,
 "Freed memory" and "Review of 2026-11-23").
 
@@ -156,12 +156,12 @@ states).
    scan, and fix what it finds. The expected end state is zero findings with the allocator off.
 3. Delete `wiping_allocator.rs`, the `pub mod` line, the `#![deny(unsafe_code)]` of `lib.rs` (back to
    `#![forbid(unsafe_code)]`) and the `ALLOWED_UNSAFE_FILES` entry of
-   `bindings/typescript/scripts/check_no_unsafe_code.py`. In the design, restore the rule "no `unsafe`" in D8 and in
-   the spec scenario "No hand-written unsafe code" of `rust-flightbox-wasm`.
+   `ports/bindings/typescript/scripts/check_no_unsafe_code.py`. In the design, restore the rule "no `unsafe`" in D8 and
+   in the spec scenario "No hand-written unsafe code" of `rust-flightbox-wasm`.
 4. Replace the control test `the_scan_finds_deliberately_left_secrets`: its freed-block cases assert today that the
    wiping allocator leaves nothing; without it they must again assert that the search finds what a forgotten wipe
    leaves (the version of the test committed before this change, `05036d6`, did exactly that).
-5. Re-record the module sizes in `bindings/typescript/README.md`, which the build script checks.
+5. Re-record the module sizes in `ports/bindings/typescript/README.md`, which the build script checks.
 6. Run `tox -e typescript_flightbox` and `tox -e rust_flightbox`.
 
 ## 5. Risks and trade-offs

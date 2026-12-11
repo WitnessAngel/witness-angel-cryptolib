@@ -17,11 +17,11 @@
 - [ ] 2.2 Add `document_format()` and `is_offloaded()` to `CryptainerEncryptor`, and `cryptainer_suffix()` to `FinishedCryptainer`. Verified by unit tests on an inline JSON and an offloaded CBOR encryptor, before and after `finalize_cryptainer`.
 - [ ] 2.3 Add `wa_flightbox::VERSION`, the associated constant `CryptoBackend::NAME` (`RUSTCRYPTO`, `WOLFCRYPT`) and `build_information::<B>()`, which returns the common fields (`implementation` `rust`, `version`, `backend`, `document_formats`, `test_support`). Make the `build-info` subcommand of `wa_flightbox_test_driver` print them. Verified by unit tests under each cargo feature combination, and by the interop suite's `build-info` parsing.
 - [ ] 2.4 Make `Display` of `Error` follow the layout `WA_STATUS_<NAME>: <description> (at <location>)`. Verified by unit tests with and without a location.
-- [ ] 2.5 Update `reimplementations/rust/README.md` (API section, examples, the trait constant in the backend section) and run `check_retired_api_names.py --tree rust`. Verified by the README examples compiling as doctests or an example target, and the check passing.
+- [ ] 2.5 Update `ports/reimplementations/rust/README.md` (API section, examples, the trait constant in the backend section) and run `check_retired_api_names.py --tree rust`. Verified by the README examples compiling as doctests or an example target, and the check passing.
 
 ## 3. Bindings' internal layers over Rust
 
-- [ ] 3.1 Update the WebAssembly glue (`bindings/typescript/rust/`) and `wa_flightbox_ffi` (`bindings/rust_ffi/`) to the renamed Rust API, and rename their finalizing entry points:
+- [ ] 3.1 Update the WebAssembly glue (`ports/bindings/typescript/rust/`) and `wa_flightbox_ffi` (`ports/bindings/native_rust_ffi/`) to the renamed Rust API, and rename their finalizing entry points:
   - the C ABI function `wa_ffi_encryptor_finish` becomes `wa_ffi_encryptor_finalize_cryptainer` (`c_abi.rs`);
   - the JNI native `finishEncryptor` becomes `finalizeCryptainer` (`jni_edge.rs`, `NATIVE_BRIDGE_METHODS`, and the package-private `NativeBridge` of the Java layer, which must change in the same commit);
   - the WASM handle method `finalize` becomes `finalizeCryptainer` (`wa_flightbox_wasm/src/encryptor.rs`), with its TypeScript call in `api.ts`.
@@ -44,7 +44,7 @@
   - a too-deep metadata tree;
   - a NULL buffer.
 - [ ] 4.3 Add `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded`, `WA_OFFLOADED_PAYLOAD_SUFFIX`, `WA_FLIGHTBOX_VERSION` (from the CMake project version) and `wa_flightbox_get_build_information()`. Make the test driver's `build-info` print the common fields. Verified by unit tests, and by the interop suite parsing `build-info`.
-- [ ] 4.4 Update `reimplementations/c-language/README.md` (API, examples, footprint table if the symbols change) and run `check_retired_api_names.py --tree c`. Verified by the README example compiling in the CMake example target, or by a test building it, and the check passing.
+- [ ] 4.4 Update `ports/reimplementations/c-language/README.md` (API, examples, footprint table if the symbols change) and run `check_retired_api_names.py --tree c`. Verified by the README example compiling in the CMake example target, or by a test building it, and the check passing.
 
 ## 5. Go library
 
@@ -60,7 +60,7 @@
   - a test that an existing file gives an error matching `fs.ErrExist` and stays unchanged;
   - the CLI interop tests.
 - [ ] 5.4 Add `Version`, `GetBuildInformation()` and the error layout `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Make `build-info` print the common fields, and add a test comparing `Version` with the version stated in the README. Verified by unit tests.
-- [ ] 5.5 Update `reimplementations/go/README.md` and the package documentation, and run `check_retired_api_names.py --tree go`. Verified by the `Example` functions compiling and passing under `go test`, and the check passing.
+- [ ] 5.5 Update `ports/reimplementations/go/README.md` and the package documentation, and run `check_retired_api_names.py --tree go`. Verified by the `Example` functions compiling and passing under `go test`, and the check passing.
 
 ## 6. TypeScript binding
 
@@ -77,13 +77,13 @@
 
   Verified by the stream and file helper tests, including an existing target file.
 - [ ] 6.4 Add `FLIGHTBOX_VERSION` and `getBuildInformation()`, and apply the error text layout (`WA_STATUS_<NAME>: <description> (at <location>): <detail>`) in `FlightboxError`. Update `src/testing/` (`createDeterministicEncryptor` takes the inline or offloaded choice and a metadata argument). Verified by unit tests and the release check that the test build is absent from `dist/`.
-- [ ] 6.5 Update `bindings/typescript/README.md` and run `check_retired_api_names.py --tree typescript` on the generated `.d.ts`. Verified by the README examples run as tests (or type-checked by `tsc`) and the check passing.
+- [ ] 6.5 Update `ports/bindings/typescript/README.md` and run `check_retired_api_names.py --tree typescript` on the generated `.d.ts`. Verified by the README examples run as tests (or type-checked by `tsc`) and the check passing.
 
 ## 7. Java binding
 
 - [ ] 7.1 Rename `CryptainerEncryptor.finish()` to `finalizeCryptainer()` and `CryptainerEncryptor.encryptInOneCall` to `encryptPayloadInOneCall`. Make `CryptainerFiles.encryptToFiles` return a new `EncryptedFiles` (`getCryptainerFile()`, nullable `getPayloadFile()`) and throw `FileAlreadyExistsException` for an existing file. Add `CryptainerFiles.normalizeCryptainerBasename`. Verified by the JUnit tests, the Kotlin usage check (`ReadmeExample.kt`), and the R8 release check of the Android archive, whose consumer rules keep the renamed native.
 - [ ] 7.2 Change the `FlightboxException` message to `WA_STATUS_<NAME>: <description> (at <location>)`, and add `FlightboxLibrary` (`getVersion()`, `getBuildInformation()`). Update `FlightboxTestSupport.buildInformation()` and the two host tools. Verified by unit tests on desktop, and the Android instrumented tests on the API 24 and API 36 16 KB emulators.
-- [ ] 7.3 Update `bindings/java/README.md` and the Kotlin example, and run `check_retired_api_names.py --tree java`. Verified by `kotlin-usage-check` compiling and the check passing.
+- [ ] 7.3 Update `ports/bindings/java/README.md` and the Kotlin example, and run `check_retired_api_names.py --tree java`. Verified by `kotlin-usage-check` compiling and the check passing.
 
 ## 8. Swift binding
 
@@ -94,7 +94,7 @@
 
   Verified by the Swift tests on Linux, and the `check_no_trapping_code.py` lint.
 - [ ] 8.2 Apply the error text layout in `FlightboxError.description` and `errorDescription`, and add `FlightboxLibrary.version` and `FlightboxLibrary.buildInformation`, read from `wa_ffi_build_information`. Verified by unit tests, including a test comparing `version` with the README.
-- [ ] 8.3 Update `bindings/swift/README.md` and run `check_retired_api_names.py --tree swift`. Verified by the README example compiling in the test target and the check passing. The macOS and iOS runs stay as pending as in the Java and Swift change.
+- [ ] 8.3 Update `ports/bindings/swift/README.md` and run `check_retired_api_names.py --tree swift`. Verified by the README example compiling in the test target and the check passing. The macOS and iOS runs stay as pending as in the Java and Swift change.
 
 ## 9. CPython
 
@@ -104,7 +104,7 @@
 ## 10. Specification and shared documentation
 
 - [ ] 10.1 Add to section 10 of `docs/flightbox_specifications/flightbox_encryptor_specification.md` the cross-language API table (operation × language, as in the spec's scenarios), and update the C, Rust, Go and bindings subsections to the new names. Verified by a grep for retired names in `docs/flightbox_specifications/` finding none.
-- [ ] 10.2 Correct `bindings/README.md`:
+- [ ] 10.2 Correct `ports/bindings/README.md`:
   - the output delivery convention per binding;
   - the removal of the `async` Swift claim (line 79);
   - the common API vocabulary.
@@ -113,7 +113,7 @@
 
 ## 11. Integration checks
 
-- [ ] 11.1 Run `check_retired_api_names.py` on all trees, the interop suite against the C (both backends), Rust (both backends, and the `wasm32-wasip1` build), Go and Java host tools, `bindings/tests/test_binding_outputs_decryption.py` with fresh outputs from every binding, and `PYTHONPATH=src python -m pytest bindings/golden_cases`. Verified by all passing with `bindings/golden_cases/cases.json` and `reimplementations/rust/test_vectors/` unchanged (`git diff --exit-code` on both).
+- [ ] 11.1 Run `check_retired_api_names.py` on all trees, the interop suite against the C (both backends), Rust (both backends, and the `wasm32-wasip1` build), Go and Java host tools, `ports/bindings/tests/test_binding_outputs_decryption.py` with fresh outputs from every binding, and `PYTHONPATH=src python -m pytest ports/bindings/golden_parity_cases`. Verified by all passing with `ports/bindings/golden_parity_cases/cases.json` and `ports/reimplementations/rust/test_vectors/` unchanged (`git diff --exit-code` on both).
 - [ ] 11.2 Run `openspec validate unify-flightbox-encryptor-apis --strict`. Verified by it passing.
 
 ## Workflow follow-up

@@ -147,7 +147,7 @@ A build option, disabled by default and in every release artifact, SHALL add to 
 For the same device profile, payload, chunking, metadata, document format, ciphertext location, seed and start time, a test build of the FFI layer SHALL produce cryptainers and payload ciphertexts byte-identical to those of the Rust test driver's `encrypt-cryptainer` subcommand. The cases checked SHALL be stored as committed golden files generated from the Rust test driver, shared by every binding of the repository, and a check SHALL fail when they differ from a fresh generation.
 
 #### Scenario: Golden cases reproduced
-- **WHEN** every golden case of `bindings/golden_cases/cases.json` (profiles from the corpus samples `2026_cbor_key_ciphertexts/01_single_layer` and `05_mixable` and from cryptoconfs covering every payload cipher, every asymmetric cipher, Shamir and nested symmetric layers; each document format, inline and offloaded, with null and non-null metadata; the payload given in one call and in chunks of 1, 16, 17 and 4099 bytes) is run through a test build of the FFI layer
+- **WHEN** every golden case of `ports/bindings/golden_parity_cases/cases.json` (profiles from the corpus samples `2026_cbor_key_ciphertexts/01_single_layer` and `05_mixable` and from cryptoconfs covering every payload cipher, every asymmetric cipher, Shamir and nested symmetric layers; each document format, inline and offloaded, with null and non-null metadata; the payload given in one call and in chunks of 1, 16, 17 and 4099 bytes) is run through a test build of the FFI layer
 - **THEN** every cryptainer and payload ciphertext equals the golden bytes
 
 #### Scenario: Stale golden files
@@ -274,7 +274,7 @@ The exact versions of every dependency of the FFI layer and of the language laye
 - **THEN** the dependency check fails, naming it
 
 ### Requirement: Dependencies of the FFI layer
-The FFI layer SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library. The crates it shares with the Rust workspace of `reimplementations/rust/` SHALL resolve to the same versions in both lockfiles.
+The FFI layer SHALL NOT depend on a general-purpose random generator crate nor on a C cryptographic library. The crates it shares with the Rust workspace of `ports/reimplementations/rust/` SHALL resolve to the same versions in both lockfiles.
 
 #### Scenario: Diverging shared crate
 - **WHEN** the two lockfiles resolve different versions of a crate they share

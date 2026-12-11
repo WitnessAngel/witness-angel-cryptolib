@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Tests of the AEAD symmetric cipher of the MicroPython flightbox port (reimplementations/micropython/), run with
+"""Tests of the AEAD symmetric cipher of the MicroPython flightbox port (ports/reimplementations/micropython/), run with
 CPython: the port's cryptainers must be able to have an integrity-protected payload (finding MPY2-1), which
 AES_CBC can't give without signatures."""
 
@@ -29,7 +29,7 @@ from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_stor
 from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
-MICROPYTHON_DIR = REPOSITORY_DIR / "reimplementations" / "micropython"
+MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
 
 KEYSTORE_UID = uuid.UUID("5e840838-7532-4b32-ba72-ccd17f7c923a")
 KEYCHAIN_UID = uuid.UUID("acd7f9f7-849b-44af-9765-9d4913b7f8dd")

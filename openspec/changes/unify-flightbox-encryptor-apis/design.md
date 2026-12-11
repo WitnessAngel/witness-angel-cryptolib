@@ -2,7 +2,7 @@
 
 The six encryptors produce byte-identical cryptainers and share error categories, golden cases and interop suites, but their public APIs were designed one change at a time (inventory: `___REPORT_FEATURES_AND_PUBLIC_API.md`, sections 3 to 5). Three facts shape the approach:
 
-- The three bindings wrap the Rust library through two internal layers, the WASM glue (`bindings/typescript/rust/`) and `wa_flightbox_ffi` (`bindings/rust_ffi/`). Renaming in Rust therefore ripples into both layers. Their own boundaries change only for the finalizing entry point, which is renamed at every level (D1): the C ABI function `wa_ffi_encryptor_finish`, the package-private JNI native, and the method of the WASM handle.
+- The three bindings wrap the Rust library through two internal layers, the WASM glue (`ports/bindings/typescript/rust/`) and `wa_flightbox_ffi` (`ports/bindings/native_rust_ffi/`). Renaming in Rust therefore ripples into both layers. Their own boundaries change only for the finalizing entry point, which is renamed at every level (D1): the C ABI function `wa_ffi_encryptor_finish`, the package-private JNI native, and the method of the WASM handle.
 - Nothing outside CPython is published, so the renames are made without aliases. CPython is published on PyPI, so its rename goes through a deprecation.
 - `add-java-swift-flightbox-bindings` is still open (46 of 60 tasks) and edits the same Java and Swift files.
 

@@ -1,0 +1,2 @@
+# The formatting of ports/reimplementations/rust/rustfmt.toml
+max_width = 120

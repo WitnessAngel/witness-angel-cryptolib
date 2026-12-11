@@ -2,7 +2,7 @@
 
 Date: 2026-11-17. Status: exploration report, nothing built or benchmarked.
 
-Question: for a Rust reimplementation of the flightbox encryptor (`reimplementations/rust/`), should the crypto
+Question: for a Rust reimplementation of the flightbox encryptor (`ports/reimplementations/rust/`), should the crypto
 backend be the same as for the C one (wolfCrypt or Mbed TLS), or are there better Rust-only options?
 
 Short answer: they should not be the same. In Rust the natural backend is the pure-Rust **RustCrypto** crate
@@ -12,7 +12,7 @@ default.
 ## What the backend actually has to provide
 
 The C library asks very little of its backend, because OAEP, HPKE, EAX, HKDF and Shamir are all portable code in
-`reimplementations/c-language/src/primitives/`. A Rust port can keep the same seam:
+`ports/reimplementations/c-language/src/primitives/`. A Rust port can keep the same seam:
 
 ```
 +--------------------------------------------------------------+

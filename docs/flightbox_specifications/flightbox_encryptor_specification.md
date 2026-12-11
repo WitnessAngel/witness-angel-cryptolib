@@ -8,28 +8,28 @@ Scope: **only the ENCRYPTOR workflow**, i.e. turning a payload plus a *cryptocon
 encryptor must produce data in the exact format they expect.
 
 The goal is to allow reimplementations in other languages (C, Rust, Go, Kotlin, Swift, JS...), the
-way `reimplementations/micropython/` already reimplements the platform layer, and to produce cryptainers that the
+way `ports/reimplementations/micropython/` already reimplements the platform layer, and to produce cryptainers that the
 existing `wacryptolib` decryptor accepts without changes.
 
 Sources of truth (in this repository):
 
 | Topic | File |
 |---|---|
-| Portable core algorithm ("flightbox") | `src/wacryptolib/cryptainer/_flightbox.py` (copied verbatim to `reimplementations/micropython/src/cryptainer/_flightbox.py`) |
+| Portable core algorithm ("flightbox") | `src/wacryptolib/cryptainer/_flightbox.py` (copied verbatim to `ports/reimplementations/micropython/src/cryptainer/_flightbox.py`) |
 | CPython platform utilities and payload encryption | `src/wacryptolib/cryptainer/_encryptor.py` |
 | Streaming payload encryption | `src/wacryptolib/cipher.py` (`PayloadEncryptionPipeline`, `*EncryptionNode`), `src/wacryptolib/cryptainer/_encryption_pipeline.py` |
 | Signatures of digests | `src/wacryptolib/cryptainer/_signing.py`, `src/wacryptolib/signature.py` |
 | Cipher primitives | `src/wacryptolib/cipher.py`, `src/wacryptolib/keygen.py`, `src/wacryptolib/_crypto_backend/pycryptodome.py` |
-| Shamir shared secret | `src/wacryptolib/utilities/data_utils.py`, `src/wacryptolib/_crypto_backend/pycryptodome_secret_sharing.py` (vendored as `reimplementations/micropython/src/cryptainer/pycryptodome_secret_sharing.py`) |
-| Extended JSON | `extjson` package (vendored as `reimplementations/micropython/lib/extjson.py`) |
+| Shamir shared secret | `src/wacryptolib/utilities/data_utils.py`, `src/wacryptolib/_crypto_backend/pycryptodome_secret_sharing.py` (vendored as `ports/reimplementations/micropython/src/cryptainer/pycryptodome_secret_sharing.py`) |
+| Extended JSON | `extjson` package (vendored as `ports/reimplementations/micropython/lib/extjson.py`) |
 | WA-CBOR (binary document format of cryptainer files and key ciphertexts) | `docs/specifications/wa_cbor_document_format.md` (normative), `src/wacryptolib/utilities/wacbor.py` |
 | Cryptoconf / cryptainer schemas | `src/wacryptolib/cryptainer/_validation.py` |
-| MicroPython platform utilities | `reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, `reimplementations/micropython/src/cryptainer/fallback_adapter.py` |
-| Pure-Python HPKE X25519 seal | `src/wacryptolib/_crypto_backend/fallback/hpke_x25519_seal.py` (vendored in `reimplementations/micropython/lib/`) |
+| MicroPython platform utilities | `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, `ports/reimplementations/micropython/src/cryptainer/fallback_adapter.py` |
+| Pure-Python HPKE X25519 seal | `src/wacryptolib/_crypto_backend/fallback/hpke_x25519_seal.py` (vendored in `ports/reimplementations/micropython/lib/`) |
 | Device profile (input of embedded encryptors) | `docs/flightbox_specifications/flightbox_device_profile_specification.md` |
-| C reimplementation (steps 1 to 3, informative) | `reimplementations/c-language/` (`README.md`, unit test vector generators in `tests/unit/generate_*.py`, interop suites in `tests/interop/`) |
-| Rust reimplementation (steps 1 to 3, informative) | `reimplementations/rust/` (`README.md`, test vectors as JSON files in `test_vectors/`, checked by the interop suites of the C tree) |
-| Go reimplementation (steps 1 to 3, informative) | `reimplementations/go/` (`README.md`; tests reading the Rust tree's test vectors, interop suites of the C tree run against its host tools) |
+| C reimplementation (steps 1 to 3, informative) | `ports/reimplementations/c-language/` (`README.md`, unit test vector generators in `tests/unit/generate_*.py`, interop suites in `tests/interop/`) |
+| Rust reimplementation (steps 1 to 3, informative) | `ports/reimplementations/rust/` (`README.md`, test vectors as JSON files in `test_vectors/`, checked by the interop suites of the C tree) |
+| Go reimplementation (steps 1 to 3, informative) | `ports/reimplementations/go/` (`README.md`; tests reading the Rust tree's test vectors, interop suites of the C tree run against its host tools) |
 | Compatibility corpus (cryptoconfs, cryptainers, cipherdicts, keystores) | `compatibility/` (`README.md`, section "Using the corpus from another implementation") |
 
 The key words MUST, SHOULD and MAY are used in the RFC 2119 sense.
@@ -1127,7 +1127,7 @@ fields unchanged. `key_ciphertext_format` is not allowed in cryptoconfs.
 
 ### 9.3 Abridged example
 
-Output of `reimplementations/micropython/main.py` (single `CHACHA20_POLY1305` layer wrapped with `RSA_OAEP` by an
+Output of `ports/reimplementations/micropython/main.py` (single `CHACHA20_POLY1305` layer wrapped with `RSA_OAEP` by an
 `authenticator` trustee), before payload encryption, with base64 shortened and the generated
 UUIDs replaced by illustrative values:
 
@@ -1187,7 +1187,7 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
 
 ### 10.1 Current MicroPython profile
 
-`reimplementations/micropython/` implements step 1 only, with:
+`ports/reimplementations/micropython/` implements step 1 only, with:
 
 - symmetric: `CHACHA20_POLY1305` (pure-Python RFC 8439 AEAD, vendored from wacryptolib) and `AES_CBC`
   (via `pyaes`), as symmetric key cipher layers, and as payload ciphers, for which step 1 only generates
@@ -1218,7 +1218,7 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
 
 ### 10.2 C profile
 
-`reimplementations/c-language/` is a portable C99 library implementing steps 1 to 3 for
+`ports/reimplementations/c-language/` is a portable C99 library implementing steps 1 to 3 for
 microcontrollers (its `README.md` documents its API, platform hooks, build options and measured
 footprint), with:
 
@@ -1244,7 +1244,7 @@ footprint), with:
 
 ### 10.3 Rust profile
 
-`reimplementations/rust/` is a cargo workspace implementing steps 1 to 3 in memory-safe Rust, for
+`ports/reimplementations/rust/` is a cargo workspace implementing steps 1 to 3 in memory-safe Rust, for
 microcontrollers and hosts alike (its `README.md` documents its API, platform hooks, cargo features
 and measured footprint). It has the feature set of the C profile (§10.2), and the same input, a
 device profile, with the same validation rules and error names. What differs:
@@ -1265,7 +1265,7 @@ device profile, with the same validation rules and error names. What differs:
 
 ### 10.4 Go profile
 
-`reimplementations/go/` is a Go module implementing steps 1 to 3 in pure Go (no cgo), for Linux
+`ports/reimplementations/go/` is a Go module implementing steps 1 to 3 in pure Go (no cgo), for Linux
 hosts, gateways and single-board computers, built into static binaries for any `GOOS`/`GOARCH` (its
 `README.md` documents its API, platform hooks, limits and platform caveats). It has the feature set of
 the C profile (§10.2), and the same input, a device profile, with the same validation rules and error
@@ -1294,12 +1294,12 @@ names. What differs:
 ### 10.5 Bindings over the Rust library
 
 Languages other than Python (wacryptolib), C, Rust and Go create cryptainers through bindings to the Rust library rather than through
-their own copy of the algorithm (`bindings/`, whose `README.md` lists them with their shared conventions). A binding
-has the feature set and the input of the Rust profile above, and reproduces its bytes: each one replays the shared
-golden cases byte for byte under a test-only deterministic generator, and its outputs made with platform randomness
-are decrypted by wacryptolib. Errors carry the status names of "Error categories" (section 5).
+their own copy of the algorithm (`ports/bindings/`, whose `README.md` lists them with their shared conventions). A
+binding has the feature set and the input of the Rust profile above, and reproduces its bytes: each one replays the
+shared golden cases byte for byte under a test-only deterministic generator, and its outputs made with platform
+randomness are decrypted by wacryptolib. Errors carry the status names of "Error categories" (section 5).
 
-**TypeScript** (`bindings/typescript/`): the Rust library and its RustCrypto backend compiled to a WebAssembly
+**TypeScript** (`ports/bindings/typescript/`): the Rust library and its RustCrypto backend compiled to a WebAssembly
 module (`wasm32-unknown-unknown`, through `wasm-bindgen`), with a TypeScript API for browsers, Workers, Node.js,
 Deno and Bun. What differs from the Rust profile:
 
@@ -1320,11 +1320,11 @@ The interoperability suite (see "Interoperability testing") also runs against a 
 host tools (`wasm32-wasip1`, under Node.js's WASI), which puts the 32-bit code paths of the RustCrypto backend,
 used by the module and by no native build, through every interop test.
 
-**Java and Swift** (`bindings/rust_ffi/`, `bindings/java/`, `bindings/swift/`): one native library, built from the
-Rust library, the same RustCrypto backend and a thin crate of its own (`wa_flightbox_ffi`), under two small language
-layers. Java reaches it through JNI (Java 11 bytecode, an Android library for API level 24 and later, and a JAR of
-desktop natives), Swift through a C ABI and an XCFramework of static libraries (iOS 15 and macOS 12 or later). What
-differs from the Rust profile:
+**Java and Swift** (`ports/bindings/native_rust_ffi/`, `ports/bindings/java/`, `ports/bindings/swift/`): one native
+library, built from the Rust library, the same RustCrypto backend and a thin crate of its own (`wa_flightbox_ffi`),
+under two small language layers. Java reaches it through JNI (Java 11 bytecode, an Android library for API level 24 and
+later, and a JAR of desktop natives), Swift through a C ABI and an XCFramework of static libraries (iOS 15 and macOS 12
+or later). What differs from the Rust profile:
 
 - outputs are produced by each call, as for TypeScript: a chunk call gives the payload ciphertext it made, and
   finalization the rest of it and the cryptainer document; the Java layer returns them as `byte[]`, the Swift layer
@@ -1372,7 +1372,7 @@ when it runs where the library builds and an app can link native code.
 
 Reading the C, Rust or Go sources is not needed, but the test vector generators of the C tree (§12)
 are written in Python against wacryptolib and give expected bytes for each primitive; the Rust tree
-stores their output as JSON files (`reimplementations/rust/test_vectors/`), which the Go tests read
+stores their output as JSON files (`ports/reimplementations/rust/test_vectors/`), which the Go tests read
 in place.
 
 ---
@@ -1558,7 +1558,7 @@ the EAX paper vectors (AES_EAX), and `tests/_crypto_test_vectors.py` /
 ### 12.1 Vectors and corpus for reimplementations
 
 The C reimplementation derives its expected outputs from wacryptolib with Python generators, which
-any implementation can run or read (`reimplementations/c-language/tests/unit/`):
+any implementation can run or read (`ports/reimplementations/c-language/tests/unit/`):
 
 | Generator | Expected outputs |
 |---|---|
@@ -1578,7 +1578,7 @@ be exported as device profiles with `scripts/flightbox/export_device_profile.py`
 
 ### 12.2 Cryptainer checklist
 
-The C interop suites (`reimplementations/c-language/tests/interop/`, also run against the Rust
+The C interop suites (`ports/reimplementations/c-language/tests/interop/`, also run against the Rust
 and Go implementations) check each produced cryptainer as
 follows; a new implementation SHOULD run the same checks, in both file formats it writes:
 

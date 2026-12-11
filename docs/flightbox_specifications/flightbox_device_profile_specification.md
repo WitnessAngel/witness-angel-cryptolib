@@ -4,7 +4,7 @@ Status: normative specification of the flightbox device profile, format `flightb
 2026-11-17.
 
 A **device profile** provisions an embedded flightbox encryptor, such as the C library of
-`reimplementations/c-language/`. It is a single binary document holding the cryptoconf to apply and the raw public
+`ports/reimplementations/c-language/`. It is a single binary document holding the cryptoconf to apply and the raw public
 keys of the trustees it references, so that the device can create cryptainers without parsing Extended JSON, PEM
 files or keystores.
 
@@ -21,7 +21,7 @@ Sources of truth (in this repository):
 | Topic | File |
 |---|---|
 | Export from CPython | `scripts/flightbox/export_device_profile.py` |
-| C decoder | `reimplementations/c-language/src/encoding/wa_wacbor_subprofile_decoder.c`, `wa_device_profile_decoding.c` |
+| C decoder | `ports/reimplementations/c-language/src/encoding/wa_wacbor_subprofile_decoder.c`, `wa_device_profile_decoding.c` |
 | Tests of exported profiles | `tests/test_flightbox_device_profile_export.py` |
 
 ## 1. WA-CBOR sub-profile
@@ -96,7 +96,7 @@ key cipher layers (section 5.2 of the encryptor specification, with its unit) re
 profile is loaded; this cap is distinct from the item nesting limit of section 1.
 
 Encryptors MAY support only a subset of the grammar, and MUST then reject the profiles using the rest with an
-unsupported-feature error when the profile is loaded. The C encryptor of `reimplementations/c-language/` rejects
+unsupported-feature error when the profile is loaded. The C encryptor of `ports/reimplementations/c-language/` rejects
 non-empty signature lists (`payload_plaintext_signatures`, `payload_ciphertext_signatures`, `payload_signatures`), and
 `jsonrpc_api` trustees can't be resolved by the export script (section 7).
 
@@ -318,7 +318,7 @@ of sections 2 to 4, unsupported feature for valid cryptoconfs outside the encryp
 an asymmetric layer without a matching entry, and key constraint violations for section 5.
 
 When a profile breaks several rules, which error is reported is implementation-defined. For reference, the C
-encryptor of `reimplementations/c-language/` loads a profile in this order, stopping at the first error:
+encryptor of `ports/reimplementations/c-language/` loads a profile in this order, stopping at the first error:
 
 1. decoding within the sub-profile (section 1);
 2. a top-level map, then `device_profile_format` (unsupported format), then unknown root keys (section 2);
@@ -328,5 +328,5 @@ encryptor of `reimplementations/c-language/` loads a profile in this order, stop
 6. the resolution of every asymmetric layer to an entry (section 3).
 
 Sample profiles, valid and invalid, each with its expected error category and the location of the faulty item, are
-generated from wacryptolib by `reimplementations/c-language/tests/unit/generate_device_profile_samples.py`, with the
-helpers of `reimplementations/c-language/tests/interop/device_profile_test_helpers.py`.
+generated from wacryptolib by `ports/reimplementations/c-language/tests/unit/generate_device_profile_samples.py`, with
+the helpers of `ports/reimplementations/c-language/tests/interop/device_profile_test_helpers.py`.

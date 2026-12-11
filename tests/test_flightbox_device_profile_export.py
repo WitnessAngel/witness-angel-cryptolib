@@ -4,7 +4,7 @@
 
 """
 Tests of the flightbox device profile export script (scripts/flightbox/export_device_profile.py), and self-checks
-of the device profile test helpers of the C reimplementation (reimplementations/c-language/tests/interop/).
+of the device profile test helpers of the C reimplementation (ports/reimplementations/c-language/tests/interop/).
 """
 
 import copy
@@ -20,7 +20,7 @@ from wacryptolib.cryptainer import check_cryptoconf_sanity
 from wacryptolib.utilities import dump_to_cbor_bytes, load_from_cbor_bytes, load_from_document_file
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPOSITORY_ROOT / "reimplementations" / "c-language" / "tests" / "interop"))
+sys.path.insert(0, str(REPOSITORY_ROOT / "ports" / "reimplementations" / "c-language" / "tests" / "interop"))
 
 import device_profile_test_helpers as helpers  # noqa: E402
 

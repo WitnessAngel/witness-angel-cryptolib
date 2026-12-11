@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 GENERATOR_PATH = (
-    Path(__file__).resolve().parents[1] / "reimplementations" / "rust" / "test_vectors" / "generate_rust_test_vectors.py"
+    Path(__file__).resolve().parents[1] / "ports" / "reimplementations" / "rust" / "test_vectors" / "generate_rust_test_vectors.py"
 )
 
 

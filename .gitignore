@@ -64,7 +64,7 @@ downloads/
 eggs/
 lib/
 # Vendored micropython dependencies
-!reimplementations/micropython/lib/
+!ports/reimplementations/micropython/lib/
 lib64/
 parts/
 sdist/

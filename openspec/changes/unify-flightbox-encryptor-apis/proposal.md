@@ -30,7 +30,7 @@ None of these APIs is published yet. C, Rust and Go have no release; the TypeScr
   - the enabled document formats.
 - One error message layout everywhere: `WA_STATUS_<NAME>: <description> (at <location>): <detail>`, the location and detail parts being omitted when empty. The C encryptor creation reports an error location, as profile loading already does.
 - Documentation:
-  - `bindings/README.md` states the real output convention: returned by each call in TypeScript, pushed to a stream, closure or file handle in Java and Swift. It no longer promises an `async` Swift API.
+  - `ports/bindings/README.md` states the real output convention: returned by each call in TypeScript, pushed to a stream, closure or file handle in Java and Swift. It no longer promises an `async` Swift API.
   - The encryptor specification gains a cross-language API table.
   - Each README follows the common vocabulary.
 - Unchanged: wire formats, cryptainer bytes, error categories, behaviour on every input, the native C ABI of `wa_flightbox_ffi` (internal to the bindings) apart from its renamed finalizing function, and MicroPython, which stays a step-1 port with its own input model.
@@ -57,22 +57,22 @@ The other capabilities need no delta:
 
 ## Impact
 
-- Ordering: to be applied after `add-java-swift-flightbox-bindings` is archived (46 of 60 tasks done), since it changes the Java and Swift layers that change is completing. It is independent of the planned renaming of `bindings/rust_ffi` and `bindings/golden_cases` (`___PLAN_RENAME_BINDINGS_DIRS.md`), which can come before or after.
-- C (`reimplementations/c-language/`):
+- Ordering: to be applied after `add-java-swift-flightbox-bindings` is archived (46 of 60 tasks done), since it changes the Java and Swift layers that change is completing. It is independent of the planned renaming of `ports/bindings/native_rust_ffi` and `ports/bindings/golden_parity_cases` (`___PLAN_RENAME_BINDINGS_DIRS.md`), which can come before or after.
+- C (`ports/reimplementations/c-language/`):
   - `include/wa_flightbox/wa_cryptainer_encryptor.h`, `wa_document_formats.h`, a new version header;
   - `src/`, the two tools, the unit tests and the fuzzers.
-- Rust (`reimplementations/rust/`): `wa_flightbox` (encryptor, limits, finished cryptainer, a version constant), the host tools, the conformance crate, the footprint probe and the fuzz targets.
-- Go (`reimplementations/go/`): `flightbox/` (new creation functions, `FinalizeCryptainer`, `EncryptorLimits`, the one-call helper, a public file helper moved out of `internal/hosttools`, version), `cmd/`, the tests.
+- Rust (`ports/reimplementations/rust/`): `wa_flightbox` (encryptor, limits, finished cryptainer, a version constant), the host tools, the conformance crate, the footprint probe and the fuzz targets.
+- Go (`ports/reimplementations/go/`): `flightbox/` (new creation functions, `FinalizeCryptainer`, `EncryptorLimits`, the one-call helper, a public file helper moved out of `internal/hosttools`, version), `cmd/`, the tests.
 - Bindings:
   - TypeScript: `src/`, `src/testing/`, the Web Streams and Node.js helpers, the tests, the d.ts snapshot if any.
-  - Rust glue: `bindings/typescript/rust/` (the handle method renamed).
-  - Native layer: `bindings/rust_ffi/` (the finalizing function of the C ABI and the JNI native renamed, the header regenerated, the build information content).
-  - Java: `bindings/java/` (`finalizeCryptainer`, `encryptPayloadInOneCall`, `EncryptedFiles`, `normalizeCryptainerBasename`, error message, build information, Kotlin check).
-  - Swift: `bindings/swift/` (`finalizeCryptainer`, the renamed C ABI call, `DeviceProfile.close()`, `isOffloaded`, renamed helpers, build information).
+  - Rust glue: `ports/bindings/typescript/rust/` (the handle method renamed).
+  - Native layer: `ports/bindings/native_rust_ffi/` (the finalizing function of the C ABI and the JNI native renamed, the header regenerated, the build information content).
+  - Java: `ports/bindings/java/` (`finalizeCryptainer`, `encryptPayloadInOneCall`, `EncryptedFiles`, `normalizeCryptainerBasename`, error message, build information, Kotlin check).
+  - Swift: `ports/bindings/swift/` (`finalizeCryptainer`, the renamed C ABI call, `DeviceProfile.close()`, `isOffloaded`, renamed helpers, build information).
   - The golden-case replays in each binding.
 - CPython: `src/wacryptolib/cryptainer/_encryption_pipeline.py` (`finalize_cryptainer()` plus deprecated `finalize()`), its call sites in `sensor.py` and `cryptainer/_shortcuts.py`, the tests, a CHANGELOG entry.
 - Interop: the pytest suites and test drivers keep their command-line protocol. Only `build-info` output gains the common fields.
-- Docs: `docs/flightbox_specifications/flightbox_encryptor_specification.md` (section 10), `bindings/README.md`, the READMEs of the C, Rust, Go, TypeScript, Java and Swift trees, the CHANGELOG.
+- Docs: `docs/flightbox_specifications/flightbox_encryptor_specification.md` (section 10), `ports/bindings/README.md`, the READMEs of the C, Rust, Go, TypeScript, Java and Swift trees, the CHANGELOG.
 - Out of scope:
   - the MicroPython port;
   - CPython's other APIs, including `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()`, which produce no cryptainer;

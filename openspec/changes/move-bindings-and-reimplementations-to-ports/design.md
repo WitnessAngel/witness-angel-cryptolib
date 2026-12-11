@@ -48,6 +48,7 @@ The staged workspace root keeps its current internal layout, `reimplementations/
 - Consequence for the TypeScript module: rustc sees the same relative paths as today, so the release module should be byte-identical to a build of the same commit's sources before the move. Tasks 0.2 and 7.2 test this. If it differs, the cause is found and explained before going on, and the README size record is re-recorded only if the check requires it.
 - Consequence for the native libraries: they change once, because the member path is now `bindings/native_rust_ffi/wa_flightbox_ffi`. No digest of them is recorded. Their check is that two builds in two directories are equal, which must still pass.
 - The copies of `check-reproducibility` hold the repository layout, `ports/` included (`<copy>/ports/reimplementations/rust`, `<copy>/ports/bindings/native_rust_ffi`), since the copied script climbs three levels to its root.
+- Each copy builds in its own build directory, `build1/` or `build2/` beside the copies in the work directory, rather than in a `target/` inside the copy. Found during apply: with the longer names, the path of a build script that MSVC links passed 260 characters on Windows (LNK1104). The build directories are remapped to `/wacl-native-build`, so where they are does not reach the libraries.
 - Alternative: staged workspaces mirroring the repository, with `ports/` inside. Rejected: every staged path changes, the TypeScript module changes, and the byte-identity check is lost.
 
 ### D5. Go module path follows the directory

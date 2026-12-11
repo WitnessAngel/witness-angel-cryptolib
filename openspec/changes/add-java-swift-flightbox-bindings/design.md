@@ -4,7 +4,7 @@ See proposal.md (Why) for the motivation, including the part that is an assumpti
 
 Facts marked **(verified)** were checked on 2026-11-22 against the source named. Facts marked **(verified by the obsolete change)** were checked the same day by `add-kotlin-swift-flightbox-bindings` and are reused as such. Facts marked **(unverified)** come from memory or from secondary sources, and task 1.2 re-checks them before they are relied on. Facts marked **(checked 2026-11-23)** were re-checked by task 1.2 against the source named; "Implementation notes (2026-11-23)" at the end of Decisions lists every mark and its outcome.
 
-**The Rust library** (`reimplementations/rust/`, change `add-rust-flightbox-encryptor`, implemented, not archived; read in the worktree):
+**The Rust library** (`ports/reimplementations/rust/`, change `add-rust-flightbox-encryptor`, implemented, not archived; read in the worktree):
 - `wa_flightbox` is `no_std`, `#![forbid(unsafe_code)]`, and generic over a `CryptoBackend` trait. `wa_flightbox_backend_rustcrypto` is the pure-Rust default backend.
 - `wa_flightbox_backend_conformance::test_support::DeterministicHooks` is the splitmix64 generator and incrementing clock of the test drivers. It depends on `serde_json`, which is acceptable for a test-only feature.
 - The API used here:
@@ -19,7 +19,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 - Small internal allocations abort on failure, and only caller-sized buffers report `OutOfMemory` (Rust README, "Allocation failures and panics").
 - The workspace `[profile.release]` has `panic = "abort"`, `opt-level = "s"`, LTO and one codegen unit. `deny.toml` allows MIT, Apache-2.0, BSD-3-Clause, ISC, Unicode-3.0, Unlicense and GPL-2.0-or-later, and bans `rand`, `openssl-sys` and `ring`. The toolchain is pinned to 1.96.1, MSRV 1.87, edition 2024.
 
-**The C library** (`reimplementations/c-language/include/wa_flightbox/`, read in the worktree):
+**The C library** (`ports/reimplementations/c-language/include/wa_flightbox/`, read in the worktree):
 - A public C99 API with opaque `wa_device_profile_t` and `wa_cryptainer_encryptor_t`, status returns (`wa_status_t`, 0 for success, 17 error values), and a caller buffer for error locations.
 - Output goes through `wa_output_sink_t` callbacks. Memory, randomness and the clock come from a `wa_platform_hooks_t` that must outlive every object.
 - Limits (`WA_MAX_*`) and document formats are **compile-time** macros, not run-time options.
@@ -27,7 +27,7 @@ Facts marked **(verified)** were checked on 2026-11-22 against the source named.
 - It is tested with sanitizers, out-of-memory sweeps and libFuzzer, but its decoder and validators are memory-unsafe code.
 - Symbols are prefixed `wa_`. Measured on Cortex-M4: `wa_flightbox` 23 KB, mlkem-native 8 KB and the minimal mbedcrypto 40 KB of text (C README).
 
-**The interop suite** (`reimplementations/c-language/tests/interop/`, read in the worktree):
+**The interop suite** (`ports/reimplementations/c-language/tests/interop/`, read in the worktree):
 - It finds builds through `WA_FLIGHTBOX_C_BUILD_DIR`, a list separated by `os.pathsep`. Each build is a directory holding `wa_flightbox_test_driver` and `wa_flightbox_encrypt_file_cli`, or `.exe`.
 - `build-info` gives `implementation` (absent means C), `backend` and `document_formats`. Builds are identified by `(implementation, backend)`, and the parity tests compare one build per identity.
 - The driver's subcommands are `build-info`, `symmetric-encrypt`, `hpke-seal`, `ml-kem-encapsulate`, `cbor-decode`, `serialize`, `wrap-key`, `load-profile` and `encrypt-cryptainer` (`--profile --input --output-cryptainer [--output-payload] [--format] [--metadata] [--chunk-size] [--seed] [--time]`). Six of them exercise internal primitives, which neither the binding nor the public Rust API exposes.
@@ -146,7 +146,7 @@ Confidence: high (about 90%) that JNI is right for Android. About 80% that Rust 
 | Limits as options | run-time values (`EncryptorLimits`) | compile-time macros: one build per set of limits |
 | Toolchain on Android and Apple | rustup targets and the NDK linker; Xcode for the XCFramework | the NDK's CMake and Xcode natively; Mbed TLS fetched at configure time, or vendored |
 | Crypto backend in release | RustCrypto: pure Rust, constant-time software AES (fixsliced) | Mbed TLS 3.6 (Apache-2.0 or GPL-2.0+), mlkem-native |
-| Binary size per ABI (measured on `arm64-v8a` on 2026-11-23, task 3.9) | 766,704 bytes stripped, with `std` and `jni` (an earlier version of this table gave 766,848, a figure that matches no recorded measurement; 766,704 is the one in the sizes table of `bindings/README.md`, verified by `sizes.txt` of the build) | 189,960 bytes stripped (Mbed TLS backend, no JNI glue) |
+| Binary size per ABI (measured on `arm64-v8a` on 2026-11-23, task 3.9) | 766,704 bytes stripped, with `std` and `jni` (an earlier version of this table gave 766,848, a figure that matches no recorded measurement; 766,704 is the one in the sizes table of `ports/bindings/README.md`, verified by `sizes.txt` of the build) | 189,960 bytes stripped (Mbed TLS backend, no JNI glue) |
 | Parity | byte-identical to C under the deterministic generator (tested) | byte-identical to Rust (tested) |
 | Allocation failure | small allocations abort (as an app's own Java or Swift code would) | always reported |
 
@@ -203,9 +203,9 @@ Alternative rejected: separate crates for each edge. They would need the binding
 ### D6. Tree and workspace
 
 ```
-bindings/
+ports/bindings/
   README.md
-  rust_ffi/                       cargo workspace (own Cargo.lock, rust-toolchain.toml, deny.toml)
+  native_rust_ffi/                       cargo workspace (own Cargo.lock, rust-toolchain.toml, deny.toml)
     wa_flightbox_ffi/             binding_core, c_abi, jni_edge
     include/wa_flightbox_ffi.h    committed, generated by cbindgen, checked fresh
     build_native_libraries.sh     Android, Apple and desktop builds
@@ -222,10 +222,10 @@ bindings/
     Sources/WAFlightbox/          the Swift layer
     Tests/WAFlightboxTests/
     build_xcframework.sh
-  golden_cases/                   cases.json, the generator, the pytest freshness check
+  golden_parity_cases/                   cases.json, the generator, the pytest freshness check
 ```
 
-`bindings/rust_ffi/` is its own workspace, not a member of `reimplementations/rust/`, for these reasons (kept from the obsolete change):
+`ports/bindings/native_rust_ffi/` is its own workspace, not a member of `ports/reimplementations/rust/`, for these reasons (kept from the obsolete change):
 - Its release profile needs `panic = "unwind"` (D9), and changing the embedded workspace's profile would change device builds.
 - Its toolchain pin adds the Android and Apple targets.
 - Its dependencies (`jni`, `getrandom`) should not enter the embedded lockfile.
@@ -471,7 +471,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 - **Privacy manifest.** It declares no tracking and no collected data. Task 5.6 audits the linked symbols against Apple's required-reason APIs: whether `std` or the file helper use `stat` or file timestamps is **(checked 2026-11-23 off a Mac, on static libraries never linked: `std` references `fstat`, a file timestamp API, and the manifest declares reason `C617.1`; the file helper calls `open`, `FileManager.fileExists`, `FileHandle` and `FileManager.removeItem`, none of them on Apple's list; see the implementation notes of the Swift layer)**.
 
 **Size and reproducibility:**
-- **Binary size** was estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"` (the release profile now uses `opt-level = 3`, see "Task 4.12"), LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measured 0.50 to 0.84 MiB per Android ABI at `"s"`, and 0.57 to 0.93 MiB at `opt-level = 3`, against 0.18 MiB for a C library build on `arm64-v8a` (Implementation notes, and the table in `bindings/README.md`).
+- **Binary size** was estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"` (the release profile now uses `opt-level = 3`, see "Task 4.12"), LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measured 0.50 to 0.84 MiB per Android ABI at `"s"`, and 0.57 to 0.93 MiB at `opt-level = 3`, against 0.18 MiB for a C library build on `arm64-v8a` (Implementation notes, and the table in `ports/bindings/README.md`).
 - **Reproducible builds.** The toolchains are pinned (`rust-toolchain.toml`, the NDK version, the Xcode version in CI), with `--remap-path-prefix` for the workspace and the cargo home, `SOURCE_DATE_EPOCH` and `codegen-units = 1`. The spec requires reproducible native libraries, not reproducible AARs, JARs or XCFrameworks, whose archive metadata depend on Gradle and Xcode. Whether rustc's `ar` archives are deterministic on Apple targets is **(unverified: no macOS host was available on 2026-11-23)**; task 3.10 checks it with a double build. The build script builds from a staged copy of the sources, since `--remap-path-prefix` alone left the Android libraries dependent on the checkout directory (Implementation notes).
 
 ### D16. Tests, golden cases, and the Java host tools in the interop suite
@@ -484,9 +484,9 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   - The wiping test under a recording allocator: a test binary of this crate may use `unsafe` for its `GlobalAlloc`, as the Rust library's own tests do, outside the shipped modules.
   - The C ABI tests under Miri.
 - **Golden cases** (kept from the obsolete change, extended):
-  - The files, the format and the case set are those of design D3 of `add-typescript-flightbox-wasm-bindings`, which is implemented first and creates them: `bindings/golden_cases/generate_golden_cases.py` runs the Rust test driver's `encrypt-cryptainer` with fixed seeds and times, and writes `cases.json`, a list of cases with the fields `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format`, `offloaded`, `seed`, `start_time`, `cryptainer_base64` and `payload_ciphertext_base64`. A chunk size of 0 means the whole payload in one call, as for the driver. The profiles come from the corpus samples `2026_cbor_key_ciphertexts/01_single_layer` and `05_mixable`, and from `synthetic_all_payload_algos`, `synthetic_nested_symmetric_layers`, `current_05_shamir_authenticators` and `post_quantum_07_pq_hybrid_unsigned`.
+  - The files, the format and the case set are those of design D3 of `add-typescript-flightbox-wasm-bindings`, which is implemented first and creates them: `ports/bindings/golden_parity_cases/generate_golden_parity_cases.py` runs the Rust test driver's `encrypt-cryptainer` with fixed seeds and times, and writes `cases.json`, a list of cases with the fields `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format`, `offloaded`, `seed`, `start_time`, `cryptainer_base64` and `payload_ciphertext_base64`. A chunk size of 0 means the whole payload in one call, as for the driver. The profiles come from the corpus samples `2026_cbor_key_ciphertexts/01_single_layer` and `05_mixable`, and from `synthetic_all_payload_algos`, `synthetic_nested_symmetric_layers`, `current_05_shamir_authenticators` and `post_quantum_07_pq_hybrid_unsigned`.
   - This change adds one optional field per case with metadata, `metadata_description`: a JSON description of the metadata tree, which the Java and Swift tests encode with their own encoders and compare with `metadata_cbor_base64`, produced by wacryptolib's `dump_to_cbor_bytes`. A binding without a language-side encoder ignores the field.
-  - `bindings/golden_cases/test_golden_cases_fresh.py` regenerates the cases with a freshly built Rust driver and compares.
+  - `ports/bindings/golden_parity_cases/test_golden_parity_cases_fresh.py` regenerates the cases with a freshly built Rust driver and compares.
   - The Rust FFI tests, the Java JVM and Android tests, and the Swift macOS and simulator tests each replay them through a test-support build.
 - **Java host tools join the interop suite.** This reverses the obsolete change's D10, which rejected a Kotlin host tool because the suite's driver contract is mostly primitive subcommands that a binding does not export. A plain JVM makes the tools cheap: about 300 lines of Java over the wrapper and the test-support module.
   - What the tools test: the suite's cryptainer tests cover every valid corpus cryptoconf, both formats, inline and offloaded, metadata kinds and chunk sizes. That is far more than the golden cases, through the real path of a Java program: argument marshalling, the metadata CBOR path, chunk windows, pull-model concatenation and stream writes. The validation differential compares the Java build's verdicts with wacryptolib's on the mutated cryptoconfs. The CLI file tests exercise the Java file handling. The parity tests compare the Java build byte for byte with the Rust and C builds.
@@ -496,7 +496,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   - JVM start-up costs about 0.3 to 0.5 s per driver call **(unverified estimate)**. Task 6.4 measures the suite's duration, and the tools' start scripts use `-XX:TieredStopAtLevel=1` and the default CDS archive. The run exceeded 15 minutes in `tox -e java_flightbox`, so task 6.5 adds a batch mode to the driver, the follow-up being approved by the author on 2026-12-09 (Implementation notes of the Java host tools).
 - **Decryption by wacryptolib of real-randomness outputs.**
   - For Java, the CLI tests and the cryptainer tests driven through the CLI already do this.
-  - For Swift, and for the Android instrumented tests, the tests write cryptainers created with OS randomness into the directory named by `WA_BINDING_OUTPUTS_DIR`, with a `manifest.json` listing the cryptainer files, the optional payload files and the SHA-256 of each expected payload. The pytest check `bindings/tests/test_binding_outputs_decryption.py`, shared with the WebAssembly bindings, decrypts them with the corpus key pools under strict validation.
+  - For Swift, and for the Android instrumented tests, the tests write cryptainers created with OS randomness into the directory named by `WA_BINDING_OUTPUTS_DIR`, with a `manifest.json` listing the cryptainer files, the optional payload files and the SHA-256 of each expected payload. The pytest check `ports/bindings/tests/test_binding_outputs_decryption.py`, shared with the WebAssembly bindings, decrypts them with the corpus key pools under strict validation.
 - **Device tests.**
   - Android instrumented tests run on an x86_64 emulator with an API 24 image and with a 16 KB page image of the latest stable API level (at least API 35), plus the R8 release test app. The 16 KB images are `system-images;android-35;google_apis_ps16k;x86_64`, the same for android-36, and 37.1 and 37.2 images that exist only with 16 KB pages; the API 35 image is reported to crash at random and the API 37 ones to be unstable in CI, so API 36 is the one to use **(checked 2026-11-23 through web search results: developer.android.com, the 16 KB page size guide, and reports in the issues of `ReactiveCircus/android-emulator-runner`; task 4.13 confirms it by running the image)**.
   - iOS tests run on a simulator through `xcodebuild test`, and an arm64 device build is linked.
@@ -516,7 +516,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
   4. the Gradle JVM tests;
   5. the golden freshness check;
   6. the host tools' installation;
-  7. the interop suite, with the Java tools and the Rust host tools (built by `cargo build -p wa_flightbox_host_tools` in `reimplementations/rust/`), so that parity is checked.
+  7. the interop suite, with the Java tools and the Rust host tools (built by `cargo build -p wa_flightbox_host_tools` in `ports/reimplementations/rust/`), so that parity is checked.
 - **tox `swift_flightbox`** (macOS only): the Rust FFI tests, the XCFramework build, `swift test`, and the golden freshness and decryption pytest checks. (It also runs on Linux, without the Apple steps: see the implementation notes of the Swift layer.)
 - **CI jobs:**
   - `java-flightbox` on `ubuntu-latest`:
@@ -544,7 +544,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 
   The same applies to the Java classes it uses. Google Play accepts GPL apps whose source is offered. The App Store's terms are widely held to conflict with GPL distribution, which led to VLC's removal in 2011 **(a legal question, not verified)**. In practice, closed-source apps and App Store apps need another licence from the copyright holder.
 - **Dependencies.**
-  - `jni`, `getrandom` and the RustCrypto crates are MIT, Apache-2.0 or BSD-3-Clause (`x25519-dalek` 3.0.0, `curve25519-dalek` 5.1.0 and `subtle` 2.6.1, through the RustCrypto backend, are BSD-3-Clause; `bindings/rust_ffi/Cargo.lock`), all allowed by `deny.toml`.
+  - `jni`, `getrandom` and the RustCrypto crates are MIT, Apache-2.0 or BSD-3-Clause (`x25519-dalek` 3.0.0, `curve25519-dalek` 5.1.0 and `subtle` 2.6.1, through the RustCrypto backend, are BSD-3-Clause; `ports/bindings/native_rust_ffi/Cargo.lock`), all allowed by `deny.toml`.
   - JSpecify is Apache-2.0. Apache-2.0 is compatible with GPL-3.0, which "or later" allows, as `deny.toml` already notes.
   - cbindgen (MPL-2.0) is a build tool whose output, the header, is not a derivative of it **(unverified legal reading: a legal question for the author, with Open Question 3, which no technical check settles)**.
   - No LGPL or MPL code is linked, since there is no JNA and no UniFFI.
@@ -553,17 +553,17 @@ This change only states the situation, in the READMEs. The author decides (Open 
 
 ### D19. Documentation
 
-- **`bindings/README.md`**:
+- **`ports/bindings/README.md`**:
   - the architecture (one native layer, two edges, two language layers) and the reasons for bindings over reimplementations;
   - the conventions of D20;
   - the native builds and the measured sizes;
   - the licence section, and secret hygiene as stated below.
-- **`bindings/java/README.md`**:
+- **`ports/bindings/java/README.md`**:
   - installation from a local build;
   - complete Java and Kotlin offloaded examples, the Kotlin one compiled by `kotlin-usage-check`;
   - threading, exceptions, closing and reclamation;
   - JDK 24+ native access, and the benchmark figures.
-- **`bindings/swift/README.md`**: the same for Swift.
+- **`ports/bindings/swift/README.md`**: the same for Swift.
 - **The encryptor specification** gets a §10 subsection "Bindings over the Rust library", after the last implementation-profile subsection present when this change lands. It is shared with the WebAssembly bindings: whichever change lands first creates it, and the other adds its paragraph. It states that bindings follow the Rust profile entirely, through the Rust library, and lists only binding-level facts:
   - OS randomness, and no caller randomness;
   - both formats, and the pull model;
@@ -577,13 +577,13 @@ This change only states the situation, in the READMEs. The author decides (Open 
 
 | Convention of `add-kotlin-swift-flightbox-bindings` | Here |
 |---|---|
-| Top-level `bindings/` tree, separate from `reimplementations/` | **kept** |
-| `bindings/rust_ffi/`, a cargo workspace separate from `reimplementations/rust/`, with path dependencies and a lockfile comparison | **kept**. It may host further binding crates, which is not required |
+| Top-level `ports/bindings/` tree, separate from `ports/reimplementations/` | **kept** |
+| `ports/bindings/native_rust_ffi/`, a cargo workspace separate from `ports/reimplementations/rust/`, with path dependencies and a lockfile comparison | **kept**. It may host further binding crates, which is not required |
 | `panic = "unwind"` in that workspace's release profile | **kept** |
 | `deny.toml` of the embedded policy plus MPL-2.0 | **changed**: the embedded policy unchanged, no MPL-2.0 crate being linked |
 | UniFFI 0.32 for both languages | **dropped**: hand-written C ABI and JNI edges over a safe binding core |
-| `bindings/kotlin/` | **replaced** by `bindings/java/` |
-| `bindings/golden_cases/cases.json` from the Rust test driver's `encrypt-cryptainer`, with a pytest freshness check, replayed by every binding | **kept**, and extended with metadata descriptions for the language-side encoders, which a binding may ignore |
+| `ports/bindings/kotlin/` | **replaced** by `ports/bindings/java/` |
+| `ports/bindings/golden_parity_cases/cases.json` from the Rust test driver's `encrypt-cryptainer`, with a pytest freshness check, replayed by every binding | **kept**, and extended with metadata descriptions for the language-side encoders, which a binding may ignore |
 | Pull model: outputs returned by each call, no foreign callbacks | **kept**. On the C ABI, outputs are lent until the next call |
 | OS randomness and clock inside the native layer (`getrandom`), no caller randomness in release APIs | **kept** |
 | `test-support` cargo feature for the deterministic generator, absent from release artifacts, verified by the build | **kept**. The verification adds a marker string, since JNI methods are not exported symbols |
@@ -607,7 +607,7 @@ What it does not guarantee:
 
 ### Implementation notes (2026-11-23)
 
-These notes cover tasks 1.1 to 3.11: the crate `wa_flightbox_ffi` in `bindings/rust_ffi/`, the golden case extension and the native build script. Where the implementation departs from a decision above, the decision is kept and this list says what was done instead, and why.
+These notes cover tasks 1.1 to 3.11: the crate `wa_flightbox_ffi` in `ports/bindings/native_rust_ffi/`, the golden case extension and the native build script. Where the implementation departs from a decision above, the decision is kept and this list says what was done instead, and why.
 
 **Task 1.1: the Rust library at `a1692f8`.** Every item listed in Context was found. Points that the list leaves open:
 - `CryptainerEncryptor::create` and `create_offloaded` take `hooks: &mut dyn PlatformHooks`. The binding core therefore has one creation function, which receives either the operating-system hooks or `DeterministicHooks`, without a generic parameter.
@@ -714,7 +714,7 @@ Rules shared by these methods:
 - Two release builds in directories of different depths then gave identical libraries, with no path of the build machine in them. The SHA-256 digests began with `1078c0ef24d59594` (arm64-v8a), `3acd941864246cce` (armeabi-v7a) and `a5902f83f5bb4f1c` (x86_64), with `SOURCE_DATE_EPOCH=1795392000`. After the switch to `opt-level = 3` (2026-12-09) the comparison was run again, `check-reproducibility --android`, and passed for the three libraries; the digests then began with `ff8b2e812378a5e4`, `3297ba032ee98f28` and `ce7c78145d637635`.
 - The subcommand `build_native_libraries.sh check-reproducibility [--android] [--desktop] [--apple]` makes the same comparison, for CI and for the Apple libraries on macOS. Run with `--android` on Windows, it passed for the three libraries.
 
-**Task 3.9: sizes.** The sizes are in bytes, from the release profile (`opt-level = 3` since 2026-12-09, LTO, one codegen unit, `strip = "symbols"`; first measured at `opt-level = "s"`) built from the staged workspace. They are recorded in `bindings/README.md`.
+**Task 3.9: sizes.** The sizes are in bytes, from the release profile (`opt-level = 3` since 2026-12-09, LTO, one codegen unit, `strip = "symbols"`; first measured at `opt-level = "s"`) built from the staged workspace. They are recorded in `ports/bindings/README.md`.
 - Release libraries at `opt-level = 3` (2026-12-09): arm64-v8a 856,000, armeabi-v7a 592,628 and x86_64 978,880 (+11.6, +12.1 and +11.7 %). At `opt-level = "s"` (2026-11-23) they were 766,704, 528,588 and 876,624.
 - Desktop libraries: windows-x86_64 793,088 at `opt-level = 3` (653,824 at `"s"`, +21 %) and linux-x86_64 855,904 at `"s"` (2026-11-23) and 953,384 at `opt-level = 3` (test-support 973,176 against 874,168 at `"s"`, +11.4 %; built in WSL, Ubuntu 24.04, on 2026-12-10), where `check-reproducibility --desktop` also passed. Only the Apple figures remain at `"s"`.
 - The C library for arm64-v8a is 189,960 bytes. It was built with Mbed TLS 3.6.8 and mlkem-native (`WA_LIBRARY_ONLY=ON`, `MinSizeRel`, NDK r30, API 24), linked into a stripped shared library with `--whole-archive` of `libwa_flightbox.a` and `--gc-sections`, with the same page size flags. It has no JNI glue and no operating-system hooks.
@@ -771,10 +771,10 @@ Rules shared by these methods:
 
 ### Implementation notes of the Swift layer (2026-11-23)
 
-These notes cover group 5, task 7.2, the Swift job of task 7.3 and task 8.3: `bindings/swift/`, the tox environment `swift_flightbox` and the CI job `swift-flightbox`. No macOS host and no Xcode were available. What runs on Linux was run there, in WSL (Ubuntu 24.04, x86_64) with Swift 6.4.3. What is specific to Apple platforms was written from the documentation and never run, except the minimum OS check, run off a Mac. The notes say which is which.
+These notes cover group 5, task 7.2, the Swift job of task 7.3 and task 8.3: `ports/bindings/swift/`, the tox environment `swift_flightbox` and the CI job `swift-flightbox`. No macOS host and no Xcode were available. What runs on Linux was run there, in WSL (Ubuntu 24.04, x86_64) with Swift 6.4.3. What is specific to Apple platforms was written from the documentation and never run, except the minimum OS check, run off a Mac. The notes say which is which.
 
 **Linux as the development and test platform (extension of D13 and D15).**
-- `Package.swift` keeps the `binaryTarget(path:)` of D15 on Apple platforms. On Linux, where no XCFramework exists, `CWAFlightboxFFI` is a `systemLibrary` target, `Sources/CWAFlightboxFFI/module.modulemap`, which names the committed header in place (`../../../rust_ffi/include/wa_flightbox_ffi.h`) and links `wa_flightbox_ffi`.
+- `Package.swift` keeps the `binaryTarget(path:)` of D15 on Apple platforms. On Linux, where no XCFramework exists, `CWAFlightboxFFI` is a `systemLibrary` target, `Sources/CWAFlightboxFFI/module.modulemap`, which names the committed header in place (`../../../native_rust_ffi/include/wa_flightbox_ffi.h`) and links `wa_flightbox_ffi`.
 - On Linux, `build_and_test_swift_bindings.sh` builds the C ABI static library twice, release and test-support, runs the release checks of 3.6 on them, and copies them to `build/native/linux/{release,test-support}/`. Only the test target gets a `-L` to the test-support directory, through `unsafeFlags` under `.when(platforms: [.linux])`. The static library links without any extra system library on Linux.
 - The environment variable `WA_FLIGHTBOX_FFI_VARIANT` (`release` by default, or `test-support`) chooses which XCFramework `Package.swift` declares on Apple platforms. The script builds the `WAFlightbox` target alone with `release`, then everything else with `test-support`.
 - Only the test target passes `-Xcc -DWA_FFI_TEST_SUPPORT`, so that the `WAFlightbox` target never sees the test-support declarations of the header. SwiftPM accepts `unsafeFlags` in a root or local package, which is how the tests run; a package depending on this one remotely would refuse them, a question left to Open Question 7.
@@ -834,8 +834,8 @@ The figures of the final clean rerun are in the task notes.
 - Not referenced: `stat`, `lstat`, `statfs`, `mach_absolute_time`, and any user defaults, disk space or keyboard API.
 - Also referenced, none of them a required-reason API: `CCRandomGenerateBytes` (iOS), `getentropy` (macOS), `clock_gettime`, `sysctlbyname`, `open`, `opendir`, `readdir_r`, `mmap`, `getcwd`, `getenv` and the `pthread` functions.
 - The manifest. It declares the category `NSPrivacyAccessedAPICategoryFileTimestamp` with reason `C617.1` (files inside the app container, app group container or CloudKit container), since the files that `std` inspects are the app's own executable. It declares no tracking and no collected data.
-- The gap of the first audit is closed (2026-12-08). The LLVM 21 tools of the NDK and of Swift 6.4.3 could not read the bitcode of some `compiler_builtins` members ("Unknown attribute kind"), which rustc 1.96.1 produces with LLVM 22. The `llvm-nm` of the toolchain's own `llvm-tools` component (LLVM 22) reads every member, and the five archives were audited again with it: 60 to 64 system symbols per target (undefined and defined by no member), and the one hit still `fstat`. `bindings/swift/audit_required_reason_apis.py` keeps the method: it looks for the symbols of the categories of Apple's list, searches the Swift sources for the API names, and fails when the manifest declares other categories than those found. It passed on the five libraries, and failed on an empty manifest.
-- Limits that stay, recorded in `bindings/swift/README.md`: the libraries were never linked, the call site of `fstat` was not traced, `clock_gettime` (used by `Instant`) is not named by the list but is close to the system boot time category, and the Swift sources were searched for names without an Apple build. Xcode's privacy report of an archived app is the remaining check (task 5.7).
+- The gap of the first audit is closed (2026-12-08). The LLVM 21 tools of the NDK and of Swift 6.4.3 could not read the bitcode of some `compiler_builtins` members ("Unknown attribute kind"), which rustc 1.96.1 produces with LLVM 22. The `llvm-nm` of the toolchain's own `llvm-tools` component (LLVM 22) reads every member, and the five archives were audited again with it: 60 to 64 system symbols per target (undefined and defined by no member), and the one hit still `fstat`. `ports/bindings/swift/audit_required_reason_apis.py` keeps the method: it looks for the symbols of the categories of Apple's list, searches the Swift sources for the API names, and fails when the manifest declares other categories than those found. It passed on the five libraries, and failed on an empty manifest.
+- Limits that stay, recorded in `ports/bindings/swift/README.md`: the libraries were never linked, the call site of `fstat` was not traced, `clock_gettime` (used by `Instant`) is not named by the list but is close to the system boot time category, and the Swift sources were searched for names without an Apple build. Xcode's privacy report of an archived app is the remaining check (task 5.7).
 - The audit is to be redone on the libraries of an Xcode build, with Xcode's privacy report of an app archive.
 
 **Task 3.9: Apple sizes, off a Mac.** The same libraries, in bytes:
@@ -865,7 +865,7 @@ The figures of the final clean rerun are in the task notes.
 
 ### Implementation notes of the Java layer (2026-12-08)
 
-These notes cover tasks 4.1 to 4.11, 4.14 and 4.15: `bindings/java/`, built and tested on Windows x86_64 with the JDK 21 of Android Studio running Gradle, and Temurin JDK 11.0.33 and 25.0.5.1 found through `org.gradle.java.installations.paths` (the build never downloads a JDK).
+These notes cover tasks 4.1 to 4.11, 4.14 and 4.15: `ports/bindings/java/`, built and tested on Windows x86_64 with the JDK 21 of Android Studio running Gradle, and Temurin JDK 11.0.33 and 25.0.5.1 found through `org.gradle.java.installations.paths` (the build never downloads a JDK).
 
 **Task 4.1: versions** **(checked 2026-12-08: services.gradle.org, Google's Maven repository and Maven Central)**.
 - Gradle 9.9.3 and AGP 9.5.3, the current patch releases, instead of the 9.6 and 9.5.1 of D17: AGP 9.5.3 configures and builds the AAR, with `compileSdk 37`, under Gradle 9.9.3.
@@ -894,11 +894,11 @@ The tests of `src/portableTest/java` are also the instrumented tests of `android
 
 **Task 4.15 and the open mark on JSpecify.** Kotlin 2.4.21 reads the JSpecify annotations from the wrapper's class files even when JSpecify is not on the class path: `NullableArgumentRefused.kt`, compiled with only the wrapper JAR and the Kotlin standard library, failed with the same "argument type mismatch: actual type is 'ByteArray?', but 'ByteArray' was expected", and its control compiled without warning under `-Werror`. A `compileOnly` dependency would therefore suffice for Kotlin 2.4. D11 keeps the `api` dependency, for older Kotlin compilers and for Java nullness checkers, which were not tried; Open Question 7 can revisit it.
 
-**Task 4.12: the benchmark, a finding on `opt-level = "s"`, and the switch to `opt-level = 3`.** The figures are in `bindings/java/README.md`, measured on Windows (AMD Ryzen 7 7700X) with the Rust benchmark of task 3.11 run the same day.
+**Task 4.12: the benchmark, a finding on `opt-level = "s"`, and the switch to `opt-level = 3`.** The figures are in `ports/bindings/java/README.md`, measured on Windows (AMD Ryzen 7 7700X) with the Rust benchmark of task 3.11 run the same day.
 - With the release profile, the Java wrapper encrypted 26 % slower than the Rust library at 64 KiB chunks (399.2 against 537.6 MiB/s for one `AES_CBC` layer), the same at every chunk size. A per-call cost would have shrunk with larger chunks.
 - The cause is the native library, not the wrapper. A DLL of the same profile with the C ABI edge added, driven from Python through `ctypes` with 1 MiB chunks, ran at 409.4 MiB/s (180.9 for `nested_all_layer_kinds`). At `opt-level = "s"`, the code of the Rust library is compiled differently into the `cdylib` than into the benchmark binary.
 - At `opt-level = 3` (`CARGO_PROFILE_RELEASE_OPT_LEVEL=3`), the DLL ran at 785.5 and 489.9 MiB/s, close to the benchmark binary at the same level (797.6 and 499.9 MiB/s at 64 KiB), 1.9 and 2.7 times the `opt-level = "s"` DLL. The Windows DLL grew from 683,520 to 815,616 bytes (+19 %). The wrapper then costs 5 to 7 % against the Rust library at 64 KiB, the binding core 1 to 2 % of it.
-- D15 chose `opt-level = "s"` for size, estimating that the cost would be negligible next to the encryption. The measurement showed a factor of about two in throughput, for about a fifth more size. **Decision of the author, 2026-12-09: the release profile of `bindings/rust_ffi` uses `opt-level = 3`** (D15 amended; the workspace profile of the Rust encryptor is unchanged). The native libraries were rebuilt: the Android libraries grew by 11.6 to 12.1 % (arm64-v8a 766,704 to 856,000 bytes) and the Windows DLL by 21 % (653,824 to 793,088), the sizes being re-recorded in `bindings/README.md`. The Java benchmark, re-run on the rebuilt DLL, gave 698 to 739 MiB/s for `empty_plaintext_signatures` and 463 to 480 for `nested_all_layer_kinds` (`bindings/java/README.md`), within 6 to 8 % of the Rust library at 64 KiB. The Rust tests, clippy, deny, `:flightbox:check`, `:flightbox-android:check` (with the 16 KB alignment check), the release check and `check-reproducibility --android` pass with the new profile. The Linux and Apple libraries were not rebuilt.
+- D15 chose `opt-level = "s"` for size, estimating that the cost would be negligible next to the encryption. The measurement showed a factor of about two in throughput, for about a fifth more size. **Decision of the author, 2026-12-09: the release profile of `ports/bindings/native_rust_ffi` uses `opt-level = 3`** (D15 amended; the workspace profile of the Rust encryptor is unchanged). The native libraries were rebuilt: the Android libraries grew by 11.6 to 12.1 % (arm64-v8a 766,704 to 856,000 bytes) and the Windows DLL by 21 % (653,824 to 793,088), the sizes being re-recorded in `ports/bindings/README.md`. The Java benchmark, re-run on the rebuilt DLL, gave 698 to 739 MiB/s for `empty_plaintext_signatures` and 463 to 480 for `nested_all_layer_kinds` (`ports/bindings/java/README.md`), within 6 to 8 % of the Rust library at 64 KiB. The Rust tests, clippy, deny, `:flightbox:check`, `:flightbox-android:check` (with the 16 KB alignment check), the release check and `check-reproducibility --android` pass with the new profile. The Linux and Apple libraries were not rebuilt.
 
 **Task 4.13: the emulator runs (2026-12-08).**
 - The 43 portable tests passed on API 24 and on the 16 KB page image of API 36. API 37, the latest stable level, has no 16 KB image, and the newest 16 KB images (`android-36.1`) were not installed, so the task stays unticked.
@@ -929,7 +929,7 @@ These notes cover tasks 6.1 to 6.4 and 7.1, done on Windows x86_64 (AMD Ryzen 7 
 - The Rust host tools and a `gcc_mbedtls` C build: 326 s.
 - The Java tools with these two builds: 1614 passed, 243 skipped, in 851 s (14 min 11 s). The Java build adds 525 s, about its time alone, and the parity tests between the three builds passed, the primitive tests being skipped for the Java build only.
 
-That run stays just below the 15 minutes of D16, on a fast desktop machine. In `tox -e java_flightbox`, with the `gcc_wolfcrypt` C build as a fourth build, the golden cases and the decryption checks, the pytest run took 1092 s (18 min 12 s, 2218 tests passed), beyond the 15 minutes. The follow-up proposed is a batch mode of the driver protocol (one process running many `load-profile` and `encrypt-cryptainer` requests), which would remove the JVM start-up from every call but the first; a slower CI machine would cross the limit even with a single C build. The figures are to be copied into `bindings/java/README.md`, which another task is writing.
+That run stays just below the 15 minutes of D16, on a fast desktop machine. In `tox -e java_flightbox`, with the `gcc_wolfcrypt` C build as a fourth build, the golden cases and the decryption checks, the pytest run took 1092 s (18 min 12 s, 2218 tests passed), beyond the 15 minutes. The follow-up proposed is a batch mode of the driver protocol (one process running many `load-profile` and `encrypt-cryptainer` requests), which would remove the JVM start-up from every call but the first; a slower CI machine would cross the limit even with a single C build. The figures are to be copied into `ports/bindings/java/README.md`, which another task is writing.
 
 **Task 6.5: the batch mode of the driver (2026-12-09).** The author approved the follow-up of task 6.4.
 - `wa_flightbox_test_driver batch` (`TestDriverBatch`) reads requests on its standard input, each the command line of one run of the driver: an argument count, then each argument as a byte length and its UTF-8 bytes, integers being 32-bit big-endian. It writes for each the exit code, the standard output and the standard error of that run, framed the same way. The subcommands run as before, on streams given to them instead of those of the process, so that a response holds the bytes of a single run; `System.out` and `System.err` go to the response during a request.
@@ -948,9 +948,9 @@ That run stays just below the 15 minutes of D16, on a fast desktop machine. In `
 - Durations on the machine of task 6.4:
   - the Java build alone: 131 s, 406 passed and 241 skipped (557 s before);
   - the Java tools, the Rust host tools and `gcc_mbedtls`: 357 s, 1620 passed and 243 skipped (851 s and 1614 passed before, the 6 more being the new tests of the support module). The Java build adds about 31 s to the 326 s of the other two;
-  - the golden cases and the interop suite of `tox -e java_flightbox`, with the `gcc_wolfcrypt` build as a fourth build: 473 s, 2221 passed and 253 skipped (1092 s before), run by hand with the environment of tox, since the tox run stopped in the Gradle checks: the README test of `kotlin-usage-check` found no Kotlin block in `bindings/java/README.md`, whose working copy, being edited by another task, had CRLF line endings. With the 90 s of setup and the 117 s of the build steps of the run of task 6.4, the tox run would take about 11 minutes
+  - the golden cases and the interop suite of `tox -e java_flightbox`, with the `gcc_wolfcrypt` build as a fourth build: 473 s, 2221 passed and 253 skipped (1092 s before), run by hand with the environment of tox, since the tox run stopped in the Gradle checks: the README test of `kotlin-usage-check` found no Kotlin block in `ports/bindings/java/README.md`, whose working copy, being edited by another task, had CRLF line endings. With the 90 s of setup and the 117 s of the build steps of the run of task 6.4, the tox run would take about 11 minutes
 
-**Task 7.1.** `bindings/java/build_and_test_java_bindings.sh` runs steps 1 to 6 of D17 (the golden case freshness check being run by the tox environment with the decryption check and the interop suite), in `bindings/java/build` by default, and writes `interop_build_dirs.txt` with the Java tools, the Rust host tools it builds and the C builds of `WA_C_BUILD_ROOT` that exist.
+**Task 7.1.** `ports/bindings/java/build_and_test_java_bindings.sh` runs steps 1 to 6 of D17 (the golden case freshness check being run by the tox environment with the decryption check and the interop suite), in `ports/bindings/java/build` by default, and writes `interop_build_dirs.txt` with the Java tools, the Rust host tools it builds and the C builds of `WA_C_BUILD_ROOT` that exist.
 - The decryption check reads one `manifest.json` per directory, and the Gradle test tasks write one directory each (`jvm-test`, `jvm-testOnJdk25`, `jvm-testWithReleaseLibrary`, `jvm-kotlin-usage-check`), so the tox environment runs it once per directory.
 - The script empties `binding_outputs` before Gradle runs; the test tasks therefore declare their directory as an output, without which a second run with unchanged inputs would find them up to date and write nothing. Checked with `:kotlin-usage-check:test`: up to date while its directory exists, run again once it is deleted.
 - `tox -e java_flightbox` passed on Windows (2026-12-09), in Git Bash with tox 4 provisioned by `uvx`, the header check run with cbindgen 0.29.4, and the two C builds of `WA_C_BUILD_ROOT`: the four directories of outputs decrypted, and 2215 passed and 253 skipped in the golden cases and the interop suite. That run took about 14 hours of wall time, over a night, while the first run took 1092 s, and no driver call reached its 600 s timeout, so the machine was most likely suspended; the first run gives the duration. Linux was not tried: WSL has no JDK here.
@@ -976,11 +976,11 @@ That run stays just below the 15 minutes of D16, on a fast desktop machine. In `
 
 ## Migration Plan
 
-This change is additive. Nothing existing changes behaviour, and no artifact is published. Its only edits outside `bindings/` are:
+This change is additive. Nothing existing changes behaviour, and no artifact is published. Its only edits outside `ports/bindings/` are:
 - the interop support's `subcommands` handling, `.bat` discovery and use of a driver's batch mode, which are backward compatible with the C, Rust and Go drivers and with the WebAssembly build of the Rust tools;
 - `tox.ini`, `.github/workflows/ci.yml`, the encryptor specification and the CHANGELOG.
 
-The obsolete change `add-kotlin-swift-flightbox-bindings` is deleted in the commit that adds this one, and remains in the git history. Rollback is removing `bindings/`, the two tox environments, the CI jobs, and the interop support changes. The Rust, C and CPython code are untouched.
+The obsolete change `add-kotlin-swift-flightbox-bindings` is deleted in the commit that adds this one, and remains in the git history. Rollback is removing `ports/bindings/`, the two tox environments, the CI jobs, and the interop support changes. The Rust, C and CPython code are untouched.
 
 ## Open Questions
 

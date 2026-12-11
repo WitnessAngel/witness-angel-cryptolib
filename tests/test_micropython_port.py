@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-"""Tests of the MicroPython flightbox port (reimplementations/micropython/), run with CPython: they cover the logic
-of its own modules, not what differs on a MicroPython interpreter (builtins, stdlib stubs of lib/, memory limits)."""
+"""Tests of the MicroPython flightbox port (ports/reimplementations/micropython/), run with CPython: they cover the
+logic of its own modules, not what differs on a MicroPython interpreter (builtins, stdlib stubs of lib/, memory
+limits)."""
 
 import ast
 import base64
@@ -32,7 +33,7 @@ from wacryptolib.shared_secret import recombine_secret_from_shards
 from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
-MICROPYTHON_DIR = REPOSITORY_DIR / "reimplementations" / "micropython"
+MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
 
 
 def _load_module_from_path(name, path):

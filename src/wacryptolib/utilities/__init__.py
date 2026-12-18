@@ -9,6 +9,7 @@ from extjson import (UTF8_ENCODING, convert_to_extjson, convert_from_extjson, ex
 from .wacbor import (WaCborError, WaCborEncodingError, WaCborDecodingError, check_document_tree, dump_to_cbor_bytes,
                      load_from_cbor_bytes, dump_to_cbor_file, load_from_cbor_file)
 from .document_utils import (DocumentFormat, DOCUMENT_FORMATS, RECOGNIZED_EXTENSIONS, DocumentFormatError,
+                             FLIGHTBOX_FILE_EXTENSION, FLIGHTBOX_FILE_LABEL,
                              get_recognized_extension, normalize_recognized_extension, get_document_format_from_filename,
                              detect_document_format, load_from_document_bytes, load_from_document_file,
                              dump_to_document_bytes, dump_to_document_file, convert_document_tree_to_bytes,

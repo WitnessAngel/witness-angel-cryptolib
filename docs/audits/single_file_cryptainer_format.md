@@ -1,5 +1,9 @@
 # Single-file cryptainer format for streamed payloads: exploration
 
+Follow-up: this exploration led to the OpenSpec change `add-single-file-cryptainer-format`, which names the single
+file `<basename>.flightbox` (a "flightbox file", rather than the `.crypt.cborseq` suffix discussed below), and
+specifies it in `docs/specifications/flightbox_file_format.md`.
+
 Date: 2026-12-10. Status: audit, no code and no spec changed. Written from the sources on `dev` (20fe91a).
 
 Question explored: today a cryptainer is either unsuitable for big payloads (ciphertext inside the document) or

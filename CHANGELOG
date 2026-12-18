@@ -2,6 +2,47 @@
 Development
 =============
 
+* Add flightbox files, `<basename>.flightbox`: a single file holding a cryptainer and its payload ciphertext, as a
+  CBOR sequence (RFC 8742) of a label (RFC 9277, tag 0x57414353 "WACS"), the cryptainer document as started (the head,
+  holding the wrapped keys), the ciphertext as byte strings, and the finished cryptainer document (the tail), possibly
+  followed by amendments; bytes are only ever appended, so an interrupted recording keeps its keys and its ciphertext
+  (specification in `docs/specifications/flightbox_file_format.md`)
+  - `dump_cryptainer_to_filesystem()`, `load_cryptainer_from_filesystem()`, `delete_cryptainer_from_filesystem()` and
+    `get_cryptainer_size_on_filesystem()` handle `.flightbox` paths (in any letter case, also recognized by their label
+    under names without a recognized extension); such files never have a `.payload` file, and a stray one next to them
+    is neither read, counted nor deleted
+  - `CryptainerEncryptionPipeline` and `encrypt_payload_and_stream_cryptainer_to_filesystem()` given a `.flightbox` path
+    stream the ciphertext into the file (written as `<name>.flightbox~`, committed to the storage device after the
+    head and after the tail, then renamed), an existing file being only replaced by this final rename
+  - New `cryptainer_file_format="flightbox"` value of `CryptainerStorage`, which then streams whenever the cryptoconf is
+    streamable (whatever `offload_payload_ciphertext`), and whose `key_ciphertext_format` defaults to `cbor`; storages
+    of every format list, read, purge and delete flightbox files
+  - Loading a flightbox file returns its last complete document; documents which disagree, damaged items after the head
+    and files cut during a write give findings, always logged, while a missing or damaged label or head is refused
+    with `FlightboxFileError` (a `ValidationError`); new `read_flightbox_file()` and `write_flightbox_file()` functions
+  - New optional `operation_report` argument of `load_cryptainer_from_filesystem()`,
+    `ReadonlyCryptainerStorage.load_cryptainer_from_storage()`, `CryptainerDecryptor.decrypt_payload()` and
+    `decrypt_payload_from_cryptainer()`, to which findings are added as entries of the new type
+    `DecryptionErrorType.FLIGHTBOX_FILE_ERROR`, before the entries of the decryption;
+    `decrypt_cryptainer_from_storage()` reports them this way, and the storage's `check_cryptainer_sanity()` fails on
+    an error finding
+  - Reading a flightbox file as a document (e.g. a cryptoconf) fails with an error stating that it is a flightbox file
+  - CLI: `flightbox encrypt --format flightbox` writes `<basename>.flightbox` (`--bundle` has no effect, and
+    `--key-ciphertext-format` defaults to `cbor`), refusing without `--force` an existing `<basename>.flightbox` or the
+    leftover `<basename>.flightbox~` of an unfinished recording; `-o` strips a premature `.flightbox` suffix in any
+    letter case, and `cryptainer decrypt` strips it from its default output name
+  - CLI: the `cryptainer` commands handle flightbox files; `cryptainer decrypt` prints the findings of the loading in
+    its decryption report, `cryptainer validate` fails on an error finding, and `cryptainer summarize` no longer loads
+    the payload ciphertext of any cryptainer
+  - CLI: `flightbox convert-format` unpacks a finished flightbox file, without findings, into a cryptainer document
+    and its payload file (`<basename>.flightbox` gives `<basename>.crypt.cbor` by default, or the format of a
+    `.json`/`.cbor` target), and packs a valid finished cryptainer, inline or offloaded, into a flightbox file given
+    a `.flightbox` target; the ciphertext is copied block by block in both directions, packing gives the same bytes
+    as `write_flightbox_file()`, other sources are refused, and the overwrite protection and the "no output left on
+    failure" rules of the command apply
+  - New `write_flightbox_file_to_stream()` and `copy_flightbox_file_ciphertext()` functions, writing a flightbox file
+    into an open stream, and copying the ciphertext of a flightbox file into one
+  - Tools built on older versions don't list `.flightbox` files, and can't read them (unpack them for these tools)
 * A shared secret has at most 30 shards (`MAX_SHARED_SECRET_SHARD_COUNT`): cryptoconfs and cryptainers with more shards
   in any `[SHARED_SECRET]` layer, at any nesting depth, are rejected by validation (python-schema, and `maxItems` in the
   JSON schema exports), the flightbox core checks it before any random draw, and `split_secret_into_shards()` refuses it

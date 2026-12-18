@@ -96,3 +96,7 @@ class AlgorithmNotSupported(ValidationError):
 
 class SchemaValidationError(ValidationError):
     pass  # When data doesn't respect json format, or an additional python-schema, or some additional security constraints
+
+
+class FlightboxFileError(ValidationError):
+    pass  # A file which can't be read as a flightbox file at all (bad label, no valid head), or can't be written as one

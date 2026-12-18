@@ -501,6 +501,35 @@ def test_cryptainer_storage_key_ciphertext_format(
     )
 
 
+
+@pytest.mark.parametrize(
+    "key_ciphertext_format, expected_format",
+    [(None, "cbor"), ("json", "json")],  # Flightbox storage default is WA-CBOR, as its documents
+)
+def test_flightbox_storage_key_ciphertext_format(tmp_path, key_ciphertext_format, expected_format):
+    keystore_pool = InMemoryKeystorePool()
+    extra_kwargs = {} if key_ciphertext_format is None else dict(key_ciphertext_format=key_ciphertext_format)
+    storage = CryptainerStorage(
+        tmp_path,
+        keystore_pool=keystore_pool,
+        default_cryptoconf=COMPLEX_LOCAL_CRYPTOCONF,
+        cryptainer_file_format="flightbox",
+        **extra_kwargs
+    )
+    cryptainer_name = storage.encrypt_file("clip.mp4", payload=b"video", cryptainer_metadata=None)
+    assert cryptainer_name == "clip.mp4.flightbox"
+    _check_key_ciphertext_formats(storage.load_cryptainer_from_storage(cryptainer_name), expected_format)
+    result, _operation_report = storage.decrypt_cryptainer_from_storage(cryptainer_name)
+    assert result == b"video"
+
+    stream = storage.create_cryptainer_encryption_stream(
+        "stream.mp4", cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=False
+    )
+    stream.encrypt_chunk(b"streamed video")
+    stream.finalize()
+    _check_key_ciphertext_formats(storage.load_cryptainer_from_storage("stream.mp4.flightbox"), expected_format)
+
+
 def test_cryptainer_storage_with_stream_class_unaware_of_key_ciphertext_format(tmp_path):
     class LegacyCryptainerEncryptionPipeline(CryptainerEncryptionPipeline):
         def __init__(  # Explicit signature of older releases

@@ -1026,6 +1026,13 @@ the stream is interrupted before finalization.
   before streaming starts, it deletes the payload file and savegame it created; implementations SHOULD
   likewise delete the partial files they created on any failure, unless they deliberately keep the
   savegame for recovery.
+- **Flightbox file output** (third layout, §9.2): the cryptainer and its ciphertext are streamed into a
+  single append-only file, `<basename>.flightbox~`, renamed to `<basename>.flightbox` after finalization.
+  The `STARTED` cryptainer (the head) is written and committed to the storage device before the first
+  ciphertext chunk, each chunk of ciphertext is appended as it is produced, and the `FINISHED` cryptainer
+  (the tail) is appended at finalization. Only CPython writes this layout for now; the rules, and what an
+  encryptor of another implementation must expose to write it, are in
+  `docs/specifications/flightbox_file_format.md` (sections 5 and 11).
 
 ---
 
@@ -1122,6 +1129,12 @@ fields unchanged. `key_ciphertext_format` is not allowed in cryptoconfs.
   `<cryptainer filename>.payload` (e.g. `20261111_184000_video.mp4.crypt.json` and
   `20261111_184000_video.mp4.crypt.json.payload`, or `20261111_184000_video.mp4.crypt.cbor` and
   `20261111_184000_video.mp4.crypt.cbor.payload`; legacy cryptainers have a `.crypt.payload` file).
+- **Flightbox file**: a third layout, where the cryptainer documents, with the offloaded marker above, and
+  the raw ciphertext are held together in a single file named `<basename>.flightbox` (e.g.
+  `20261111_184000_video.mp4.flightbox`), a CBOR sequence made of a label, the `STARTED` cryptainer, the
+  ciphertext in chunks, then the `FINISHED` cryptainer. Its last complete document is the cryptainer. Only
+  CPython writes and reads this layout for now; it is specified in
+  `docs/specifications/flightbox_file_format.md`.
 
 `payload_ciphertext_struct` MUST NOT stay null in a persisted cryptainer.
 

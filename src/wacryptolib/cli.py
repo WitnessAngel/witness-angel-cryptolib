@@ -37,8 +37,25 @@ from wacryptolib.cryptainer import (
     get_cryptainer_suffix,
     split_cryptainer_suffix,
     _get_offloaded_file_path,
+    CRYPTAINER_FILE_FORMATS,
+    FLIGHTBOX_FILE_FORMAT,
+    get_cryptainer_document_format,
+    OperationReport,
+    CRYPTAINER_STATES,
+    copy_flightbox_file_ciphertext,
+    iter_file_blocks,
+    read_flightbox_file,
+    write_flightbox_file_to_stream,
+    _get_cryptainer_inline_ciphertext_value,
 )
-from wacryptolib.exceptions import ValidationError, DecryptionError, SchemaValidationError, KeystoreMetadataDoesNotExist
+from wacryptolib.cryptainer._filesystem import _is_flightbox_file
+from wacryptolib.exceptions import (
+    ValidationError,
+    DecryptionError,
+    SchemaValidationError,
+    KeystoreMetadataDoesNotExist,
+    FlightboxFileError,
+)
 from wacryptolib.keystore import FilesystemKeystorePool, ReadonlyFilesystemKeystore
 from wacryptolib.operations import _check_target_authenticator_parameters_validity
 from wacryptolib.utilities import (
@@ -55,7 +72,11 @@ from wacryptolib.utilities import (
     load_from_document_bytes,
     normalize_recognized_extension,
 )
-from wacryptolib.utilities.document_utils import _get_written_document_format_from_filename
+from wacryptolib.utilities.document_utils import (
+    _get_written_document_format_from_filename,
+    FLIGHTBOX_FILE_EXTENSION,
+    get_recognized_extension,
+)
 
 # We setup the whole logging tree!
 _root_logger = logging.getLogger()
@@ -90,6 +111,7 @@ FORMAT_OPTION = click.option(
     help="Display format of the output",
 )
 FILE_FORMAT_CHOICE = click.Choice(DOCUMENT_FORMATS, case_sensitive=False)  # Extended JSON or WA-CBOR
+CRYPTAINER_FILE_FORMAT_CHOICE = click.Choice(CRYPTAINER_FILE_FORMATS, case_sensitive=False)  # Also flightbox files
 FORCE_OPTION = click.option("--force", is_flag=True, help="Overwrite existing target files")
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
 
@@ -172,8 +194,8 @@ def _load_document_from_click_file(file):
 
 def _split_typed_cryptainer_suffix(name):
     """Split a typed cryptainer name into its basename (kept as typed) and its format, or return None if it doesn't
-    end with a cryptainer suffix (.crypt.json, .crypt.cbor or legacy .crypt, in any letter case); a temporary
-    name ending with "~" doesn't end with any of them."""
+    end with a cryptainer suffix (.crypt.json, .crypt.cbor, .flightbox or legacy .crypt, in any letter case); a
+    temporary name ending with "~" doesn't end with any of them."""
     if name.endswith(CRYPTAINER_TEMP_SUFFIX):
         return None
     return split_cryptainer_suffix(name)
@@ -489,22 +511,27 @@ def delete_authenticator(ctx, authenticator_dir):
     help="Cryptoconf file, in Extended JSON or WA-CBOR, or '-' for STDIN",
     type=click.File("rb"),
 )
-@click.option("--bundle", help="Combine cryptainer metadata and payload", is_flag=True)
+@click.option(
+    "--bundle",
+    help="Combine cryptainer metadata and payload (always the case for flightbox files)",
+    is_flag=True,
+)
 @click.option(
     "--format",
     "file_format",
-    type=FILE_FORMAT_CHOICE,
+    type=CRYPTAINER_FILE_FORMAT_CHOICE,
     default=DocumentFormat.JSON,
     show_default=True,
-    help="File format of the cryptainer, written as <basename>.crypt.json (Extended JSON) or <basename>.crypt.cbor"
-    " (WA-CBOR)",
+    help="File format of the cryptainer, written as <basename>.crypt.json (Extended JSON), <basename>.crypt.cbor"
+    " (WA-CBOR), or <basename>.flightbox (single file holding the cryptainer and its payload, streamed)",
 )
 @click.option(
     "--key-ciphertext-format",
     type=FILE_FORMAT_CHOICE,
     default=None,
     help="Format of the key structures (symmetric keys, shards, key cipherdicts...) serialized then encrypted"
-    " inside the cryptainer, independently of its file format  [default: the value of --format]",
+    " inside the cryptainer, independently of its file format  [default: the value of --format, and cbor for"
+    " flightbox files]",
 )
 @FORCE_OPTION
 @click.pass_context
@@ -514,9 +541,12 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
     Existing cryptainer files are not overwritten, unless --force is used.
     """
     file_format = file_format.lower()
-    key_ciphertext_format = key_ciphertext_format.lower() if key_ciphertext_format else file_format
+    key_ciphertext_format = (
+        key_ciphertext_format.lower() if key_ciphertext_format else get_cryptainer_document_format(file_format)
+    )
+    is_flightbox_file = file_format == FLIGHTBOX_FILE_FORMAT
 
-    offload_payload_ciphertext = not bundle
+    offload_payload_ciphertext = not bundle  # No effect on flightbox files, which hold their payload
 
     if not cryptoconf:
         logger.warning("No cryptoconf provided, defaulting to simple and INSECURE example cryptoconf")
@@ -544,15 +574,20 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
     output_basename = output_basename or normalize_recognized_extension(input_file.name)
     assert isinstance(output_basename, str), repr(output_basename)
 
-    # Both files are checked even when bundling, since a leftover offloaded payload belongs to the same cryptainer;
-    # cryptainers of the same basename in other formats are not targets, they only trigger a warning
+    # Both files are checked even when bundling, since a leftover offloaded payload belongs to the same cryptainer
+    # (and the leftover of an unfinished recording, for a flightbox file); cryptainers of the same basename in other
+    # formats are not targets, they only trigger a warning
     cryptainer_filepath = _get_cryptainer_storage_dir(ctx).joinpath(
         output_basename + get_cryptainer_suffix(file_format)
     )
     offloaded_payload_filepath = cryptainer_filepath.with_name(
         cryptainer_filepath.name + OFFLOADED_PAYLOAD_FILENAME_SUFFIX
     )
-    _ensure_paths_not_existing([cryptainer_filepath, offloaded_payload_filepath], force=force)
+    if is_flightbox_file:
+        companion_filepath = cryptainer_filepath.with_name(cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX)
+    else:
+        companion_filepath = offloaded_payload_filepath
+    _ensure_paths_not_existing([cryptainer_filepath, companion_filepath], force=force)
 
     cryptainer_storage = _get_cryptainer_storage(
         ctx,
@@ -568,7 +603,7 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
         )
         assert not payload_handle.closed, payload_handle  # We do not automatically alter the file handle
 
-    if bundle and os.path.lexists(offloaded_payload_filepath):
+    if bundle and not is_flightbox_file and os.path.lexists(offloaded_payload_filepath):
         # Only possible with --force: this leftover of the overwritten cryptainer would be taken for the payload
         # of the new one by size computations and deletions, and would block later encryptions
         logger.info("Deleting obsolete offloaded payload file '%s'", offloaded_payload_filepath)
@@ -1017,14 +1052,33 @@ def list_cryptainers(ctx, format):
 @click.argument("cryptainer_name")
 @click.pass_context
 def validate_cryptainer(ctx, cryptainer_name):
-    """Validate a cryptainer structure"""
+    """Validate a cryptainer structure
+
+    A flightbox file is also invalid when its documents disagree, or when it holds a damaged item.
+    """
     try:
         cryptainer_storage = _get_cryptainer_storage(ctx)
-        cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=True)
+        operation_report = OperationReport()
+        cryptainer = cryptainer_storage.load_cryptainer_from_storage(
+            cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
+        )
+        _raise_on_flightbox_file_error(operation_report)
         check_cryptainer_sanity(cryptainer)
         logger.info("Cryptainer file '%s' is valid" % cryptainer_name)
     except ValidationError as exc:
         raise click.UsageError("Cryptainer file '%s' is invalid: %r" % (cryptainer_name, exc))
+
+
+def _raise_on_flightbox_file_error(operation_report):
+    from wacryptolib.cryptainer import DecryptionErrorCriticity, DecryptionErrorType
+    from wacryptolib.exceptions import FlightboxFileError
+
+    for entry in operation_report.get_error_entries():
+        if (
+            entry["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR
+            and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
+        ):
+            raise FlightboxFileError(entry["entry_message"])
 
 
 @cryptainer_group.command("summarize")
@@ -1033,7 +1087,8 @@ def validate_cryptainer(ctx, cryptainer_name):
 def summarize_cryptainer(ctx, cryptainer_name):
     """Display a summary of a cryptainer structure"""
     cryptainer_storage = _get_cryptainer_storage(ctx)
-    cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=True)
+    # The payload is not needed, so neither the payload file nor the chunks of a flightbox file are read
+    cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=False)
     text_summary = get_cryptoconf_summary(cryptainer)  # Works with cryptainers too
     click.echo("\n" + text_summary, nl=False)
 
@@ -1092,10 +1147,13 @@ def decrypt(ctx, cryptainer_name, output_file, force):
     keystore_pool = _get_keystore_pool(ctx)
 
     cryptainer_storage = _get_cryptainer_storage(ctx)
-    cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=True)
+    operation_report = OperationReport()  # Starts with the findings of the loading of a flightbox file, if any
+    cryptainer = cryptainer_storage.load_cryptainer_from_storage(
+        cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
+    )
 
     medium_content, operation_report = decrypt_payload_from_cryptainer(
-        cryptainer, keystore_pool=keystore_pool, passphrase_mapper=None
+        cryptainer, keystore_pool=keystore_pool, passphrase_mapper=None, operation_report=operation_report
     )
 
     if operation_report:
@@ -1247,6 +1305,116 @@ def _replace_files_atomically(file_writers):
                 os.remove(backup_path)
 
 
+def _write_converted_files(file_writers, force):
+    """Write the target files of a conversion, exclusively or, with `force`, by atomic replacement; no target is
+    left after a failure."""
+    try:
+        if force:
+            _replace_files_atomically(file_writers)
+        else:
+            _write_new_files_exclusively(file_writers)  # Never clobbers a file appeared since the early check
+    except FileExistsError as exc:
+        raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
+    except (OSError, FlightboxFileError) as exc:  # E.g. a source flightbox file which changed while being unpacked
+        raise click.ClickException("Couldn't write converted document: %s" % exc)
+
+
+_PACKING_REFUSAL = "only finished cryptainers can be written as flightbox files"
+
+
+def _derive_unpacked_cryptainer_path(source):
+    """Replace a final .flightbox extension (in any letter case) by .crypt.cbor, else append .cbor."""
+    if get_recognized_extension(source.name) == FLIGHTBOX_FILE_EXTENSION:
+        return source.with_name(source.name[: -len(FLIGHTBOX_FILE_EXTENSION)] + get_cryptainer_suffix(DocumentFormat.CBOR))
+    return _derive_converted_document_path(source, target_format=DocumentFormat.CBOR)
+
+
+def _unpack_flightbox_file(source, target, target_format, force):
+    """Write the last document of a finished flightbox file, without finding, as a document file with the offloaded
+    payload marker, and the content of its chunks as the payload file of this document."""
+    try:
+        content = read_flightbox_file(source, include_payload_ciphertext=False)
+    except (OSError, FlightboxFileError) as exc:
+        raise click.ClickException("Couldn't read flightbox file '%s': %s" % (source, exc))
+    if content.cryptainer.get("cryptainer_state") != CRYPTAINER_STATES.FINISHED:
+        raise click.ClickException("Flightbox file '%s' can't be unpacked: its cryptainer is unfinished" % source)
+    if content.findings:  # Unpacking would write files which hide them
+        raise click.ClickException(
+            "Flightbox file '%s' can't be unpacked: %s"
+            % (source, "; ".join(finding.message for finding in content.findings))
+        )
+
+    if target is None:
+        target_format = DocumentFormat.CBOR
+        target = _derive_unpacked_cryptainer_path(source)
+    target_payload = _get_offloaded_file_path(target)
+    for target_path in (target, target_payload):
+        if _is_same_existing_file(target_path, source):
+            raise click.UsageError("Target file '%s' is the same file as '%s'" % (target_path, source))
+
+    _ensure_paths_not_existing([target, target_payload], force=force)  # Before any conversion or write
+
+    try:
+        target_bytes = convert_document_tree_to_bytes(content.cryptainer, target_format=target_format)
+    except WaCborError as exc:  # Unsupported value, in either format
+        raise click.ClickException("Couldn't convert document file '%s': %s" % (source, exc))
+
+    def _copy_ciphertext(output_stream):
+        copied_content = copy_flightbox_file_ciphertext(source, output_stream)  # Block by block
+        if copied_content.findings or (copied_content.ciphertext_size, copied_content.document_count) != (
+            content.ciphertext_size,
+            content.document_count,
+        ):
+            raise FlightboxFileError("Flightbox file '%s' changed while being unpacked" % source)
+
+    # Payload first, so that a document never points to a missing payload
+    _write_converted_files(
+        [(target_payload, _copy_ciphertext), (target, lambda output_stream: output_stream.write(target_bytes))],
+        force=force,
+    )
+    logger.info(
+        "Flightbox file '%s' successfully unpacked to %s file '%s' (with payload file '%s')",
+        source,
+        "WA-CBOR" if target_format == DocumentFormat.CBOR else "Extended JSON",
+        target,
+        target_payload,
+    )
+
+
+def _pack_into_flightbox_file(source, source_payload, document, target, force):
+    """Write a valid FINISHED cryptainer, with its ciphertext inline or in its payload file, as a flightbox file,
+    streaming a payload file into chunks."""
+    if not isinstance(document, dict) or document.get("cryptainer_state") != CRYPTAINER_STATES.FINISHED:
+        raise click.ClickException("Document file '%s' can't be packed: %s" % (source, _PACKING_REFUSAL))
+    try:
+        check_cryptainer_sanity(document, require_inline_payload=False)  # Its fields are read to build the head
+    except ValidationError as exc:
+        raise click.ClickException(
+            "Document file '%s' can't be packed: %s, and it is invalid: %s" % (source, _PACKING_REFUSAL, exc)
+        )
+
+    if document.get("payload_ciphertext_struct") == OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER:
+        if not source_payload.is_file():
+            raise click.ClickException("Offloaded payload file '%s' of the document is missing" % source_payload)
+
+        def _get_ciphertext_kwargs():
+            return dict(ciphertext_blocks=iter_file_blocks(source_payload))  # Never fully in memory
+
+    else:
+        payload_ciphertext = _get_cryptainer_inline_ciphertext_value(document)
+
+        def _get_ciphertext_kwargs():
+            return dict(payload_ciphertext=payload_ciphertext)
+
+    _ensure_paths_not_existing([target], force=force)  # A flightbox file has no payload file
+
+    def _write_flightbox_file(output_stream):
+        write_flightbox_file_to_stream(output_stream, document, **_get_ciphertext_kwargs())
+
+    _write_converted_files([(target, _write_flightbox_file)], force=force)
+    logger.info("Cryptainer file '%s' successfully packed into flightbox file '%s'", source, target)
+
+
 @wacryptolib_cli.command("convert-format")
 @click.argument(
     "source",
@@ -1257,26 +1425,44 @@ def _replace_files_atomically(file_writers):
     "--output",
     "target",
     default=None,
-    help="Target file, whose .json or .cbor extension (in any letter case, written in lowercase) gives the file"
-    " format (default: the source path with its .json/.cbor extension swapped, or the extension of the opposite"
-    " format appended)",
+    help="Target file, whose .json, .cbor or .flightbox extension (in any letter case, written in lowercase) gives"
+    " the file format (default: the source path with its .json/.cbor extension swapped, its .flightbox extension"
+    " replaced by .crypt.cbor, or the extension of the opposite format appended)",
     type=click.Path(dir_okay=False, path_type=Path),
 )
 @FORCE_OPTION
 def convert_format(source, target, force):
-    """Convert a document file between Extended JSON and WA-CBOR
+    """Convert a document file between Extended JSON and WA-CBOR, or pack and unpack flightbox files
 
     Any document (cryptoconf, cryptainer, cipherdict...) is converted, without validation of its structure.
     The offloaded payload file of a cryptainer is copied next to the target. Source files are never modified.
     The encrypted key structures of a cryptainer are kept as they are, in their own key ciphertext format.
 
+    A finished flightbox file, whose loading reports no problem, is unpacked into a cryptainer document and its
+    payload file (by default <basename>.crypt.cbor and <basename>.crypt.cbor.payload). A valid finished cryptainer,
+    with its ciphertext inline or in its payload file, is packed into a flightbox file when the target has a
+    .flightbox extension.
+
     Existing target files are not overwritten, unless --force is used.
     """
+    target_format = None  # Derived from the source format when no target is given
     if target is not None:
-        target_format = _get_written_document_format_from_filename(target)
+        if get_recognized_extension(target.name) == FLIGHTBOX_FILE_EXTENSION:
+            target_format = FLIGHTBOX_FILE_FORMAT
+        else:
+            target_format = _get_written_document_format_from_filename(target)
         if not target_format:
-            raise click.UsageError("Target file '%s' must have a .json or .cbor extension" % target)
+            raise click.UsageError("Target file '%s' must have a .json, .cbor or .flightbox extension" % target)
         target = target.with_name(normalize_recognized_extension(target.name))  # E.g. "OTHER.CBOR" -> "OTHER.cbor"
+
+    try:
+        is_flightbox_source = _is_flightbox_file(source)
+    except OSError as exc:
+        raise click.ClickException("Couldn't read document file '%s': %s" % (source, exc))
+    if is_flightbox_source:
+        if target_format == FLIGHTBOX_FILE_FORMAT:
+            raise click.ClickException("Flightbox file '%s' can't be packed: %s" % (source, _PACKING_REFUSAL))
+        return _unpack_flightbox_file(source, target=target, target_format=target_format, force=force)
 
     try:
         source_bytes = source.read_bytes()
@@ -1297,6 +1483,9 @@ def convert_format(source, target, force):
         document = load_from_document_bytes(source_bytes, format=source_format)
     except _DOCUMENT_LOADING_ERRORS as exc:  # Malformed Extended JSON or WA-CBOR
         raise click.ClickException("Couldn't load document file '%s': %s" % (source, exc))
+
+    if target_format == FLIGHTBOX_FILE_FORMAT:
+        return _pack_into_flightbox_file(source, source_payload, document, target=target, force=force)
 
     target_paths = [target]
     target_payload = None
@@ -1325,15 +1514,7 @@ def convert_format(source, target, force):
         file_writers.append((target_payload, _copy_payload))
     file_writers.append((target, lambda output_stream: output_stream.write(target_bytes)))
 
-    try:
-        if force:
-            _replace_files_atomically(file_writers)
-        else:
-            _write_new_files_exclusively(file_writers)  # Never clobbers a file appeared since the early check
-    except FileExistsError as exc:
-        raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
-    except OSError as exc:
-        raise click.ClickException("Couldn't write converted document: %s" % exc)
+    _write_converted_files(file_writers, force=force)
 
     logger.info(
         "Document file '%s' successfully converted to %s file '%s'%s",

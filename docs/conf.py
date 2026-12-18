@@ -43,6 +43,8 @@ for _tutorial_output_file in (
     root_dir.joinpath("docs/tutorial-cryptoconf.json"),
     _default_cryptainer_storage_dir.joinpath("readme.rst.crypt.json"),
     _default_cryptainer_storage_dir.joinpath("readme.rst.crypt.json.payload"),
+    _default_cryptainer_storage_dir.joinpath("readme.rst.flightbox"),
+    _default_cryptainer_storage_dir.joinpath("readme.rst.flightbox~"),  # Left by an interrupted doc build
     _default_cryptainer_storage_dir.joinpath("readme.rst.crypt"),  # Legacy names, from previous doc builds
     _default_cryptainer_storage_dir.joinpath("readme.rst.crypt.payload"),
 ):

@@ -1,13 +1,46 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cryptainer.schema.json",
-  "title": "Sidecar of a cryptainer fixture (Extended JSON or WA-CBOR cryptainer, with its potential offloaded payload)",
+  "title": "Sidecar of a cryptainer fixture (Extended JSON or WA-CBOR cryptainer, with its potential offloaded payload, or flightbox file)",
   "type": "object",
-  "allOf": [{"$ref": "_defs.schema.json#/$defs/header"}],
   "properties": {
     "fixture_kind": {"const": "cryptainer"},
-    "document_format": {"$ref": "_defs.schema.json#/$defs/document_format"},
-    "equivalent_asset": {"$ref": "_defs.schema.json#/$defs/equivalent_asset"},
+    "document_format": {
+      "description": "Format of the asset: json (Extended JSON, the default when absent), cbor (WA-CBOR), or flightbox (flightbox file, see docs/specifications/flightbox_file_format.md, whose documents are WA-CBOR)",
+      "enum": ["json", "cbor", "flightbox"]
+    },
+    "equivalent_asset": {
+      "description": "Asset holding the same cryptainer in another format (Extended JSON / WA-CBOR pair) or layout (flightbox file / two-file WA-CBOR pair), whose sidecar references this asset back",
+      "$ref": "_defs.schema.json#/$defs/relpath"
+    },
+    "expected_state": {
+      "description": "Expected cryptainer_state of a flightbox file, i.e. of its last complete document (FINISHED when absent)",
+      "enum": ["STARTED", "FINISHED"]
+    },
+    "expected_load_findings": {
+      "description": "Findings expected when loading a flightbox file, in their order (none when absent)",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "criticity": {"enum": ["ERROR", "WARNING"]},
+          "offset": {"type": "integer", "minimum": 0},
+          "message": {"description": "Fragment of the message of the finding", "type": "string", "minLength": 1}
+        },
+        "required": ["criticity", "offset", "message"],
+        "additionalProperties": false
+      }
+    },
+    "expected_ciphertext_size": {
+      "description": "Expected size of the payload ciphertext read from the chunks of a flightbox file",
+      "type": "integer",
+      "minimum": 0
+    },
+    "expected_rejection": {
+      "description": "Fragment of the error message expected when loading a flightbox file which must be refused",
+      "type": "string",
+      "minLength": 1
+    },
     "plaintext": {"$ref": "_defs.schema.json#/$defs/relpath"},
     "plaintext_hex": {"$ref": "_defs.schema.json#/$defs/hex"},
     "keystore_pool": {"$ref": "_defs.schema.json#/$defs/relpath"},
@@ -58,10 +91,48 @@
       }
     }
   },
-  "required": ["keystore_pool", "payload_offloaded", "decryption_scenarios"],
-  "if": {"properties": {"document_format": {"const": "cbor"}}, "required": ["document_format"]},
-  "then": {"not": {"required": ["extjson_flavor"]}},
-  "else": {"required": ["extjson_flavor"]},
+  "required": ["keystore_pool", "payload_offloaded"],
+  "allOf": [
+    {"$ref": "_defs.schema.json#/$defs/header"},
+    {
+      "if": {"properties": {"document_format": {"enum": ["cbor", "flightbox"]}}, "required": ["document_format"]},
+      "then": {"not": {"required": ["extjson_flavor"]}},
+      "else": {"required": ["extjson_flavor"]}
+    },
+    {
+      "description": "Fields of flightbox files only",
+      "if": {"properties": {"document_format": {"const": "flightbox"}}, "required": ["document_format"]},
+      "then": {"properties": {"payload_offloaded": {"const": false}}},
+      "else": {
+        "not": {
+          "anyOf": [
+            {"required": ["expected_state"]},
+            {"required": ["expected_load_findings"]},
+            {"required": ["expected_ciphertext_size"]},
+            {"required": ["expected_rejection"]}
+          ]
+        }
+      }
+    },
+    {
+      "description": "A refused file has no other expectation; decryption scenarios are optional only for unfinished cryptainers",
+      "if": {"required": ["expected_rejection"]},
+      "then": {
+        "not": {
+          "anyOf": [
+            {"required": ["expected_state"]},
+            {"required": ["expected_load_findings"]},
+            {"required": ["expected_ciphertext_size"]},
+            {"required": ["decryption_scenarios"]}
+          ]
+        }
+      },
+      "else": {
+        "if": {"properties": {"expected_state": {"const": "STARTED"}}, "required": ["expected_state"]},
+        "else": {"required": ["decryption_scenarios"]}
+      }
+    }
+  ],
   "oneOf": [
     {"required": ["plaintext"], "not": {"required": ["plaintext_hex"]}},
     {"required": ["plaintext_hex"], "not": {"required": ["plaintext"]}}

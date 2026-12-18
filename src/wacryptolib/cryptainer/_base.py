@@ -11,13 +11,18 @@ from wacryptolib.jsonrpc_client import JsonRpcProxy, status_slugs_response_error
 from wacryptolib.keystore import KeystorePoolBase, InMemoryKeystorePool, FilesystemKeystore
 from wacryptolib.trustee import TrusteeApi, ReadonlyTrusteeApi
 from wacryptolib.utilities import DocumentFormat, normalize_recognized_extension, dump_to_json_bytes, \
-    load_from_cbor_bytes, load_from_json_bytes
+    load_from_cbor_bytes, load_from_json_bytes, FLIGHTBOX_FILE_EXTENSION
 
 
 CRYPTAINER_SUFFIX = ".crypt"  # Legacy suffix of Extended JSON cryptainers, still read but no longer written
 CRYPTAINER_JSON_SUFFIX = ".crypt.json"
 CRYPTAINER_CBOR_SUFFIX = ".crypt.cbor"
-CRYPTAINER_SUFFIXES = (CRYPTAINER_JSON_SUFFIX, CRYPTAINER_CBOR_SUFFIX, CRYPTAINER_SUFFIX)  # Longest first
+FLIGHTBOX_FILE_SUFFIX = FLIGHTBOX_FILE_EXTENSION  # Single file holding a cryptainer and its ciphertext
+CRYPTAINER_SUFFIXES = (
+    CRYPTAINER_JSON_SUFFIX, CRYPTAINER_CBOR_SUFFIX, FLIGHTBOX_FILE_SUFFIX, CRYPTAINER_SUFFIX
+)  # Legacy ".crypt" last, since it is a prefix of others
+FLIGHTBOX_FILE_FORMAT = "flightbox"  # Cryptainer file format, besides the document formats "json" and "cbor"
+CRYPTAINER_FILE_FORMATS = (DocumentFormat.JSON, DocumentFormat.CBOR, FLIGHTBOX_FILE_FORMAT)
 CRYPTAINER_DATETIME_FORMAT = "%Y%m%d_%H%M%S"  # For use in cryptainer names and their records
 CRYPTAINER_DATETIME_LENGTH = (
     15  # Important to lookup prefix of filename before matching it with CRYPTAINER_DATETIME_FORMAT
@@ -44,29 +49,40 @@ DECRYPTED_FILE_SUFFIX = ".decrypted"  # To construct decrypted filename when no 
 _CRYPTAINER_FORMATS_BY_SUFFIX = {
     CRYPTAINER_JSON_SUFFIX: DocumentFormat.JSON,
     CRYPTAINER_CBOR_SUFFIX: DocumentFormat.CBOR,
+    FLIGHTBOX_FILE_SUFFIX: FLIGHTBOX_FILE_FORMAT,
     CRYPTAINER_SUFFIX: DocumentFormat.JSON,  # Legacy cryptainers are always Extended JSON
 }
 
 _CRYPTAINER_SUFFIXES_BY_FORMAT = {
     DocumentFormat.JSON: CRYPTAINER_JSON_SUFFIX,
     DocumentFormat.CBOR: CRYPTAINER_CBOR_SUFFIX,
+    FLIGHTBOX_FILE_FORMAT: FLIGHTBOX_FILE_SUFFIX,
 }
 
 
 def get_cryptainer_suffix(format: str) -> str:
-    """Return the (lowercase) suffix of new cryptainers in the given document format."""
+    """Return the (lowercase) suffix of new cryptainers in the given cryptainer file format ("json", "cbor" or
+    "flightbox")."""
     try:
         return _CRYPTAINER_SUFFIXES_BY_FORMAT[format]
     except KeyError:
-        raise ValueError("Unknown document format %r" % (format,)) from None
+        raise ValueError("Unknown cryptainer file format %r" % (format,)) from None
+
+
+def get_cryptainer_document_format(cryptainer_file_format: str) -> str:
+    """Return the document format of the cryptainer documents written in a cryptainer file format: WA-CBOR for
+    flightbox files, else the format itself."""
+    if cryptainer_file_format == FLIGHTBOX_FILE_FORMAT:
+        return DocumentFormat.CBOR
+    return cryptainer_file_format
 
 
 def split_cryptainer_suffix(name) -> Optional[tuple]:
-    """Split a cryptainer name into its basename and its document format, or return None if it has no cryptainer
-    suffix (`.crypt.json`, `.crypt.cbor` or legacy `.crypt`, matched in any letter case).
+    """Split a cryptainer name into its basename and its cryptainer file format, or return None if it has no
+    cryptainer suffix (`.crypt.json`, `.crypt.cbor`, `.flightbox` or legacy `.crypt`, matched in any letter case).
 
     A temporary name ending with "~" is split according to its final name. The basename keeps its spelling, e.g.
-    "Clip.MP4.CRYPT.JSON~" gives ("Clip.MP4", "json")."""
+    "Clip.MP4.CRYPT.JSON~" gives ("Clip.MP4", "json"), and "Clip.MP4.FlightBox" gives ("Clip.MP4", "flightbox")."""
     name = os.fspath(name)
     if name.endswith(CRYPTAINER_TEMP_SUFFIX):
         name = name[: -len(CRYPTAINER_TEMP_SUFFIX)]
@@ -78,8 +94,8 @@ def split_cryptainer_suffix(name) -> Optional[tuple]:
 
 
 def get_cryptainer_file_format_from_filename(path) -> Optional[str]:
-    """Return the document format of a cryptainer from the suffix of its filename (see `split_cryptainer_suffix()`),
-    or None if it has no cryptainer suffix."""
+    """Return the cryptainer file format ("json", "cbor" or "flightbox") from the suffix of a filename (see
+    `split_cryptainer_suffix()`), or None if it has no cryptainer suffix."""
     split_name = split_cryptainer_suffix(os.path.basename(os.fspath(path)))
     return split_name[1] if split_name else None
 

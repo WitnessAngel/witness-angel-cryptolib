@@ -2051,7 +2051,7 @@ def test_cli_convert_format_of_simple_documents(tmp_path):
         for target in ("conf.yaml", "conf.crypt", "conf"):
             result = _invoke_convert_format(runner, ["conf.json", "-o", target])
             assert result.exit_code == 2, result.stderr
-            assert "must have a .json or .cbor extension" in result.stderr
+            assert "must have a .json, .cbor or .flightbox extension" in result.stderr
         assert _list_filenames() == ["conf.cbor", "conf.json"]
 
         # Target extension in another letter case
@@ -2331,3 +2331,525 @@ def test_cli_convert_format_of_cryptainers(tmp_path):
         assert "is the same file as" in result.stderr
         assert pathlib.Path("weird.cbor.payload").read_bytes() == source_contents["x.crypt.json"]
         assert _list_filenames() == sorted(before + ["weird.cbor.payload", "weird.cbor.payload.payload"])
+
+
+# --- Flightbox files ---
+
+
+def _rewrite_flightbox_head(path, **changes):
+    """Rewrite the head of a flightbox file with some fields changed (the rest of the file is kept)."""
+    from wacryptolib.cryptainer import FLIGHTBOX_FILE_LABEL
+    from wacryptolib.cryptainer._flightbox_file import dump_flightbox_document
+    from wacryptolib.utilities.wacbor import _scan_well_formed_item
+    from wacryptolib.utilities import load_from_cbor_bytes
+
+    data = path.read_bytes()
+    head_start = len(FLIGHTBOX_FILE_LABEL)
+    head_end = _scan_well_formed_item(data, head_start)
+    head = dict(load_from_cbor_bytes(data[head_start:head_end]), **changes)
+    path.write_bytes(data[:head_start] + dump_flightbox_document(head) + data[head_end:])
+
+
+def _get_flightbox_key_ciphertext_formats(path):
+    from wacryptolib.cryptainer import read_flightbox_file
+
+    cryptainer = read_flightbox_file(path, include_payload_ciphertext=False).cryptainer
+    return [layer.get("key_ciphertext_format", "json") for layer in cryptainer["payload_cipher_layers"]]
+
+
+def test_cli_encrypt_to_flightbox_file(tmp_path):
+    from wacryptolib.cryptainer import read_flightbox_file
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    data_sample = os.urandom(300 * 1024)
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("video.mp4").write_bytes(data_sample)
+
+        def _encrypt(*args):
+            result = runner.invoke(cli, base_args + ["encrypt", "video.mp4"] + list(args), catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+            return result
+
+        def _decrypt_to_stdout(cryptainer_name):
+            result = runner.invoke(
+                cli, base_args + ["cryptainer", "decrypt", cryptainer_name, "-o", "-"], catch_exceptions=False
+            )
+            assert result.exit_code == 0, result.stderr
+            assert result.stdout_bytes.endswith(data_sample)
+
+        # A single file, and nothing else, whose key ciphertexts are WA-CBOR by default
+        _encrypt("--format", "flightbox")
+        assert _list_filenames(cryptainer_storage) == ["video.mp4.flightbox"]
+        assert set(_get_flightbox_key_ciphertext_formats(cryptainer_storage / "video.mp4.flightbox")) == {"cbor"}
+        assert read_flightbox_file(cryptainer_storage / "video.mp4.flightbox").findings == []
+        _decrypt_to_stdout("video.mp4.flightbox")
+
+        # The bundle flag has no effect, and the format is matched in any letter case
+        _encrypt("-o", "bundled", "--format", "FlightBox", "--bundle")
+        assert _list_filenames(cryptainer_storage) == ["bundled.flightbox", "video.mp4.flightbox"]
+        _decrypt_to_stdout("bundled.flightbox")
+
+        # Explicit JSON key ciphertexts: no key_ciphertext_format field in any document of the file
+        _encrypt("-o", "jsonkeys", "--format", "flightbox", "--key-ciphertext-format", "json")
+        assert _get_flightbox_key_ciphertext_formats(cryptainer_storage / "jsonkeys.flightbox") == ["json"]
+        assert b"key_ciphertext_format" not in (cryptainer_storage / "jsonkeys.flightbox").read_bytes()
+        _decrypt_to_stdout("jsonkeys.flightbox")
+
+        # Premature suffixes are stripped, in any letter case, the suffix of the requested format being appended
+        _encrypt("-o", "Clip.FLIGHTBOX", "--format", "cbor", "--bundle")
+        _encrypt("-o", "Clip.crypt.JSON", "--format", "flightbox")
+        _encrypt("-o", "Other.FlightBox", "--format", "flightbox")
+        assert _list_filenames(cryptainer_storage) == [
+            "Clip.crypt.cbor",
+            "Clip.flightbox",
+            "Other.flightbox",
+            "bundled.flightbox",
+            "jsonkeys.flightbox",
+            "video.mp4.flightbox",
+        ]
+
+        # Default output name of the decryption, which strips the suffix in any letter case
+        os.remove("video.mp4")
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "video.mp4.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("video.mp4").read_bytes() == data_sample
+        os.rename(cryptainer_storage / "Other.flightbox", cryptainer_storage / "Other.FLIGHTBOX")
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "Other.FLIGHTBOX"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("Other").read_bytes() == data_sample
+
+        # Flightbox files are not a file format of cryptoconfs
+        result = runner.invoke(
+            cli, ["cryptoconf", "generate-simple", "-o", "conf.json", "--format", "flightbox"] + _GENERATE_SIMPLE_LAYERS
+        )
+        assert result.exit_code == 2, result.stderr
+        assert "Invalid value for '--format'" in result.stderr
+        assert not os.path.exists("conf.json")
+
+
+def test_cli_encrypt_refuses_overwriting_flightbox_files(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    data_sample = b"some precious recording"
+    flightbox_args = ["-o", "report", "--format", "flightbox"]
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("video.mp4").write_bytes(data_sample)
+
+        # An existing flightbox file
+        (cryptainer_storage / "report.flightbox").write_bytes(b"existing flightbox file")
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4"] + flightbox_args)
+        assert result.exit_code == 2, result.stderr
+        assert "report.flightbox' already exists, use --force to overwrite it" in result.stderr
+        assert (cryptainer_storage / "report.flightbox").read_bytes() == b"existing flightbox file"
+        assert _list_filenames(cryptainer_storage) == ["report.flightbox"]
+
+        # The leftover of an unfinished recording
+        os.remove(cryptainer_storage / "report.flightbox")
+        (cryptainer_storage / "report.flightbox~").write_bytes(b"unfinished recording")
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4"] + flightbox_args)
+        assert result.exit_code == 2, result.stderr
+        assert "report.flightbox~' already exists, use --force to overwrite it" in result.stderr
+        assert (cryptainer_storage / "report.flightbox~").read_bytes() == b"unfinished recording"
+        assert _list_filenames(cryptainer_storage) == ["report.flightbox~"]
+
+        # Forced, the leftover is replaced by the final file
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4", "--force"] + flightbox_args)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames(cryptainer_storage) == ["report.flightbox"]
+        first_content = (cryptainer_storage / "report.flightbox").read_bytes()
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4", "--force"] + flightbox_args)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames(cryptainer_storage) == ["report.flightbox"]
+        assert (cryptainer_storage / "report.flightbox").read_bytes() != first_content  # New keys, new file
+
+        # A cryptainer of another format doesn't block a flightbox file, nor the reverse, both giving a warning
+        os.remove(cryptainer_storage / "report.flightbox")
+        (cryptainer_storage / "report.crypt.cbor").write_bytes(b"existing cbor cryptainer")
+        (cryptainer_storage / "report.crypt.cbor.payload").write_bytes(b"existing payload")
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4"] + flightbox_args, catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "existing cryptainer report.crypt.cbor," in result.stderr
+        assert (cryptainer_storage / "report.crypt.cbor").read_bytes() == b"existing cbor cryptainer"
+        assert (cryptainer_storage / "report.crypt.cbor.payload").read_bytes() == b"existing payload"
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4", "-o", "report"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "existing cryptainer report.flightbox," in result.stderr
+        assert _list_filenames(cryptainer_storage) == [
+            "report.crypt.cbor",
+            "report.crypt.cbor.payload",
+            "report.crypt.json",
+            "report.crypt.json.payload",
+            "report.flightbox",
+        ]
+
+
+def test_cli_cryptainer_commands_with_flightbox_files(tmp_path):
+    from wacryptolib.cryptainer import FLIGHTBOX_FILE_LABEL, get_cryptoconf_summary, read_flightbox_file
+    from wacryptolib.cryptainer import _flightbox_file
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    data_sample = os.urandom(3 * 1024 * 1024)
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("video.mp4").write_bytes(data_sample)
+        for output_basename in ("x", "y"):
+            result = runner.invoke(
+                cli,
+                base_args + ["encrypt", "video.mp4", "-o", output_basename, "--format", "flightbox"],
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.stderr
+        x_path = cryptainer_storage / "x.flightbox"
+        file_size = x_path.stat().st_size
+        assert file_size > len(data_sample)
+
+        # A stray payload file next to a flightbox file is not part of it
+        (cryptainer_storage / "y.flightbox.payload").write_bytes(b"stray file")
+
+        read_byte_counts = []
+        original_read_exactly = _flightbox_file._read_exactly
+
+        def _counting_read_exactly(stream, count):
+            read_byte_counts.append(count)
+            return original_read_exactly(stream, count)
+
+        # Listing and summarizing read the documents and the chunk headers, not the content of the chunks
+        with mock.patch.object(_flightbox_file, "_read_exactly", _counting_read_exactly):
+            result = runner.invoke(cli, base_args + ["cryptainer", "list", "--format", "json"], catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+            entries = load_from_json_str(result.stdout)
+            assert [entry["name"] for entry in entries] == ["x.flightbox", "y.flightbox"]
+            assert [entry["offloaded"] for entry in entries] == [False, False]
+            assert entries[0]["size"] == file_size  # The stray payload file is not counted
+
+            result = runner.invoke(cli, base_args + ["cryptainer", "summarize", "x.flightbox"], catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+        assert 0 < sum(read_byte_counts) < 64 * 1024, sum(read_byte_counts)
+        cryptainer = read_flightbox_file(x_path, include_payload_ciphertext=False).cryptainer
+        assert result.stdout == "\n" + get_cryptoconf_summary(cryptainer)
+
+        result = runner.invoke(cli, base_args + ["cryptainer", "list"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "x.flightbox" in result.stdout and " X " not in result.stdout  # Not offloaded
+
+        # Consistent file
+        result = runner.invoke(cli, base_args + ["cryptainer", "validate", "x.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "Cryptainer file 'x.flightbox' is valid" in result.stderr
+
+        # Head and tail holding different metadata: the payload is still decrypted, with the tail
+        _rewrite_flightbox_head(x_path, cryptainer_metadata=dict(a="forged"))
+        result = runner.invoke(cli, base_args + ["cryptainer", "validate", "x.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "Cryptainer file 'x.flightbox' is invalid" in result.stderr
+        assert "cryptainer_metadata" in result.stderr
+
+        os.remove("video.mp4")
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "x.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "FLIGHTBOX_FILE_ERROR" in result.stdout and "cryptainer_metadata" in result.stdout
+        assert pathlib.Path("x").read_bytes() == data_sample
+
+        # A damaged label is refused
+        y_path = cryptainer_storage / "y.flightbox"
+        y_path.write_bytes(b"\x00" * len(FLIGHTBOX_FILE_LABEL) + y_path.read_bytes()[len(FLIGHTBOX_FILE_LABEL) :])
+        result = runner.invoke(cli, base_args + ["cryptainer", "validate", "y.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "doesn't start with the flightbox label" in result.stderr
+
+        # Deletion leaves the stray payload file alone
+        result = runner.invoke(cli, base_args + ["cryptainer", "delete", "y.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames(cryptainer_storage) == ["x.flightbox", "y.flightbox.payload"]
+
+        # Purge
+        result = runner.invoke(
+            cli, base_args + ["encrypt", "x", "-o", "z", "--format", "flightbox"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        result = runner.invoke(cli, base_args + ["cryptainer", "purge", "--max-count", "1"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "Cryptainers successfully deleted: 1" in result.stderr
+        assert len([name for name in _list_filenames(cryptainer_storage) if name.endswith(".flightbox")]) == 1
+
+
+def test_cli_convert_format_unpacks_flightbox_files(tmp_path):
+    from wacryptolib.cryptainer import read_flightbox_file
+    from wacryptolib.cryptainer._flightbox_file import dump_flightbox_document
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    data_sample = os.urandom(int(2.5 * 1024 * 1024))
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("x").write_bytes(data_sample)
+        result = runner.invoke(cli, base_args + ["encrypt", "x", "--format", "flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        os.chdir(cryptainer_storage)
+        source_bytes = pathlib.Path("x.flightbox").read_bytes()
+        content = read_flightbox_file("x.flightbox")
+        last_document_bytes = dump_flightbox_document(content.cryptainer)
+        assert source_bytes.endswith(last_document_bytes)  # The tail
+
+        def _check_decryption(cryptainer_name):
+            result = runner.invoke(
+                cli, base_args + ["cryptainer", "decrypt", cryptainer_name, "-o", "-"], catch_exceptions=False
+            )
+            assert result.exit_code == 0, result.stderr
+            assert result.stdout_bytes.endswith(data_sample)
+
+        # Unpacking to the two-file WA-CBOR layout, with the derived name
+        result = _invoke_convert_format(runner, ["x.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames() == ["x.crypt.cbor", "x.crypt.cbor.payload", "x.flightbox"]
+        assert pathlib.Path("x.crypt.cbor").read_bytes() == last_document_bytes
+        assert pathlib.Path("x.crypt.cbor.payload").read_bytes() == content.payload_ciphertext
+        assert pathlib.Path("x.flightbox").read_bytes() == source_bytes
+        _check_decryption("x.crypt.cbor")
+
+        # Unpacking to Extended JSON
+        result = _invoke_convert_format(runner, ["x.flightbox", "-o", "y.crypt.JSON"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert {"y.crypt.json", "y.crypt.json.payload"} <= set(_list_filenames())
+        assert _get_document_file_format("y.crypt.json") == DocumentFormat.JSON
+        _check_decryption("y.crypt.json")
+
+        # Source extension in another letter case, and a name recognized by the label of the file
+        shutil.copyfile("x.flightbox", "Upper.FlightBox")
+        shutil.copyfile("x.flightbox", "recording")
+        for source, targets in [
+            ("Upper.FlightBox", ["Upper.crypt.cbor", "Upper.crypt.cbor.payload"]),
+            ("recording", ["recording.cbor", "recording.cbor.payload"]),
+        ]:
+            result = _invoke_convert_format(runner, [source], catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+            assert set(targets) <= set(_list_filenames())
+            assert pathlib.Path(targets[0]).read_bytes() == last_document_bytes
+
+        # Refused sources: inconsistent, unfinished (temporary or final name), with a damaged item
+        shutil.copyfile("x.flightbox", "inconsistent.flightbox")
+        _rewrite_flightbox_head(pathlib.Path("inconsistent.flightbox"), cryptainer_metadata=dict(a="forged"))
+        pathlib.Path("unfinished.flightbox~").write_bytes(source_bytes[: -len(last_document_bytes)])
+        pathlib.Path("cut.flightbox").write_bytes(source_bytes[: -len(last_document_bytes)])
+        pathlib.Path("damaged.flightbox").write_bytes(source_bytes + b"\xff")
+        before = _list_filenames()
+        for source, expected_error in [
+            ("inconsistent.flightbox", "cryptainer_metadata"),
+            ("unfinished.flightbox~", "its cryptainer is unfinished"),
+            ("cut.flightbox", "its cryptainer is unfinished"),
+            ("damaged.flightbox", "Invalid item at offset %d" % len(source_bytes)),
+        ]:
+            result = _invoke_convert_format(runner, [source, "-o", "refused.crypt.cbor"])
+            assert result.exit_code == 1, (source, result.stderr)
+            assert "Flightbox file '%s' can't be unpacked" % source in result.stderr
+            assert expected_error in result.stderr, (source, result.stderr)
+        assert _list_filenames() == before
+
+        # A flightbox file which is not one
+        pathlib.Path("fake.flightbox").write_bytes(b"{}")
+        result = _invoke_convert_format(runner, ["fake.flightbox"])
+        assert result.exit_code == 1, result.stderr
+        assert "doesn't start with the flightbox label" in result.stderr
+        assert _list_filenames() == sorted(before + ["fake.flightbox"])
+        os.remove("fake.flightbox")
+
+        # A target equal to the source
+        result = _invoke_convert_format(runner, ["x.flightbox", "-o", "x.flightbox", "--force"])
+        assert result.exit_code == 1, result.stderr
+        assert "only finished cryptainers can be written as flightbox files" in result.stderr
+        assert pathlib.Path("x.flightbox").read_bytes() == source_bytes
+
+        # Existing target files
+        for name in ("x.crypt.cbor", "x.crypt.cbor.payload"):
+            os.remove(name)
+        pathlib.Path("x.crypt.cbor.payload").write_bytes(b"precious payload")
+        result = _invoke_convert_format(runner, ["x.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "x.crypt.cbor.payload' already exists, use --force" in result.stderr
+        assert not os.path.exists("x.crypt.cbor")
+        assert pathlib.Path("x.crypt.cbor.payload").read_bytes() == b"precious payload"
+        pathlib.Path("x.crypt.cbor").write_bytes(b"precious cryptainer")
+        result = _invoke_convert_format(runner, ["x.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "x.crypt.cbor' already exists, use --force" in result.stderr
+
+        # A failure in the middle of the copy leaves no target, and keeps replaced targets
+        def _fail_in_copy(filepath, output_stream):
+            output_stream.write(b"some ciphertext")
+            raise OSError("disk full")
+
+        before = _list_filenames()
+        with mock.patch("wacryptolib.cli.copy_flightbox_file_ciphertext", side_effect=_fail_in_copy):
+            result = _invoke_convert_format(runner, ["x.flightbox", "-o", "new.crypt.cbor"])
+            assert result.exit_code == 1, result.stderr
+            assert "disk full" in result.stderr
+            assert _list_filenames() == before
+            result = _invoke_convert_format(runner, ["x.flightbox", "--force"])
+            assert result.exit_code == 1, result.stderr
+            assert _list_filenames() == before
+        assert pathlib.Path("x.crypt.cbor").read_bytes() == b"precious cryptainer"
+        assert pathlib.Path("x.crypt.cbor.payload").read_bytes() == b"precious payload"
+
+        # A source changed between its check and its copy
+        def _copy_with_finding(filepath, output_stream):
+            copied_content = copy_flightbox_file_ciphertext(filepath, output_stream)
+            copied_content.findings.append("some finding")
+            return copied_content
+
+        from wacryptolib.cryptainer import copy_flightbox_file_ciphertext
+
+        with mock.patch("wacryptolib.cli.copy_flightbox_file_ciphertext", side_effect=_copy_with_finding):
+            result = _invoke_convert_format(runner, ["x.flightbox", "-o", "new.crypt.cbor"])
+        assert result.exit_code == 1, result.stderr
+        assert "changed while being unpacked" in result.stderr
+        assert _list_filenames() == before
+
+        # Forced unpacking replaces both targets
+        result = _invoke_convert_format(runner, ["x.flightbox", "--force"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("x.crypt.cbor").read_bytes() == last_document_bytes
+        assert pathlib.Path("x.crypt.cbor.payload").read_bytes() == content.payload_ciphertext
+        assert _list_filenames() == before
+
+
+def test_cli_convert_format_packs_flightbox_files(tmp_path):
+    import tracemalloc
+
+    from wacryptolib.cryptainer import (
+        CRYPTAINER_STATES,
+        OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER,
+        dump_cryptainer_to_filesystem,
+        load_cryptainer_from_filesystem,
+        read_flightbox_file,
+    )
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    data_sample = os.urandom(int(2.5 * 1024 * 1024))
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("x").write_bytes(data_sample)
+        result = runner.invoke(cli, base_args + ["encrypt", "x", "--format", "cbor"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        result = runner.invoke(cli, base_args + ["encrypt", "x", "-o", "inline", "--bundle"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        dump_to_json_file("conf.json", SIMPLE_CRYPTOCONF)
+        conf_path = pathlib.Path("conf.json").resolve()
+        os.chdir(cryptainer_storage)
+        source_contents = {name: pathlib.Path(name).read_bytes() for name in _list_filenames()}
+        assert sorted(source_contents) == ["inline.crypt.json", "x.crypt.cbor", "x.crypt.cbor.payload"]
+
+        def _check_sources_unchanged():
+            for name, source_content in source_contents.items():
+                assert pathlib.Path(name).read_bytes() == source_content
+
+        def _check_decryption(cryptainer_name):
+            result = runner.invoke(
+                cli, base_args + ["cryptainer", "decrypt", cryptainer_name, "-o", "-"], catch_exceptions=False
+            )
+            assert result.exit_code == 0, result.stderr
+            assert result.stdout_bytes.endswith(data_sample)
+
+        def _get_one_call_flightbox_bytes(cryptainer_name):
+            reference_path = tmp_path / "reference.flightbox"
+            dump_cryptainer_to_filesystem(reference_path, load_cryptainer_from_filesystem(cryptainer_name))
+            reference_bytes = reference_path.read_bytes()
+            os.remove(reference_path)
+            return reference_bytes
+
+        # Packing an offloaded cryptainer: the same bytes as the one-call writer, and no payload file
+        result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "x.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames() == ["inline.crypt.json", "x.crypt.cbor", "x.crypt.cbor.payload", "x.flightbox"]
+        assert pathlib.Path("x.flightbox").read_bytes() == _get_one_call_flightbox_bytes("x.crypt.cbor")
+        assert read_flightbox_file("x.flightbox").findings == []
+        _check_sources_unchanged()
+        _check_decryption("x.flightbox")
+
+        # Packing an inline Extended JSON cryptainer, in another letter case
+        result = _invoke_convert_format(runner, ["inline.crypt.json", "-o", "Inline.FLIGHTBOX"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "Inline.flightbox" in _list_filenames() and "Inline.FLIGHTBOX" not in _list_filenames()
+        content = read_flightbox_file("Inline.flightbox")
+        assert content.findings == [] and content.document_count == 2
+        assert content.cryptainer["payload_ciphertext_struct"] == OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER
+        inline_cryptainer = load_from_json_bytes(source_contents["inline.crypt.json"])
+        assert content.payload_ciphertext == inline_cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
+        assert pathlib.Path("Inline.flightbox").read_bytes() == _get_one_call_flightbox_bytes("inline.crypt.json")
+        _check_decryption("Inline.flightbox")
+
+        # Round trip, byte for byte
+        result = _invoke_convert_format(runner, ["x.flightbox", "-o", "rt.crypt.cbor"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("rt.crypt.cbor").read_bytes() == source_contents["x.crypt.cbor"]
+        assert pathlib.Path("rt.crypt.cbor.payload").read_bytes() == source_contents["x.crypt.cbor.payload"]
+
+        # Refused sources: a cryptoconf, a STARTED cryptainer, an invalid cryptainer, a flightbox file
+        shutil.copyfile(conf_path, "conf.json")
+        started_cryptainer = dict(load_from_cbor_bytes(source_contents["x.crypt.cbor"]))
+        started_cryptainer["cryptainer_state"] = CRYPTAINER_STATES.STARTED
+        pathlib.Path("started.crypt.cbor~").write_bytes(dump_to_cbor_bytes(started_cryptainer))
+        invalid_cryptainer = dict(load_from_cbor_bytes(source_contents["x.crypt.cbor"]))
+        del invalid_cryptainer["payload_cipher_layers"]
+        pathlib.Path("invalid.crypt.cbor").write_bytes(dump_to_cbor_bytes(invalid_cryptainer))
+        shutil.copyfile("x.crypt.cbor.payload", "invalid.crypt.cbor.payload")
+        before = _list_filenames()
+        for source in ("conf.json", "started.crypt.cbor~", "invalid.crypt.cbor", "x.flightbox"):
+            result = _invoke_convert_format(runner, [source, "-o", "refused.flightbox"])
+            assert result.exit_code == 1, (source, result.stderr)
+            assert "only finished cryptainers can be written as flightbox files" in result.stderr, result.stderr
+        assert _list_filenames() == before
+
+        # Missing source payload
+        shutil.copyfile("x.crypt.cbor", "orphan.crypt.cbor")
+        result = _invoke_convert_format(runner, ["orphan.crypt.cbor", "-o", "orphan.flightbox"])
+        assert result.exit_code == 1, result.stderr
+        assert "Offloaded payload file 'orphan.crypt.cbor.payload' of the document is missing" in result.stderr
+        assert _list_filenames() == sorted(before + ["orphan.crypt.cbor"])
+        os.remove("orphan.crypt.cbor")
+
+        # Existing target, then forced replacement
+        pathlib.Path("x.flightbox").write_bytes(b"precious flightbox file")
+        result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "x.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "x.flightbox' already exists, use --force" in result.stderr
+        assert pathlib.Path("x.flightbox").read_bytes() == b"precious flightbox file"
+
+        # A failure in the middle of the copy leaves no target, and keeps a replaced target
+        def _fail_after_one_block(filepath, chunk_size=1024 * 1024):
+            yield b"first block"
+            raise OSError("disk full")
+
+        with mock.patch("wacryptolib.cli.iter_file_blocks", side_effect=_fail_after_one_block):
+            result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "new.flightbox"])
+            assert result.exit_code == 1, result.stderr
+            assert "disk full" in result.stderr
+            assert _list_filenames() == before
+            result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "x.flightbox", "--force"])
+            assert result.exit_code == 1, result.stderr
+            assert _list_filenames() == before
+        assert pathlib.Path("x.flightbox").read_bytes() == b"precious flightbox file"
+
+        result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "x.flightbox", "--force"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("x.flightbox").read_bytes() == _get_one_call_flightbox_bytes("x.crypt.cbor")
+        assert _list_filenames() == before
+
+        # The payload file is streamed into chunks, never held in memory
+        shutil.copyfile("x.crypt.cbor", "big.crypt.cbor")
+        with open("big.crypt.cbor.payload", "wb") as big_payload:
+            for _ in range(24):
+                big_payload.write(os.urandom(1024 * 1024))
+        tracemalloc.start()
+        try:
+            result = _invoke_convert_format(runner, ["big.crypt.cbor", "-o", "big.flightbox"], catch_exceptions=False)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert result.exit_code == 0, result.stderr
+        assert peak < 8 * 1024 * 1024, peak
+        assert read_flightbox_file("big.flightbox", include_payload_ciphertext=False).ciphertext_size == 24 * 1024**2

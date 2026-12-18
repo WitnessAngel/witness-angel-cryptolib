@@ -19,6 +19,13 @@ import jsonschema
 import pytest
 
 import _compatibility_corpus as corpus
+from wacryptolib.cryptainer import (
+    CRYPTAINER_STATES,
+    load_cryptainer_from_filesystem,
+    read_flightbox_file,
+    write_flightbox_file,
+)
+from wacryptolib.utilities import dump_to_cbor_bytes
 
 SIDECAR_PATHS = list(corpus.iter_sidecar_paths())
 
@@ -478,3 +485,91 @@ def test_generation_tooling_refuses_uppercase_names(corpus_tooling, tmp_path):
         "cipherdicts/2030_new/aes_cbc",
         "cipherdicts/2030_new/aes_cbc/p00000061.cipherdict.json",
     ]
+
+
+def _has_legacy_signature_struct(cryptainer):
+    return any(
+        "payload_signature_struct" in signature
+        for layer in cryptainer["payload_cipher_layers"]
+        for signature in layer.get("payload_signatures", [])
+    )
+
+
+def test_corpus_cryptainers_packed_into_flightbox_files(tmp_path):
+    packed_count = legacy_signature_count = 0
+    for sidecar_path in SIDECAR_PATHS:
+        if json.loads(sidecar_path.read_text(encoding="utf8"))["fixture_kind"] != "cryptainer":
+            continue
+        asset_path = corpus.get_asset_path(sidecar_path)
+        fixture_id = _get_fixture_id(sidecar_path)
+        original = load_cryptainer_from_filesystem(asset_path)
+        assert original["cryptainer_state"] == CRYPTAINER_STATES.FINISHED, fixture_id
+        payload_ciphertext = original["payload_ciphertext_struct"]["ciphertext_value"]
+
+        flightbox_path = tmp_path / ("%03d.flightbox" % packed_count)
+        write_flightbox_file(flightbox_path, original, payload_ciphertext=payload_ciphertext)
+
+        content = read_flightbox_file(flightbox_path)
+        assert content.findings == [], (fixture_id, content.findings)
+        assert content.payload_ciphertext == payload_ciphertext, fixture_id
+        loaded = load_cryptainer_from_filesystem(flightbox_path)
+        assert dump_to_cbor_bytes(loaded) == dump_to_cbor_bytes(original), fixture_id
+
+        packed_count += 1
+        legacy_signature_count += _has_legacy_signature_struct(original)
+
+    assert packed_count >= 50
+    assert legacy_signature_count, "No cryptainer of the corpus has a signature in a legacy payload_signatures list"
+
+
+def test_cryptainer_sidecar_schema_flightbox_expectations(schema_registry):
+    validator = jsonschema.Draft202012Validator(
+        schema_registry.contents("cryptainer.schema.json"), registry=schema_registry
+    )
+    sidecar_path = next(
+        path for path in SIDECAR_PATHS if corpus.get_asset_path(path).name.endswith(".crypt.json")
+    )
+    finished = json.loads(sidecar_path.read_text(encoding="utf8"))
+    assert finished["fixture_kind"] == "cryptainer" and finished["decryption_scenarios"]
+    validator.validate(finished)
+
+    def _is_valid(changes, removed=()):
+        sidecar = {key: value for key, value in dict(finished, **changes).items() if key not in removed}
+        return validator.is_valid(sidecar)
+
+    # Finished cryptainers keep needing decryption scenarios, and flightbox fields stay reserved to flightbox files
+    assert not _is_valid({}, removed=["decryption_scenarios"])
+    assert not _is_valid({"expected_state": "FINISHED"})
+    assert not _is_valid({"expected_rejection": "is not a flightbox file"}, removed=["decryption_scenarios"])
+
+    flightbox_changes = {"document_format": "flightbox", "payload_offloaded": False}
+    flightbox_removed = ["extjson_flavor"]
+    findings = [{"criticity": "WARNING", "offset": 211, "message": "Incomplete chunk at offset 211"}]
+    assert _is_valid(flightbox_changes, removed=flightbox_removed)
+    assert _is_valid(
+        dict(flightbox_changes, expected_load_findings=[], expected_ciphertext_size=6), removed=flightbox_removed
+    )
+    assert not _is_valid(dict(flightbox_changes, extjson_flavor="relaxed"))
+    assert not _is_valid(dict(flightbox_changes, payload_offloaded=True), removed=flightbox_removed)
+    assert not _is_valid(flightbox_changes, removed=flightbox_removed + ["decryption_scenarios"])
+
+    # Unfinished files may have no decryption scenario
+    unfinished_changes = dict(
+        flightbox_changes, expected_state="STARTED", expected_load_findings=findings, expected_ciphertext_size=6
+    )
+    assert _is_valid(unfinished_changes, removed=flightbox_removed + ["decryption_scenarios"])
+    assert _is_valid(unfinished_changes, removed=flightbox_removed)
+    assert not _is_valid(
+        dict(unfinished_changes, expected_load_findings=[dict(findings[0], criticity="INFO")]),
+        removed=flightbox_removed,
+    )
+
+    # Refused files have no other expectation
+    refused_changes = dict(flightbox_changes, expected_rejection="holds no complete cryptainer")
+    assert _is_valid(refused_changes, removed=flightbox_removed + ["decryption_scenarios"])
+    assert not _is_valid(refused_changes, removed=flightbox_removed)
+    for extra_field in ["expected_state", "expected_load_findings", "expected_ciphertext_size"]:
+        assert not _is_valid(
+            dict(refused_changes, **{extra_field: unfinished_changes[extra_field]}),
+            removed=flightbox_removed + ["decryption_scenarios"],
+        )

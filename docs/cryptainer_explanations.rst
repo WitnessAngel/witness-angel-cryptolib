@@ -92,9 +92,40 @@ For that, we must setup a recording toolchain consisting of:
 
 - sensors which get pushed, or at the contrary go pull, recorded chunks from hardware
 - aggregators which combine data chunks into proper cleartext media/documents
-- a pipeline which consumes cleartext data chunk by chunk, encrypts it, and streams it to disk (as an offloaded ciphertext)
+- a pipeline which consumes cleartext data chunk by chunk, encrypts it, and streams it to disk (as an offloaded ciphertext, or as the chunks of a flightbox file)
 
-In this scenario, the JSON cryptainer structure is initialized at the beginning of the recording, and remains in a *pending* state. At the end of the recording, integrity tags and payload signatures get added to this work-in-progress cryptainer, and it becomes complete.
+In this scenario, the cryptainer structure is initialized at the beginning of the recording, and remains in a *pending* state. At the end of the recording, integrity tags and payload signatures get added to this work-in-progress cryptainer, and it becomes complete.
+
+
+Storing cryptainers in files
++++++++++++++++++++++++++++++++++++++++++
+
+A cryptainer can be stored on disk in three layouts, chosen by the suffix of its filename (matched in any letter case):
+
+- ``<basename>.crypt.json``: an Extended JSON document, with its payload ciphertext either inline, or offloaded into a separate file ``<basename>.crypt.json.payload``
+- ``<basename>.crypt.cbor``: the same, as a WA-CBOR document, with an optional ``<basename>.crypt.cbor.payload`` file
+- ``<basename>.flightbox``: a "flightbox file", a single file holding the cryptainer document and its payload ciphertext, and never accompanied by a payload file
+
+The legacy suffix ``.crypt`` still designates Extended JSON cryptainers, but is no longer used for new files. While a cryptainer is being written by an encryption stream, its file bears the temporary suffix ``~`` (e.g. ``video.mp4.flightbox~``), and gets its final name once complete.
+
+A flightbox file is a CBOR sequence (RFC 8742): a label identifying the format, then the cryptainer document as it is when the recording starts (the "head", holding the wrapped keys), then the payload ciphertext as a series of CBOR byte strings ("chunks"), then the complete cryptainer document (the "tail", holding integrity tags and signatures)::
+
+    +-------+------+---------+---------+-----+---------+------+--------------+
+    | label | head | chunk 1 | chunk 2 | ... | chunk N | tail | amendments.. |
+    +-------+------+---------+---------+-----+---------+------+--------------+
+
+Bytes are only ever appended to such a file, so that a recording which gets interrupted (power cut, full disk...) still holds its keys and the ciphertext written so far; later documents ("amendments") may be appended to add signatures. The documents are WA-CBOR, so a flightbox file is the natural choice for big or streamed payloads: its ciphertext is stored raw, and no second file has to be kept along with it. Its normative specification is ``docs/specifications/flightbox_file_format.md``.
+
+When a flightbox file is loaded, the cryptainer returned is its last complete document, with the ciphertext of its chunks. Its documents are checked against each other (they must only differ by the fields filled at the end of the recording, and amendments may only add signatures), and damaged parts are tolerated where it makes sense: a file whose label or head is damaged is refused, but a file cut during a write, or holding garbage after its valid items, is loaded with what precedes the damage. Each such problem is a "finding", of warning or error criticity, which is always logged.
+
+To get these findings along with the decryption results, give the same :class:`wacryptolib.cryptainer.OperationReport` to the loader and to the decryptor, through their ``operation_report`` argument: findings are added to it as entries of type ``FLIGHTBOX_FILE_ERROR``, before the entries of the decryption. The payload is still decrypted with the last complete document, even when documents disagree::
+
+    operation_report = OperationReport()
+    cryptainer = load_cryptainer_from_filesystem("video.mp4.flightbox", operation_report=operation_report)
+    payload, operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, operation_report=operation_report)
+
+A flightbox file is not a document: reading it as an Extended JSON or WA-CBOR document (e.g. as a cryptoconf) fails with an error stating that it is a flightbox file.
 
 
 Decrypting data from a cryptainer

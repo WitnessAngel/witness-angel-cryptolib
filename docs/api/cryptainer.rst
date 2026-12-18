@@ -45,6 +45,32 @@ Filesystem operations
 .. autofunction:: wacryptolib.cryptainer.get_cryptainer_size_on_filesystem
 
 
+Flightbox files
++++++++++++++++++++++++++
+
+.. autofunction:: wacryptolib.cryptainer.read_flightbox_file
+
+.. autoclass:: wacryptolib.cryptainer.FlightboxFileContent
+    :members:
+
+.. autofunction:: wacryptolib.cryptainer.write_flightbox_file
+
+.. autofunction:: wacryptolib.cryptainer.write_flightbox_file_to_stream
+
+.. autofunction:: wacryptolib.cryptainer.copy_flightbox_file_ciphertext
+
+
+Decryption reports
++++++++++++++++++++++++++
+
+.. autoclass:: wacryptolib.cryptainer.OperationReport
+    :members:
+
+.. autoclass:: wacryptolib.cryptainer.DecryptionErrorType
+    :members:
+    :undoc-members:
+
+
 Cryptainer storage system
 ++++++++++++++++++++++++++++
 

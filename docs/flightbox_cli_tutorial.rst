@@ -50,9 +50,29 @@ We can then check that readme.rst and readme.rst.decrypted are well the same.
 
 .. hint::
 
-    Existing files are never overwritten by the flightbox: if a target file already exists (a cryptainer with the same name in the storage, a decrypted file, a generated cryptoconf...), the command fails with an error, unless the `--force` option is given to that command. Note that without `-o`, decryption writes the cryptainer name minus its ".crypt.json", ".crypt.cbor" or legacy ".crypt" suffix into the current directory, so `--force` would then replace the original file.
+    Existing files are never overwritten by the flightbox: if a target file already exists (a cryptainer with the same name in the storage, a decrypted file, a generated cryptoconf...), the command fails with an error, unless the `--force` option is given to that command. Note that without `-o`, decryption writes the cryptainer name minus its ".crypt.json", ".crypt.cbor", ".flightbox" or legacy ".crypt" suffix into the current directory, so `--force` would then replace the original file.
 
     Existing directories, e.g. the target of `flightbox authenticator create`, are never overwritten, and no option exists for that: such a directory must be removed manually first.
+
+
+Single-file cryptainers
+--------------------------------
+
+With ``--format flightbox``, the cryptainer and its encrypted data are written together into a single "flightbox file", here "readme.rst.flightbox":
+
+.. command-output:: flightbox encrypt readme.rst --format flightbox
+
+.. command-output:: flightbox cryptainer validate readme.rst.flightbox
+
+A flightbox file holds the cryptainer as started, with its encrypted keys, then the encrypted data as it is produced, then the finished cryptainer. Its bytes are only ever appended, and the file keeps the temporary name "readme.rst.flightbox~" until it is finished: a recording interrupted by a crash or a power cut thus keeps its keys and the data encrypted so far. The cryptainer is stored in WA-CBOR, and so are its key ciphertexts by default; the ``--bundle`` option has no effect, since the result is already a single file. The format is specified in "docs/specifications/flightbox_file_format.md" of the repository.
+
+The ``cryptainer list``, ``summarize``, ``validate``, ``decrypt``, ``delete`` and ``purge`` commands handle flightbox files like other cryptainers, and ``list`` and ``summarize`` don't read their encrypted data, however big it is:
+
+.. command-output:: flightbox cryptainer summarize readme.rst.flightbox
+
+.. hint::
+
+    If the documents of a flightbox file disagree, e.g. when the cryptainer metadata was changed after the recording began, ``cryptainer validate`` fails, while ``cryptainer decrypt`` still decrypts the data with the last document of the file, and lists the problem in its decryption report as an entry of type FLIGHTBOX_FILE_ERROR.
 
 
 Creating an authenticator trustee
@@ -229,13 +249,13 @@ Now that we have dealt with trustees and cryptoconf, the rest is easy:
     Data file 'readme' successfully encrypted into storage cryptainer
 
 Notice that we can choose the basename of the target cryptainer with ``-o``, the cryptainer being stored here as "readme.crypt.json".
-There is also a ``--bundle`` option to output the cryptainer as a single file - handy if the input file is rather enough, and a ``--format cbor`` option to write the cryptainer in WA-CBOR, as "readme.crypt.cbor".
+There is also a ``--bundle`` option to output the cryptainer as a single file - handy if the input file is rather small, a ``--format cbor`` option to write the cryptainer in WA-CBOR, as "readme.crypt.cbor", and a ``--format flightbox`` option to write it, with its encrypted data, as the single file "readme.flightbox".
 
-Inside the cryptainer, symmetric keys, shards and other key structures are serialized, then encrypted, into "key ciphertexts". The ``--key-ciphertext-format json|cbor`` option chooses their format, independently of the file format: it defaults to the value of ``--format``, and WA-CBOR key ciphertexts are smaller. This format is recorded in the cryptainer, so decryption needs no option.
+Inside the cryptainer, symmetric keys, shards and other key structures are serialized, then encrypted, into "key ciphertexts". The ``--key-ciphertext-format json|cbor`` option chooses their format, independently of the file format: it defaults to the value of ``--format`` (``cbor`` for flightbox files), and WA-CBOR key ciphertexts are smaller. This format is recorded in the cryptainer, so decryption needs no option.
 
 .. hint::
 
-    The ``--format`` option of ``encrypt``, ``cryptoconf generate-simple`` and similar commands is a **file format** (``json`` for Extended JSON, ``cbor`` for WA-CBOR), whereas the ``--format`` option of list and view commands is a **display format** (``plain`` or ``json``).
+    The ``--format`` option of ``encrypt``, ``cryptoconf generate-simple`` and similar commands is a **file format** (``json`` for Extended JSON, ``cbor`` for WA-CBOR, and ``flightbox`` for the cryptainers of ``encrypt``), whereas the ``--format`` option of list and view commands is a **display format** (``plain`` or ``json``).
 
 
 Converting document formats
@@ -248,6 +268,8 @@ Cryptoconfs, cryptainers and other documents can be converted between Extended J
 .. command-output:: flightbox cryptoconf summarize tutorial-cryptoconf.json
 
 The source file is never modified. For a cryptainer with an offloaded payload, e.g. ``flightbox convert-format readme.crypt.json``, the payload file is copied next to the new cryptainer ("readme.crypt.cbor.payload"), so that both cryptainers remain usable separately. The key ciphertexts of a cryptainer are kept as they are, in their own format, since they are encrypted. Like other writing commands, ``convert-format`` refuses to overwrite existing files, unless ``--force`` is given.
+
+Flightbox files are packed and unpacked by the same command. From the cryptainer storage, ``flightbox convert-format readme.rst.flightbox`` unpacks a finished flightbox file into "readme.rst.crypt.cbor" and its payload file "readme.rst.crypt.cbor.payload", e.g. for tools which don't read flightbox files yet; a file whose recording was interrupted, or whose loading reports a problem, is refused, so that no converted file hides it. Conversely, ``flightbox convert-format readme.crypt.json -o readme.flightbox`` packs a finished cryptainer, with its payload file if any, into a single flightbox file, identical to the one which the flightbox would have written for this cryptainer in one call; the encrypted data is copied block by block, and never held in memory, in both directions.
 
 
 Managing cryptainers

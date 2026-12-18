@@ -15,7 +15,10 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     decrypt_payload_from_cryptainer, check_cryptainer_sanity, ensure_validated_cryptoconf, delete_cryptainer_from_filesystem, \
     encrypt_payload_and_stream_cryptainer_to_filesystem, encrypt_payload_into_cryptainer, dump_cryptainer_to_filesystem, \
     is_cryptainer_cryptoconf_streamable, CryptainerEncryptionPipeline, _get_offloaded_file_path, split_cryptainer_suffix,     get_cryptainer_suffix, \
-    KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON
+    KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
+    OperationReport, DecryptionErrorType, DecryptionErrorCriticity
+from wacryptolib.cryptainer._filesystem import _is_flightbox_filename
+from wacryptolib.exceptions import FlightboxFileError
 from wacryptolib.keystore import KeystorePoolBase
 from wacryptolib.utilities import get_utc_now_date, is_file_basename, catch_and_log_exception, synchronized,     DocumentFormat
 
@@ -109,8 +112,12 @@ class ReadonlyCryptainerStorage:
                     entry["age"] = now - creation_datetime  # We keep it as timedelta
             if with_size:
                 entry["size"] = self._get_cryptainer_size(cryptainer_name)
-            if with_offloaded:
-                entry["offloaded"] = _get_offloaded_file_path(self._make_absolute(cryptainer_name)).is_file()
+            if with_offloaded:  # A flightbox file holds its payload, whatever files lie next to it
+                cryptainer_filepath = self._make_absolute(cryptainer_name)
+                entry["offloaded"] = (
+                    not _is_flightbox_filename(cryptainer_filepath)
+                    and _get_offloaded_file_path(cryptainer_filepath).is_file()
+                )
             result.append(entry)
         return result
 
@@ -122,12 +129,16 @@ class ReadonlyCryptainerStorage:
         assert is_file_basename(cryptainer_name), cryptainer_name
         return self._cryptainer_dir.joinpath(cryptainer_name)
 
-    def load_cryptainer_from_storage(self, cryptainer_name_or_idx, include_payload_ciphertext=True) -> dict:
+    def load_cryptainer_from_storage(
+        self, cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report: Optional[OperationReport] = None
+    ) -> dict:
         """
         Return the encrypted cryptainer dict for `cryptainer_name_or_idx` (which must be in `list_cryptainer_names()`,
         or an index suitable for this sorted list).
 
         Only FINISHED cryptainers are expected to be loaded.
+
+        The findings of the loading of a flightbox file are always logged, and added to `operation_report` if given.
         """
         if isinstance(cryptainer_name_or_idx, int):
             cryptainer_names = self.list_cryptainer_names(as_sorted_list=True, as_absolute_paths=False, finished=True)
@@ -144,7 +155,7 @@ class ReadonlyCryptainerStorage:
         )
         cryptainer_filepath = self._make_absolute(cryptainer_name)
         cryptainer = load_cryptainer_from_filesystem(
-            cryptainer_filepath, include_payload_ciphertext=include_payload_ciphertext
+            cryptainer_filepath, include_payload_ciphertext=include_payload_ciphertext, operation_report=operation_report
         )
         return cryptainer
 
@@ -158,11 +169,15 @@ class ReadonlyCryptainerStorage:
     ) -> tuple:
         """
         Return the decrypted content of the cryptainer `cryptainer_name_or_idx` (which must be in `list_cryptainer_names()`,
-        or an index suitable for this sorted list).
+        or an index suitable for this sorted list), and the operation report, which starts with the findings of the
+        loading of a flightbox file, if any.
         """
         logger.info("Decrypting cryptainer %r from storage", cryptainer_name_or_idx)
 
-        cryptainer = self.load_cryptainer_from_storage(cryptainer_name_or_idx, include_payload_ciphertext=True)
+        operation_report = OperationReport()
+        cryptainer = self.load_cryptainer_from_storage(
+            cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report=operation_report
+        )
 
         medium_content, operation_report = self._decrypt_payload_from_cryptainer(
             cryptainer,
@@ -170,6 +185,7 @@ class ReadonlyCryptainerStorage:
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
+            operation_report=operation_report,
         )
         if medium_content is None:
             logger.error("Storage cryptainer %s decryption failed", cryptainer_name_or_idx)
@@ -184,6 +200,7 @@ class ReadonlyCryptainerStorage:
         verify_integrity_tags: bool,
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
+        operation_report: Optional[OperationReport] = None,
     ) -> tuple:
         return decrypt_payload_from_cryptainer(
             cryptainer,
@@ -192,11 +209,24 @@ class ReadonlyCryptainerStorage:
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
+            operation_report=operation_report,
         )  # Will fail if authorizations are not OK
 
     def check_cryptainer_sanity(self, cryptainer_name_or_idx):
-        """Allows the validation of a cryptainer structure"""
-        cryptainer = self.load_cryptainer_from_storage(cryptainer_name_or_idx, include_payload_ciphertext=True)
+        """Allows the validation of a cryptainer structure.
+
+        A flightbox file whose loading gives an error finding (damaged item, inconsistent documents) is refused with
+        a FlightboxFileError (a ValidationError) naming the first of them."""
+        operation_report = OperationReport()
+        cryptainer = self.load_cryptainer_from_storage(
+            cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report=operation_report
+        )
+        for entry in operation_report.get_error_entries():
+            if (
+                entry["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR
+                and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
+            ):
+                raise FlightboxFileError(entry["entry_message"])
 
         check_cryptainer_sanity(cryptainer=cryptainer, jsonschema_mode=False)
 
@@ -215,12 +245,15 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
     :param max_cryptainer_count: if set, oldest exceeding cryptainers (time taken from their name, else their file-stats) are automatically erased
     :param max_cryptainer_age: if set, cryptainers exceeding this age (taken from their name, else their file-stats) in days are automatically erased
     :param max_workers: count of worker threads to use in parallel
-    :param offload_payload_ciphertext: whether actual encrypted payload must be kept separated from structured cryptainer file
-    :param cryptainer_file_format: document format of the cryptainers written by this storage, Extended JSON ("json",
-        written as `<basename>.crypt.json`) or WA-CBOR ("cbor", written as `<basename>.crypt.cbor`); cryptainers of
-        all formats are listed and read anyway
+    :param offload_payload_ciphertext: whether actual encrypted payload must be kept separated from structured cryptainer
+        file (no effect on flightbox files, which always hold their payload)
+    :param cryptainer_file_format: format of the cryptainers written by this storage, Extended JSON ("json", written
+        as `<basename>.crypt.json`), WA-CBOR ("cbor", written as `<basename>.crypt.cbor`) or flightbox file
+        ("flightbox", written as `<basename>.flightbox`, streamed whenever the cryptoconf is streamable);
+        cryptainers of all formats are listed and read anyway
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
-        into the key ciphertexts of written cryptainers; defaults to the cryptainer file format
+        into the key ciphertexts of written cryptainers; defaults to the document format of the cryptainer file
+        format (WA-CBOR for flightbox files)
     """
 
     def __init__(
@@ -241,7 +274,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         self._cryptainer_file_format = cryptainer_file_format
         # A WA-CBOR cryptainer file already requires a reader supporting WA-CBOR key ciphertexts
         if key_ciphertext_format is None:
-            key_ciphertext_format = cryptainer_file_format
+            key_ciphertext_format = get_cryptainer_document_format(cryptainer_file_format)
         if key_ciphertext_format not in KEY_CIPHERTEXT_FORMATS:
             raise ValueError("Unknown key ciphertext format %r" % (key_ciphertext_format,))
         self._key_ciphertext_format = key_ciphertext_format
@@ -424,7 +457,11 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         return None
 
     def _use_streaming_encryption_for_cryptoconf(self, cryptoconf):
-        return self._offload_payload_ciphertext and is_cryptainer_cryptoconf_streamable(cryptoconf)
+        # A flightbox file holds its payload as chunks, so it is streamed whatever the offloading setting
+        is_flightbox_storage = self._cryptainer_file_format == FLIGHTBOX_FILE_FORMAT
+        return (self._offload_payload_ciphertext or is_flightbox_storage) and is_cryptainer_cryptoconf_streamable(
+            cryptoconf
+        )
 
     def _resolve_cryptoconf(self, cryptoconf):
         cryptoconf = cryptoconf or self._default_cryptoconf

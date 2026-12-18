@@ -876,8 +876,10 @@ def test_periodic_subprocess_stream_recorder_terminates_stalled_subprocess(tmp_p
         recorder.start()
         subprocess = recorder._subprocess
         try:
-            for _ in range(80):  # Beware of python launch time, on slow systems
-                if subprocess.poll() is not None:
+            # Wait for the supervisor thread to log the exit, not just for the exit: it only notices
+            # it within its 0.5s wait() polling, and stopping the sensor before that makes it return silently
+            for _ in range(100):  # Beware of python launch time, on slow systems
+                if "waiting for next periodic restart" in str(logger_mock.mock_calls):
                     break
                 time.sleep(0.1)
             assert subprocess.poll() is not None  # Stalled subprocess was terminated

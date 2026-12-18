@@ -98,6 +98,7 @@ class DecryptionErrorType:  # FIXME RENAME THIS
     SYMMETRIC_DECRYPTION_ERROR = "SYMMETRIC_DECRYPTION_ERROR"
     ASYMMETRIC_DECRYPTION_ERROR = "ASYMMETRIC_DECRYPTION_ERROR"
     METADATA_INTEGRITY_ERROR = "METADATA_INTEGRITY_ERROR"  # Cleartext metadata not matching a decrypted key struct
+    FLIGHTBOX_FILE_ERROR = "FLIGHTBOX_FILE_ERROR"  # Finding of the loading of a flightbox file (damage, inconsistency)
 
 
 class DecryptionErrorCriticity:  # FIXME rename that
@@ -115,6 +116,7 @@ OPERATION_REPORT_ENTRY_SCHEMA = Schema(
             DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
             DecryptionErrorType.SIGNATURE_ERROR,
             DecryptionErrorType.METADATA_INTEGRITY_ERROR,
+            DecryptionErrorType.FLIGHTBOX_FILE_ERROR,
         ),
         "entry_criticity": Or(
             DecryptionErrorCriticity.INFO,
@@ -394,6 +396,7 @@ class CryptainerDecryptor(CryptainerBase):
         verify_integrity_tags: bool = True,
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
+        operation_report: Optional[OperationReport] = None,
     ) -> tuple:
         """
         Loop through cryptainer layers, to decipher payload with the right algorithms.
@@ -402,6 +405,8 @@ class CryptainerDecryptor(CryptainerBase):
 
         :param cryptainer: dictionary previously built with CryptainerEncryptor method
         :param verify_integrity_tags: whether to check MAC tags of the ciphertext
+        :param operation_report: report to which entries are added (e.g. after the findings of the loading of a
+            flightbox file), else a new one is created
 
         :return: deciphered plaintext and operation report
         :raises SchemaValidationError: if the cryptainer structure is invalid (e.g. empty cipher layers)
@@ -413,7 +418,8 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer = ensure_validated_cryptainer(cryptainer)
 
         predecrypted_symkey_mapper = None
-        operation_report = OperationReport()
+        if operation_report is None:
+            operation_report = OperationReport()
 
         if revelation_requestor_uid and gateway_urls:
             successful_symkey_decryptions = self._get_successful_symkey_decryptions(

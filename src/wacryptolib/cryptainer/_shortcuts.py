@@ -41,8 +41,9 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
     key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
 ) -> None:
     """
-    Optimized version which directly streams encrypted payload to **offloaded** file,
-    instead of creating a whole cryptainer and then dumping it to disk.
+    Optimized version which directly streams encrypted payload to **offloaded** file (or into the chunks of a
+    flightbox file, for a path ending with ".flightbox"), instead of creating a whole cryptainer and then dumping
+    it to disk.
 
     The cryptoconf used must be streamable with an EncryptionPipeline!
 
@@ -107,6 +108,7 @@ def decrypt_payload_from_cryptainer(
     verify_integrity_tags: bool = True,
     gateway_urls: Optional[list] = None,
     revelation_requestor_uid: Optional[uuid.UUID] = None,
+    operation_report=None,
 ) -> tuple:
     """Decrypt a cryptainer with the help of third-parties.
 
@@ -114,6 +116,7 @@ def decrypt_payload_from_cryptainer(
     :param keystore_pool: optional key storage pool
     :param passphrase_mapper: optional dict mapping trustee IDs to their lists of passphrases
     :param verify_integrity_tags: whether to check MAC tags of the ciphertext
+    :param operation_report: optional OperationReport to which entries are added, else a new one is created
 
     :return: tuple (data)
     """
@@ -123,6 +126,7 @@ def decrypt_payload_from_cryptainer(
         verify_integrity_tags=verify_integrity_tags,
         gateway_urls=gateway_urls,
         revelation_requestor_uid=revelation_requestor_uid,
+        operation_report=operation_report,
     )
     return data, operation_report
 

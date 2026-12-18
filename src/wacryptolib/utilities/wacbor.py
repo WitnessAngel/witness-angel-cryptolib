@@ -67,6 +67,10 @@ class WaCborDecodingError(WaCborError):
     """Some bytes are not a well-formed WA-CBOR document."""
 
 
+class WaCborTruncationError(WaCborDecodingError):
+    """A CBOR item would end beyond the bytes available (see `_scan_well_formed_item()`)."""
+
+
 def _describe_value(value):
     representation = repr(value)
     if len(representation) > 100:
@@ -516,6 +520,91 @@ class _Decoder:
             struct_format = {25: ">e", 26: ">f", 27: ">d"}[additional_info]
             return struct.unpack(struct_format, argument.to_bytes(byte_count, "big"))[0]
         self._fail("Unsupported simple value (additional information %d)" % additional_info)
+
+
+def _scan_well_formed_item(data, offset=0, ensure_available=None) -> int:
+    """Return the offset where the CBOR item starting at `offset` of `data` ends, using only the well-formedness
+    rules of RFC 8949 (appendix C), and none of the WA-CBOR restrictions (tags, simple values, duplicate keys...).
+
+    Bytes are examined in order, and the scan asks for each byte range before reading it, so the outcome doesn't
+    depend on the scanner: WaCborTruncationError if the item needs bytes beyond the end of `data`, before any
+    ill-formed byte; else WaCborDecodingError if it is ill-formed (reserved additional information, misplaced break
+    code, indefinite length of an integer or a tag, invalid chunk of an indefinite-length string, two-byte simple
+    value below 32, indefinite-length map with an odd count of items). Iterative, so that deep nesting can't exhaust
+    the Python stack.
+
+    `ensure_available(end)`, if given, is called before `data[:end]` is read: it may extend `data` in place (e.g. a
+    bytearray filled from a file), or raise an error (WaCborTruncationError if these bytes don't exist)."""
+    if ensure_available is None:
+        data = memoryview(data).cast("B")
+        length = len(data)
+
+        def ensure_available(end):
+            if end > length:
+                raise WaCborTruncationError("Truncated CBOR item (at byte offset %d)" % length)
+
+    position = offset
+
+    def _fail(message, error_position):
+        raise WaCborDecodingError("%s (at byte offset %d)" % (message, error_position))
+
+    # Each frame is [remaining item count or None if indefinite, required string major type or None,
+    # count of items seen in an indefinite-length map or None]
+    stack = [[1, None, None]]
+    while stack:
+        frame = stack[-1]
+        if frame[0] == 0:
+            stack.pop()
+            continue
+        ensure_available(position + 1)
+        item_position = position
+        initial = data[position]
+        if initial == _BREAK_BYTE:
+            if frame[0] is not None:
+                _fail("Unexpected break code", item_position)
+            if frame[2] is not None and frame[2] % 2:
+                _fail("Indefinite-length map with an odd count of items", item_position)
+            position += 1
+            stack.pop()
+            continue
+        position += 1
+        major_type, additional_info = initial >> 5, initial & 0x1F
+        if additional_info < 24:
+            argument = additional_info
+        elif additional_info <= 27:
+            byte_count = 1 << (additional_info - 24)
+            ensure_available(position + byte_count)
+            argument = int.from_bytes(bytes(data[position : position + byte_count]), "big")
+            position += byte_count
+        elif additional_info == 31:
+            argument = None
+        else:
+            _fail("Reserved additional information %d" % additional_info, item_position)
+
+        if frame[1] is not None and (major_type != frame[1] or argument is None):
+            _fail("Invalid chunk in indefinite-length string", item_position)
+        if frame[0] is not None:
+            frame[0] -= 1
+        elif frame[2] is not None:
+            frame[2] += 1
+
+        if major_type in (_MAJOR_UNSIGNED, _MAJOR_NEGATIVE, _MAJOR_TAG) and argument is None:
+            _fail("Invalid indefinite length for major type %d" % major_type, item_position)
+        if major_type in (_MAJOR_BYTES, _MAJOR_TEXT):
+            if argument is None:
+                stack.append([None, major_type, None])
+            else:
+                ensure_available(position + argument)
+                position += argument
+        elif major_type == _MAJOR_ARRAY:
+            stack.append([argument, None, None])
+        elif major_type == _MAJOR_MAP:
+            stack.append([argument * 2, None, None] if argument is not None else [None, None, 0])
+        elif major_type == _MAJOR_TAG:
+            stack.append([1, None, None])
+        elif major_type == _MAJOR_SIMPLE and additional_info == 24 and argument < 32:
+            _fail("Invalid two-byte simple value %d" % argument, item_position)
+    return position
 
 
 def load_from_cbor_bytes(data):

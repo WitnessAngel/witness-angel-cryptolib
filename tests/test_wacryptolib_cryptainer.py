@@ -831,9 +831,10 @@ def test_encrypt_payload_into_cryptainer_from_file_object(tmp_path):
     assert source.exists()  # Source is NOT autodeleted!
 
 
-def test_cryptainer_encryption_pipeline_autocleanup(tmp_path):
+@pytest.mark.parametrize("cryptainer_filename", ["destination.crypt", "destination.crypt.cbor", "destination.flightbox"])
+def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filename):
     pipeline = CryptainerEncryptionPipeline(
-        cryptainer_filepath=tmp_path.joinpath("destination.crypt"),
+        cryptainer_filepath=tmp_path.joinpath(cryptainer_filename),
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
         signature_policy=SIGNATURE_POLICIES.REQUIRE_SIGNING,
@@ -845,7 +846,7 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path):
     assert pipeline._output_data_stream.closed
 
     pipeline2 = CryptainerEncryptionPipeline(
-        cryptainer_filepath=tmp_path.joinpath("destination.crypt"),
+        cryptainer_filepath=tmp_path.joinpath(cryptainer_filename),
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
         signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
@@ -867,14 +868,15 @@ def _create_streamed_cryptainer_with_savegame(cryptainer_filepath):
     savegame_filepath = cryptainer_filepath.with_name(cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX)
     savegame_filepath.write_bytes(b"savegame of an earlier interrupted recording")
     payload_filepath = cryptainer_filepath.with_name(cryptainer_filepath.name + ".payload")
-    file_contents = {
-        filepath: filepath.read_bytes() for filepath in (cryptainer_filepath, payload_filepath, savegame_filepath)
-    }
+    existing_filepaths = [cryptainer_filepath, savegame_filepath]
+    if payload_filepath.exists():  # Not for flightbox files, which hold their payload
+        existing_filepaths.append(payload_filepath)
+    file_contents = {filepath: filepath.read_bytes() for filepath in existing_filepaths}
     assert all(file_contents.values())
     return file_contents
 
 
-@pytest.mark.parametrize("cryptainer_filename", ["existing.crypt.json", "existing.crypt.cbor"])
+@pytest.mark.parametrize("cryptainer_filename", ["existing.crypt.json", "existing.crypt.cbor", "existing.flightbox"])
 def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_untouched(tmp_path, cryptainer_filename):
     from wacryptolib.cryptainer._encryptor import FlightboxUtilitiesImpl
 
@@ -967,10 +969,10 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
         cryptainer_metadata=None,
         keystore_pool=InMemoryKeystorePool(),
     )
-    assert sorted(filepath.name for filepath in tmp_path.iterdir()) == [
-        cryptainer_filename,
-        cryptainer_filename + ".payload",
-    ]
+    expected_filenames = [cryptainer_filename]
+    if not cryptainer_filename.endswith(".flightbox"):
+        expected_filenames.append(cryptainer_filename + ".payload")
+    assert sorted(filepath.name for filepath in tmp_path.iterdir()) == expected_filenames
     assert cryptainer_filepath.read_bytes() != file_contents[cryptainer_filepath]
 
 
@@ -1014,11 +1016,13 @@ def test_cryptainer_encryption_pipeline_early_failures(tmp_path):
             pipeline.encrypt_chunk(b"abc")
 
 
+@pytest.mark.parametrize("cryptainer_filename", ["failing.crypt.json", "failing.crypt.cbor", "failing.flightbox"])
 @pytest.mark.parametrize("dump_initial_cryptainer", [True, False])
-def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryptainer):
-    cryptainer_filepath = tmp_path / "failing.crypt.json"
-    payload_filepath = tmp_path / "failing.crypt.json.payload"
-    savegame_filepath = tmp_path / "failing.crypt.json~"
+def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryptainer, cryptainer_filename):
+    cryptainer_filepath = tmp_path / cryptainer_filename
+    payload_filepath = tmp_path / (cryptainer_filename + ".payload")
+    savegame_filepath = tmp_path / (cryptainer_filename + "~")
+    is_flightbox_file = cryptainer_filename.endswith(".flightbox")  # Single file, holding its payload
 
     def _build_pipeline():
         return CryptainerEncryptionPipeline(
@@ -1030,7 +1034,7 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
             dump_initial_cryptainer=dump_initial_cryptainer,
         )
 
-    def _check_failed_pipeline(pipeline):
+    def _check_failed_pipeline(pipeline, savegame_state=CRYPTAINER_STATES.STARTED):
         for _ in range(2):  # No finished cryptainer can be obtained anymore
             with pytest.raises(EncryptionError, match="has failed"):
                 pipeline.encrypt_chunk(b"abc")
@@ -1040,10 +1044,13 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
         assert pipeline._output_data_stream.closed
         assert not cryptainer_filepath.exists()
         if dump_initial_cryptainer:  # Savegame and partial payload are kept for recovery, like after a crash
-            assert sorted(tmp_path.iterdir()) == [payload_filepath, savegame_filepath]
+            if is_flightbox_file:
+                assert sorted(tmp_path.iterdir()) == [savegame_filepath]
+            else:
+                assert sorted(tmp_path.iterdir()) == [payload_filepath, savegame_filepath]
+                payload_filepath.unlink()
             cryptainer = load_cryptainer_from_filesystem(savegame_filepath, include_payload_ciphertext=False)
-            assert cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
-            payload_filepath.unlink()
+            assert cryptainer["cryptainer_state"] == savegame_state
             savegame_filepath.unlink()
         else:
             assert not list(tmp_path.iterdir())  # No orphan payload file
@@ -1076,7 +1083,10 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
     with pytest.raises(OSError):
         pipeline.finalize()
     cryptainer_filepath.rmdir()
-    _check_failed_pipeline(pipeline)
+    # A flightbox file only fails at its rename, once complete under its temporary name
+    _check_failed_pipeline(
+        pipeline, savegame_state=CRYPTAINER_STATES.FINISHED if is_flightbox_file else CRYPTAINER_STATES.STARTED
+    )
 
     # Explicit abort
 
@@ -1112,7 +1122,7 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
     pipeline.encrypt_chunk(b"a" * 100)
     pipeline.finalize()
     file_contents = {filepath: filepath.read_bytes() for filepath in tmp_path.iterdir()}
-    assert sorted(file_contents) == [cryptainer_filepath, payload_filepath]
+    assert sorted(file_contents) == ([cryptainer_filepath] if is_flightbox_file else [cryptainer_filepath, payload_filepath])
     for _ in range(2):
         with pytest.raises(EncryptionError, match="already finalized"):
             pipeline.encrypt_chunk(b"b" * 100)
@@ -4730,13 +4740,13 @@ def test_cryptainer_suffix_helpers():
     assert CRYPTAINER_SUFFIX == ".crypt"
     assert CRYPTAINER_JSON_SUFFIX == ".crypt.json"
     assert CRYPTAINER_CBOR_SUFFIX == ".crypt.cbor"
-    assert set(CRYPTAINER_SUFFIXES) == {".crypt", ".crypt.json", ".crypt.cbor"}
+    assert set(CRYPTAINER_SUFFIXES) == {".crypt", ".crypt.json", ".crypt.cbor", ".flightbox"}
 
     assert get_cryptainer_suffix(DocumentFormat.JSON) == ".crypt.json"
     assert get_cryptainer_suffix(DocumentFormat.CBOR) == ".crypt.cbor"
-    with pytest.raises(ValueError, match="Unknown document format"):
+    with pytest.raises(ValueError, match="Unknown cryptainer file format"):
         get_cryptainer_suffix("yaml")
-    with pytest.raises(ValueError, match="Unknown document format"):
+    with pytest.raises(ValueError, match="Unknown cryptainer file format"):
         get_cryptainer_suffix("JSON")
 
     for name, expected in [
@@ -4941,7 +4951,7 @@ def test_cryptainer_storage_format_setting(tmp_path, cryptainer_file_format):
         result, _operation_report = other_storage.decrypt_cryptainer_from_storage("Clip.MP4" + suffix)
         assert result == b"def"
 
-    with pytest.raises(ValueError, match="Unknown document format"):
+    with pytest.raises(ValueError, match="Unknown cryptainer file format"):
         CryptainerStorage(cryptainer_dir=tmp_path, cryptainer_file_format="yaml")
 
 

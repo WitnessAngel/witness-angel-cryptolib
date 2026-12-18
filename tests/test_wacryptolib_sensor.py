@@ -561,6 +561,39 @@ def test_periodic_subprocess_stream_recorder_simple_cases(tmp_path, transmit_pos
     _check_stream_recorder_cryptainer_name(cryptainer_names[0])
 
 
+
+def test_periodic_subprocess_stream_recorder_into_flightbox_files(tmp_path):
+    from wacryptolib.cryptainer import read_flightbox_file
+    from wacryptolib.keystore import InMemoryKeystorePool
+
+    cryptainer_storage = CryptainerStorage(  # Streams whatever its offloading setting
+        default_cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_dir=tmp_path,
+        keystore_pool=InMemoryKeystorePool(),
+        cryptainer_file_format="flightbox",
+        offload_payload_ciphertext=random_bool(),
+    )
+    recorder = TestStreamRecorderForTesting(
+        executable_command_line=get_longrun_command_line("simple_cases"),
+        interval_s=5,
+        cryptainer_storage=cryptainer_storage,
+    )
+    recorder.start()
+    time.sleep(7)  # Beware of python launch time...
+    recorder.stop()
+    recorder.join()
+
+    cryptainer_names = cryptainer_storage.list_cryptainer_names(as_sorted_list=True)
+    assert len(cryptainer_names) == 2
+    assert all(str(name).endswith(".testext.flightbox") for name in cryptainer_names)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(str(name) for name in cryptainer_names)
+    for cryptainer_name in cryptainer_names:
+        assert read_flightbox_file(tmp_path / cryptainer_name).findings == []
+        result, operation_report = cryptainer_storage.decrypt_cryptainer_from_storage(cryptainer_name)
+        assert result  # The data output by the subprocess
+        assert not operation_report.has_errors()
+
+
 def test_periodic_subprocess_stream_recorder_broken_executable(tmp_path):
     # Signing was too slow and broke the "2 cryptainers only" rule
     cryptainer_storage = _build_real_cryptainer_storage_for_stream_recorder_testing(tmp_path, skip_signing=True)

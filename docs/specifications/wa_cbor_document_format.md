@@ -201,6 +201,13 @@ These byte ranges don't overlap, so the detection is unambiguous for documents w
 array. A file whose content is detected as the other format than the one given by its name MUST be refused, with an
 error naming the file and both formats.
 
+A flightbox file (`<basename>.flightbox`, a single file holding a cryptainer and its payload ciphertext, specified
+in `docs/specifications/flightbox_file_format.md`) is not a document, although its documents are WA-CBOR. Document
+readers MUST refuse a file whose name ends with `.flightbox` (in any letter case, possibly followed by the temporary
+suffix `~`), and content starting with the flightbox label `D9 D9 F8 DA 57 41 43 53 43 42 4F 52` (which the content
+detection above already refuses, since `D9 D9 F8` is not `D9 D9 F7`), with an error stating that the file is a
+flightbox file, not a document.
+
 When writing a document file, the format is the one explicitly requested, or else the one given by a `.json` or
 `.cbor` extension (in any letter case). An explicit format contradicting that extension, or the absence of both, is
 an error, and nothing is written.

@@ -22,7 +22,11 @@ class DocumentFormat:
 DOCUMENT_FORMATS = (DocumentFormat.JSON, DocumentFormat.CBOR)
 
 # Extensions recognized in any letter case, longest first since some end with others
-RECOGNIZED_EXTENSIONS = (".crypt.json", ".crypt.cbor", ".crypt", ".json", ".cbor")
+RECOGNIZED_EXTENSIONS = (".crypt.json", ".crypt.cbor", ".flightbox", ".crypt", ".json", ".cbor")
+
+# A flightbox file holds a cryptainer and its ciphertext, as a CBOR sequence: it is not a document
+FLIGHTBOX_FILE_EXTENSION = ".flightbox"
+FLIGHTBOX_FILE_LABEL = bytes.fromhex("d9d9f8da5741435343424f52")  # RFC 9277 label, with the tag 0x57414353 ("WACS")
 
 _TEMPORARY_SUFFIX = "~"  # Same as CRYPTAINER_TEMP_SUFFIX
 
@@ -45,7 +49,7 @@ class DocumentFormatError(ValueError):
 
 def get_recognized_extension(filename: str) -> Optional[str]:
     """Return, in lowercase, the longest recognized extension that `filename` ends with, matched in any
-    letter case (`.crypt.json`, `.crypt.cbor`, `.crypt`, `.json`, `.cbor`), or None.
+    letter case (`.crypt.json`, `.crypt.cbor`, `.flightbox`, `.crypt`, `.json`, `.cbor`), or None.
 
     A trailing temporary suffix "~" is NOT skipped."""
     filename = os.fspath(filename)
@@ -99,9 +103,22 @@ def _sniff_document_format(data) -> Optional[str]:
     return None
 
 
+def _check_not_flightbox_file(data, filename):
+    is_flightbox_name = bool(filename) and (
+        get_recognized_extension(os.path.basename(os.fspath(filename))) == FLIGHTBOX_FILE_EXTENSION
+    )
+    if is_flightbox_name or bytes(data[: len(FLIGHTBOX_FILE_LABEL)]) == FLIGHTBOX_FILE_LABEL:
+        raise DocumentFormatError(
+            "%s is a flightbox file, not a document"
+            % ("Document file '%s'" % filename if filename else "Document content")
+        )
+
+
 def detect_document_format(data, filename=None) -> str:
     """Return the format of document bytes, given by the `filename` extension if any, else detected from the
-    first significant byte; a content contradicting the extension raises DocumentFormatError."""
+    first significant byte; a content contradicting the extension raises DocumentFormatError, and so does a
+    flightbox file (by its `.flightbox` extension or its label), which is not a document."""
+    _check_not_flightbox_file(data, filename)
     expected_format = get_document_format_from_filename(filename) if filename else None
     detected_format = _sniff_document_format(data)
     if expected_format:
@@ -130,9 +147,10 @@ def _check_document_format(format):
 
 def load_from_document_bytes(data, filename=None, format: Optional[str] = None):
     """Load a document tree from Extended JSON or WA-CBOR bytes, in the `format` given, or else per
-    `detect_document_format()`."""
+    `detect_document_format()`. A flightbox file is refused in any case."""
     if format:
         _check_document_format(format)
+        _check_not_flightbox_file(data, filename)
     else:
         format = detect_document_format(data, filename=filename)
     if format == DocumentFormat.CBOR:

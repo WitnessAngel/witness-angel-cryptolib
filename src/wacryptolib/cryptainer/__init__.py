@@ -10,12 +10,14 @@ logger = logging.getLogger(__name__)
 # to import their own utilities from THIS __init__.py file, not from each other
 
 from ._base import (CRYPTAINER_SUFFIX, CRYPTAINER_JSON_SUFFIX, CRYPTAINER_CBOR_SUFFIX, CRYPTAINER_SUFFIXES,
+                          FLIGHTBOX_FILE_SUFFIX, FLIGHTBOX_FILE_FORMAT, CRYPTAINER_FILE_FORMATS,
                           CRYPTAINER_DATETIME_FORMAT, CRYPTAINER_DATETIME_LENGTH,
                           CRYPTAINER_TEMP_SUFFIX, PAYLOAD_CIPHERTEXT_LOCATIONS, OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER,
                           OFFLOADED_PAYLOAD_FILENAME_SUFFIX, DEFAULT_DATA_CHUNK_SIZE, DECRYPTED_FILE_SUFFIX,
                           DUMMY_KEYSTORE_POOL, CRYPTAINER_TRUSTEE_TYPES,
                           LOCAL_KEYFACTORY_TRUSTEE_MARKER, SIGNATURE_POLICIES)
-from ._base import get_cryptainer_suffix, split_cryptainer_suffix, get_cryptainer_file_format_from_filename
+from ._base import get_cryptainer_suffix, split_cryptainer_suffix, get_cryptainer_file_format_from_filename, \
+    get_cryptainer_document_format
 from ._base import CryptainerBase, get_trustee_id, get_payload_ciphertext_signatures, get_trustee_proxy, _get_cryptainer_inline_ciphertext_value
 from ._base import get_key_ciphertext_format, load_key_structure_bytes, get_revelation_request_data
 
@@ -32,6 +34,9 @@ from ._validation import (_validate_data_tree, check_cryptoconf_sanity, check_cr
                           check_cryptainer_metadata_sanity, check_cryptoconf_fits_cryptainer_file_format)
 
 from ._signing import _do_get_message_signature, _inject_payload_digests_and_signatures
+
+from ._flightbox_file import FLIGHTBOX_FILE_LABEL, MAX_FLIGHTBOX_DOCUMENT_SIZE, FLIGHTBOX_FINDING_CRITICITIES,     FlightboxFileFinding, FlightboxFileContent, read_flightbox_file, write_flightbox_file, build_flightbox_head,     FlightboxFileStreamWriter, dump_flightbox_document, encode_flightbox_chunk_header, is_flightbox_file_content, \
+    copy_flightbox_file_ciphertext, write_flightbox_file_to_stream, iter_file_blocks
 
 from ._filesystem import _get_offloaded_file_path, dump_cryptainer_to_filesystem, load_cryptainer_from_filesystem, \
     delete_cryptainer_from_filesystem, get_cryptainer_size_on_filesystem

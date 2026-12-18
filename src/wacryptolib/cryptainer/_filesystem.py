@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 
 from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, OFFLOADED_PAYLOAD_FILENAME_SUFFIX, \
-    OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, PAYLOAD_CIPHERTEXT_LOCATIONS, _get_cryptainer_inline_ciphertext_value
+    OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, PAYLOAD_CIPHERTEXT_LOCATIONS, _get_cryptainer_inline_ciphertext_value, \
+    FLIGHTBOX_FILE_FORMAT, FLIGHTBOX_FILE_LABEL, read_flightbox_file, write_flightbox_file, is_flightbox_file_content
 from wacryptolib.exceptions import SchemaValidationError
-from wacryptolib.utilities import DocumentFormat, dump_to_document_bytes, get_recognized_extension,     load_from_document_bytes
+from wacryptolib.utilities import DocumentFormat, dump_to_document_bytes, get_recognized_extension, \
+    load_from_document_bytes, FLIGHTBOX_FILE_EXTENSION
 
 
 def _get_offloaded_file_path(cryptainer_filepath: Path):
@@ -45,29 +47,70 @@ def _write_bytes_or_delete_file(filepath: Path, data: bytes) -> None:
 
 
 def _get_written_cryptainer_file_format(cryptainer_filepath) -> str:
-    """WA-CBOR for a filename (without temporary suffix) ending with ".cbor" in any letter case, else Extended JSON
-    (".crypt.json", legacy ".crypt", and ad-hoc names without these suffixes)."""
+    """Flightbox file for a filename (without temporary suffix) ending with ".flightbox" in any letter case,
+    WA-CBOR for one ending with ".cbor", else Extended JSON (".crypt.json", legacy ".crypt", and ad-hoc names
+    without these suffixes)."""
     extension = get_recognized_extension(_get_final_cryptainer_filename(cryptainer_filepath))
+    if extension == FLIGHTBOX_FILE_EXTENSION:
+        return FLIGHTBOX_FILE_FORMAT
     if extension in (".cbor", ".crypt.cbor"):
         return DocumentFormat.CBOR
     return DocumentFormat.JSON
+
+
+def _is_flightbox_filename(cryptainer_filepath) -> bool:
+    """Whether a filename (without temporary suffix) ends with ".flightbox", in any letter case."""
+    return get_recognized_extension(_get_final_cryptainer_filename(cryptainer_filepath)) == FLIGHTBOX_FILE_EXTENSION
+
+
+def _is_flightbox_file(cryptainer_filepath: Path) -> bool:
+    """Whether a file is read as a flightbox file: by its name, or by its label when its name (without temporary
+    suffix) has no recognized extension."""
+    if _is_flightbox_filename(cryptainer_filepath):
+        return True
+    if get_recognized_extension(_get_final_cryptainer_filename(cryptainer_filepath)):
+        return False  # Document extensions decide the format, and document reading refuses flightbox content
+    with open(cryptainer_filepath, "rb") as stream:
+        return is_flightbox_file_content(stream.read(len(FLIGHTBOX_FILE_LABEL)))
+
+
+def _add_flightbox_findings_to_report(cryptainer_filepath: Path, findings, operation_report) -> None:
+    from wacryptolib.cryptainer import DecryptionErrorType  # LAZY import, since the decryptor is imported later
+
+    for finding in findings:  # Same criticity values in both
+        operation_report.add_entry(
+            entry_type=DecryptionErrorType.FLIGHTBOX_FILE_ERROR,
+            entry_message="Flightbox file '%s', at offset %d: %s"
+            % (cryptainer_filepath.name, finding.offset, finding.message),
+            entry_criticity=finding.criticity,
+        )
 
 
 # FIXME handle "overwrite" argument to prevent
 def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, offload_payload_ciphertext=True) -> None:
     """Dump a cryptainer to a file path, overwriting it if existing.
 
-    The cryptainer is written in WA-CBOR if the filename, without its potential temporary suffix "~", ends with
-    ".cbor" (in any letter case), else in Extended JSON; it is written at the exact path given.
+    The cryptainer is written as a flightbox file if the filename, without its potential temporary suffix "~", ends
+    with ".flightbox", in WA-CBOR if it ends with ".cbor" (both in any letter case), else in Extended JSON; it is
+    written at the exact path given.
 
     If `offload_payload_ciphertext`, actual encrypted payload is dumped to a separate bytes file nearby the cryptainer.
 
     The payload file is written first, so that a cryptainer file never points to a missing or partial payload.
     If a write fails, the partial file and the payload file just written are deleted; but this is not an atomic
     replacement, so cryptainer files overwritten until then are lost.
+
+    A flightbox file holds its ciphertext, so `offload_payload_ciphertext` has no effect on it: the cryptainer must
+    be FINISHED and hold an inline ciphertext, and it is written as a temporary file, renamed once complete (see
+    `write_flightbox_file()`), so that a failure leaves an existing file untouched.
     """
     cryptainer_filepath = Path(cryptainer_filepath)
     cryptainer_file_format = _get_written_cryptainer_file_format(cryptainer_filepath)
+    if cryptainer_file_format == FLIGHTBOX_FILE_FORMAT:
+        write_flightbox_file(
+            cryptainer_filepath, cryptainer, payload_ciphertext=_get_cryptainer_inline_ciphertext_value(cryptainer)
+        )
+        return
     if offload_payload_ciphertext:
         payload_ciphertext = _get_cryptainer_inline_ciphertext_value(cryptainer)
         cryptainer = cryptainer.copy()  # Shallow copy, since we DO NOT touch original dict here!
@@ -86,16 +129,36 @@ def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, o
         raise
 
 
-def load_cryptainer_from_filesystem(cryptainer_filepath: Path, include_payload_ciphertext=True) -> dict:
+def load_cryptainer_from_filesystem(
+    cryptainer_filepath: Path, include_payload_ciphertext=True, operation_report=None
+) -> dict:
     """Load a cryptainer from a file path, potentially loading its offloaded ciphertext from a separate nearby bytes file.
 
     The cryptainer is read in the format given by the extension of its filename, without its potential temporary
-    suffix "~" (Extended JSON for ".crypt.json" and legacy ".crypt", WA-CBOR for ".crypt.cbor", in any letter case),
-    else in the format detected from its content.
+    suffix "~" (Extended JSON for ".crypt.json" and legacy ".crypt", WA-CBOR for ".crypt.cbor", flightbox file for
+    ".flightbox", in any letter case), else in the format detected from its content (flightbox files being
+    recognized by their label).
+
+    A flightbox file gives its last complete document, with the ciphertext of its chunks. Its findings (damaged
+    items, inconsistent documents...) are always logged, and also added to the `operation_report` if one is given,
+    with the entry type FLIGHTBOX_FILE_ERROR.
 
     Field `payload_ciphertext` is only present in result dict if `include_payload_ciphertext` is True.
     """
     cryptainer_filepath = Path(cryptainer_filepath)
+    if _is_flightbox_file(cryptainer_filepath):
+        content = read_flightbox_file(cryptainer_filepath, include_payload_ciphertext=include_payload_ciphertext)
+        if operation_report is not None:
+            _add_flightbox_findings_to_report(cryptainer_filepath, content.findings, operation_report)
+        cryptainer = content.cryptainer
+        if include_payload_ciphertext:
+            cryptainer["payload_ciphertext_struct"] = dict(
+                ciphertext_location=PAYLOAD_CIPHERTEXT_LOCATIONS.INLINE, ciphertext_value=content.payload_ciphertext
+            )
+        else:
+            del cryptainer["payload_ciphertext_struct"]  # Same as for other cryptainers
+        return cryptainer
+
     cryptainer_bytes = cryptainer_filepath.read_bytes()
     cryptainer = load_from_document_bytes(
         cryptainer_bytes, filename=_get_final_cryptainer_filename(cryptainer_filepath)
@@ -120,8 +183,12 @@ def load_cryptainer_from_filesystem(cryptainer_filepath: Path, include_payload_c
 
 
 def delete_cryptainer_from_filesystem(cryptainer_filepath):
-    """Delete a cryptainer file and its potential offloaded payload file."""
+    """Delete a cryptainer file and its potential offloaded payload file.
+
+    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is left untouched."""
     os.remove(cryptainer_filepath)  # TODO - additional retries if file access error?
+    if _is_flightbox_filename(cryptainer_filepath):
+        return
     offloaded_file_path = _get_offloaded_file_path(cryptainer_filepath)
     if offloaded_file_path.exists():
         # We don't care about OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER here, we go the quick way
@@ -129,8 +196,13 @@ def delete_cryptainer_from_filesystem(cryptainer_filepath):
 
 
 def get_cryptainer_size_on_filesystem(cryptainer_filepath):
-    """Return the total size in bytes occupied by a cryptainer and its potential offloaded payload file."""
+    """Return the total size in bytes occupied by a cryptainer and its potential offloaded payload file.
+
+    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is not counted."""
+    cryptainer_filepath = Path(cryptainer_filepath)
     size = cryptainer_filepath.stat().st_size  # FIXME - Might fail if file got deleted concurrently
+    if _is_flightbox_filename(cryptainer_filepath):
+        return size
     offloaded_file_path = _get_offloaded_file_path(cryptainer_filepath)
     if offloaded_file_path.exists():
         # We don't care about OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER here, we go the quick way

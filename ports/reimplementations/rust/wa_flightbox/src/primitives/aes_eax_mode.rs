@@ -102,8 +102,13 @@ impl<A: Aes256Encryptor> AesEaxEncryption<A> {
     }
 
     pub(crate) fn finish(&mut self) -> Result<[u8; AEAD_TAG_SIZE]> {
-        let ciphertext_omac = self.ciphertext_omac.take().ok_or(crate::error::ErrorKind::WrongState)?;
-        let mut tag = ciphertext_omac.finish(&mut self.aes)?;
+        let ciphertext_omac = self
+            .ciphertext_omac
+            .as_mut()
+            .ok_or(crate::error::ErrorKind::WrongState)?;
+        let result = ciphertext_omac.finish(&mut self.aes);
+        self.ciphertext_omac = None; // Dropped in place, hence wiped, which Option::take() would not do
+        let mut tag = result?;
         for (tag_byte, omac_byte) in tag.iter_mut().zip(self.nonce_and_header_omacs.iter()) {
             *tag_byte ^= omac_byte;
         }

@@ -137,7 +137,9 @@ impl AesCmac {
         Ok(())
     }
 
-    pub(crate) fn finish<A: Aes256Encryptor>(mut self, aes: &mut A) -> Result<[u8; AES_CMAC_SIZE]> {
+    /// The MAC. The context, not to be used again, is borrowed rather than consumed: moved out of its place, it would
+    /// leave a copy of its subkeys there that no Drop wipes.
+    pub(crate) fn finish<A: Aes256Encryptor>(&mut self, aes: &mut A) -> Result<[u8; AES_CMAC_SIZE]> {
         // The subkey is borrowed, not copied, and the final block is built in place, so that both are wiped with
         // the context
         let subkey = if self.pending_length == AES_BLOCK_SIZE {

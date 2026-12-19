@@ -10,8 +10,8 @@
 use zeroize::Zeroize;
 
 use crate::crypto_backend::{
-    AEAD_TAG_SIZE, AES_BLOCK_SIZE, Aes256Encryptor, CHACHA20_POLY1305_NONCE_SIZE, ChaCha20Poly1305Encryptor,
-    CryptoBackend,
+    AEAD_TAG_SIZE, AES_BLOCK_SIZE, Aes256Encryptor, CHACHA20_POLY1305_KEY_SIZE, CHACHA20_POLY1305_NONCE_SIZE,
+    ChaCha20Poly1305Encryptor, CryptoBackend,
 };
 use crate::encoding::value_tree::{Map, Value};
 use crate::error::{Error, ErrorKind, Result};
@@ -115,8 +115,19 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
                 result.map(|()| (AES_BLOCK_SIZE, None))
             }
             Self::AesEax(encryption) => Ok((0, Some(encryption.finish()?))),
-            Self::ChaCha20Poly1305(encryptor) => {
-                Ok((0, Some(encryptor.take().ok_or(ErrorKind::WrongState)?.finish()?)))
+            Self::ChaCha20Poly1305(slot) => {
+                let encryptor = slot.as_mut().ok_or(ErrorKind::WrongState)?;
+                // The backend consumes the encryptor, and a value moved out leaves its bytes behind, key included,
+                // where no Drop wipes them: an encryptor of a zero key is written over them, rather than
+                // Option::take(), which may write no more than the discriminant
+                let keyless_encryptor = B::ChaCha20Poly1305::new(
+                    &[0; CHACHA20_POLY1305_KEY_SIZE],
+                    &[0; CHACHA20_POLY1305_NONCE_SIZE],
+                    &[],
+                )?;
+                let finishing_encryptor = core::mem::replace(encryptor, keyless_encryptor);
+                *slot = None;
+                Ok((0, Some(finishing_encryptor.finish()?)))
             }
         }
     }

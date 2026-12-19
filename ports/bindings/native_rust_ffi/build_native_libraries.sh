@@ -251,8 +251,12 @@ stage_workspace() {
     mkdir -p "$STAGED_WORKSPACE_DIRECTORY/reimplementations/rust" "$STAGED_WORKSPACE_DIRECTORY/bindings/native_rust_ffi"
     (cd "$REPOSITORY_ROOT/ports/reimplementations/rust" && tar --exclude=./target --exclude=./fuzz/target -cf - .) |
         (cd "$STAGED_WORKSPACE_DIRECTORY/reimplementations/rust" && tar -xf -)
-    (cd "$SCRIPT_DIRECTORY" && tar --exclude=./target --exclude=./build --exclude=./Cargo.toml --exclude=./Cargo.lock \
-        -cf - .) | (cd "$STAGED_WORKSPACE_DIRECTORY/bindings/native_rust_ffi" && tar -xf -)
+    (cd "$SCRIPT_DIRECTORY" && tar --exclude=./target --exclude=./build -cf - .) |
+        (cd "$STAGED_WORKSPACE_DIRECTORY/bindings/native_rust_ffi" && tar -xf -)
+    # The manifest and lockfile of the workspace root are removed after the copy, not excluded from it: the tar of macOS
+    # (bsdtar) matches --exclude=./Cargo.toml at any depth, and would drop the manifest of the crate too
+    rm "$STAGED_WORKSPACE_DIRECTORY/bindings/native_rust_ffi/Cargo.toml" \
+        "$STAGED_WORKSPACE_DIRECTORY/bindings/native_rust_ffi/Cargo.lock"
     cp "$SCRIPT_DIRECTORY/Cargo.lock" "$SCRIPT_DIRECTORY/rust-toolchain.toml" "$STAGED_WORKSPACE_DIRECTORY/"
     # The sed expressions are POSIX basic ones, and the exclusion is added by awk, for the sed of macOS
     sed -e 's#"\.\./\.\./reimplementations/#"reimplementations/#' \
@@ -291,11 +295,15 @@ features_of_variant() {
     esac
 }
 
+# cargo_build TARGET FEATURES VARIANT RUSTFLAGS [CRATE_TYPE] ; every crate type of the manifest, or CRATE_TYPE alone.
+# Cargo drops the LTO of the release profile when an rlib is among the crate types, as in the manifest.
 cargo_build() {
-    local target="$1" features="$2" variant="$3" rustflags="$4"
-    echo "== cargo build --release --target $target --features $features"
+    local target="$1" features="$2" variant="$3" rustflags="$4" crate_type="${5:-}" subcommand=build
+    [ -n "$crate_type" ] && subcommand=rustc
+    echo "== cargo $subcommand --release --target $target --features $features${crate_type:+ --crate-type $crate_type}"
     (cd "$STAGED_WORKSPACE_DIRECTORY" && RUSTFLAGS="$rustflags" CARGO_TARGET_DIR="$(native_path "$NATIVE_BUILD_DIRECTORY/native-$variant")" \
-        "$CARGO" build --release --locked -p wa_flightbox_ffi --target "$target" --features "$features")
+        "$CARGO" "$subcommand" --release --locked -p wa_flightbox_ffi --target "$target" --features "$features" \
+        ${crate_type:+--crate-type "$crate_type"})
 }
 
 target_output() {
@@ -360,11 +368,16 @@ build_desktop() {
     if [ "$HOST_OPERATING_SYSTEM" = macos ]; then
         local target slices=()
         for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET_VERSION" \
-                cargo_build "$target" "$features" "$variant" "$(reproducibility_rustflags)"
+            # Stripped below by the strip of Xcode: a dylib stripped by rustc 1.96.1 has a misaligned string table,
+            # which the dyld of macOS 27 refuses to load. The install name is set, rustc recording the absolute path of
+            # its output otherwise
+            MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET_VERSION" CARGO_PROFILE_RELEASE_STRIP=none \
+                cargo_build "$target" "$features" "$variant" \
+                "-C link-arg=-Wl,-install_name,@rpath/$file_name $(reproducibility_rustflags)"
             slices+=("$(target_output "$variant" "$target" "$file_name")")
         done
         lipo -create "${slices[@]}" -output "$output_directory/desktop/$platform/$file_name"
+        strip -x "$output_directory/desktop/$platform/$file_name"
     else
         cargo_build "$host_target" "$features" "$variant" "$(reproducibility_rustflags)"
         cp "$(target_output "$variant" "$host_target" "$file_name")" "$output_directory/desktop/$platform/"
@@ -378,10 +391,12 @@ build_apple() {
     [ "$HOST_OPERATING_SYSTEM" = macos ] || fail "the Apple static libraries are built on macOS only"
     local features target
     features="$(features_of_variant c-abi "$variant")"
+    # The static library alone, for LTO: the crate and its dependencies are then one object, which the minimum OS check
+    # of build_xcframework.sh relies on, and the archive is about a third of its size without LTO
     for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
         IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET_VERSION" \
             MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET_VERSION" \
-            cargo_build "$target" "$features" "$variant" "$(reproducibility_rustflags)"
+            cargo_build "$target" "$features" "$variant" "$(reproducibility_rustflags)" staticlib
     done
     local library=libwa_flightbox_ffi.a
     mkdir -p "$output_directory/apple/ios-arm64" "$output_directory/apple/ios-arm64_x86_64-simulator" \

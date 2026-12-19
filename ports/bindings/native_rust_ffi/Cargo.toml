@@ -44,3 +44,9 @@ lto = true
 codegen-units = 1
 panic = "unwind"
 strip = "symbols"
+
+# Build scripts and procedural macros, which run on the build host and are never shipped, are not stripped: once stripped
+# by rustc 1.96.1, a procedural macro has a misaligned string table that the dyld of macOS 27 refuses to load, and the
+# x86_64 Apple targets then fail with "can't find crate for `curve25519_dalek_derive`"
+[profile.release.build-override]
+strip = false

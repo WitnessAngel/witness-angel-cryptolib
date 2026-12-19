@@ -16,10 +16,10 @@ pool by `scripts/flightbox/export_device_profile.py`.
 
 | Part | State |
 |---|---|
-| Swift sources, tests, trap lint | built and tested on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
-| `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | written, never run: no macOS host was available (2026-11-23); only the minimum OS check was run, off a Mac |
-| `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | never run |
-| `PrivacyInfo.xcprivacy` | written from a symbol audit of static libraries built off a Mac and never linked (`audit_required_reason_apis.py`); never checked by Xcode's privacy report |
+| Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
+| `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | built with Xcode 27.3, release and test-support; fails as it must on a missing slice and on another minimum OS |
+| `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. Not run on a physical iPhone |
+| `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report not generated yet |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
 
@@ -115,9 +115,9 @@ bash ports/bindings/swift/build_and_test_swift_bindings.sh
 ```
 
 On Linux the package uses `Sources/CWAFlightboxFFI/module.modulemap` over the committed header and links the
-test-support static library that the script copies to `build/native/linux/test-support/`. On macOS it would use the
+test-support static library that the script copies to `build/native/linux/test-support/`. On macOS it uses the
 XCFrameworks of `build_xcframework.sh` (`build/xcframework/{release,test-support}/CWAFlightboxFFI.xcframework`),
-`WA_FLIGHTBOX_FFI_VARIANT` choosing which one `Package.swift` declares; this path has never been run.
+`WA_FLIGHTBOX_FFI_VARIANT` choosing which one `Package.swift` declares.
 
 The decryption check of the outputs, from the repository root, after a run of the script:
 
@@ -154,21 +154,27 @@ of required reason API"):
   `statfs`, `getattrlist` or `mach_absolute_time` is referenced, and the Swift sources use no user defaults, disk
   space, keyboard or file date API (the file helper uses `open`, `FileHandle` and `FileManager.removeItem`).
 
-The limits of this audit, which Xcode's report is to settle:
+The audit was run again on macOS 27.3 on 2026-12-19, on the libraries of `build_xcframework.sh`, with the same result
+(60 to 64 system symbols per target, `fstat` the only hit), and completed with a linked app: a minimal SwiftUI app using
+the package, archived by `xcodebuild archive` for arm64 iOS (Xcode 27.3, Release, unsigned).
 
-- the libraries were not linked: the archives hold the whole standard library, of which the linker keeps only what
-  is used, and what the system frameworks pull in is unknown; the Swift sources were only searched for names, not
-  compiled for an Apple platform;
-- the call site of `fstat` was not traced (the crate is built with LTO into one object): the reason `C617.1` rests
-  on the files the standard library inspects being the app's own executable;
-- `clock_gettime` is what the standard library uses for `Instant`. Apple's list names `mach_absolute_time` for the
-  system boot time category, not `clock_gettime`, and the manifest declares no boot time reason; if Xcode's report
-  flags it, reason `35F9.1` (measuring time elapsed within the app) is to be added;
+- The executable imports one symbol of Apple's list, `fstat`, and `clock_gettime`, which the list does not name.
+- `fstat` has one call site. The debug symbols give `std::fs::File::metadata`, called by `mmap` in
+  `std::backtrace_rs::symbolize::gimli`: the panic backtrace code, which maps the images of the process and their debug
+  files. This is the use that the manifest declares.
+- `PrivacyInfo.xcprivacy` is in the app, in `WAFlightbox_WAFlightbox.bundle`.
+
+The limits that stay:
+
+- Xcode's privacy report of the archive was not generated: only the Organizer window makes it, not a command;
+- `C617.1` covers files of the app's containers; whether Apple counts the app's own bundle among them is not verified;
+- `clock_gettime` is what the standard library uses for `Instant`. If Apple ever counts it as the system boot time
+  category, reason `35F9.1` (measuring time elapsed within the app) is to be added;
 - the list changes, and the script holds the list as read on 2026-12-08.
 
-To do on a Mac: build the XCFramework, archive an app that links the package, and read Xcode's privacy report
-(Product, Archive, Generate Privacy Report), which must list no category beyond the one declared; then run the audit
-again on the libraries of the build:
+To do: archive an app that links the package, open it in the Organizer (Window, Organizer, then Generate Privacy Report
+in the context menu of the archive), and compare the report with the manifest. To run the audit again on the libraries of
+a build (`rustup component add llvm-tools` gives `llvm-nm`; fat libraries are split with `lipo -thin` first):
 
 ```sh
 python -I ports/bindings/swift/audit_required_reason_apis.py --nm "$(rustc --print sysroot)/lib/rustlib/<host>/bin/llvm-nm"     path/to/libwa_flightbox_ffi.a ...

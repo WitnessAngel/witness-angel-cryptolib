@@ -10,7 +10,7 @@ port, reimplementations and bindings.
 |---|---|---|---|
 | TypeScript (browsers, Node.js, Deno, Bun) | [`typescript/`](typescript/README.md) | the Rust library compiled to WebAssembly (`wasm32-unknown-unknown`, `wasm-bindgen`) | implemented (OpenSpec change `add-typescript-flightbox-wasm-bindings`, archived as `openspec/changes/archive/2026-12-10-add-typescript-flightbox-wasm-bindings`; main specs `rust-flightbox-wasm` and `typescript-flightbox-bindings`) |
 | Java and Kotlin (Android, desktop and server JVMs) | [`java/`](java/README.md), over [`native_rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Java wrapper over the JNI edge of a native library over the Rust library, packaged as an Android archive and a JAR with desktop natives | built and tested on Windows x86_64 and Linux x86_64 (WSL), on Android emulators (API 24, API 36 with 16 KB pages) and on one arm64 phone (Fairphone FP3, Android 13); macOS and linux-aarch64 not run (OpenSpec change `add-java-swift-flightbox-bindings`) |
-| Swift (iOS, macOS) | [`swift/`](swift/README.md), over [`native_rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Swift layer over the C ABI of `native_rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux; the Apple packaging and the macOS and iOS tests are written but have never been run (OpenSpec change `add-java-swift-flightbox-bindings`) |
+| Swift (iOS, macOS) | [`swift/`](swift/README.md), over [`native_rust_ffi/`](#the-native-layer-of-the-java-and-swift-bindings) | a Swift layer over the C ABI of `native_rust_ffi/`, packaged as an XCFramework and a Swift package | built and tested on Linux, on macOS 27.3 (arm64) and on an iOS 26.5 simulator, and linked for arm64 iOS devices; not run on a physical iPhone (OpenSpec change `add-java-swift-flightbox-bindings`) |
 
 The encryptor specification describes each binding in its subsection "Bindings over the Rust library"
 (`docs/flightbox_specifications/flightbox_encryptor_specification.md`).
@@ -149,13 +149,13 @@ modules, each block stating why it is sound (tests may use `unsafe`).
 `native_rust_ffi/build_native_libraries.sh`, from Git Bash on Windows, Linux or macOS, builds the JNI library for the
 Android ABIs `arm64-v8a`, `armeabi-v7a` and `x86_64` (NDK r30, API level 24, 16 KB page alignment) and for the
 desktop host, plus on macOS the C ABI static libraries of the iOS device, iOS simulator and macOS slices (iOS 15,
-macOS 12; the Apple build path, with the Apple release check, never run: no macOS host). Each in a release and a
+macOS 12), run on macOS 27.3 with Xcode 27.3. Each in a release and a
 test-support variant; release libraries must pass the release check, and the 64-bit Android libraries the alignment
 check. The libraries are built from a staged copy of the sources, so that they do not depend on the directory of the
-checkout; `check-reproducibility` compares two builds made from two directories (`--apple` for the Apple libraries:
-never run). `build_native_libraries.sh --help` lists the options.
+checkout; `check-reproducibility` compares two builds made from two directories (`--apple` for the Apple libraries,
+which are identical). `build_native_libraries.sh --help` lists the options.
 
-Stripped library sizes in release and test-support variants, measured on 2026-12-09 for the Android and Windows libraries and on 2026-12-10 for Linux (Rust 1.96.1, `opt-level = 3`, LTO, one codegen unit; the release profile used `opt-level = "s"` until then, whose figures of 2026-11-23 are given in the last column):
+Stripped library sizes in release and test-support variants, measured on 2026-12-09 for the Android and Windows libraries, on 2026-12-10 for Linux and on 2026-12-19 for macOS and the Apple slices (Rust 1.96.1, `opt-level = 3`, LTO, one codegen unit; the release profile used `opt-level = "s"` until then, whose figures of 2026-11-23 are given in the last column):
 
 | Library | Release | Test-support | Release at `opt-level = "s"` |
 |---|---|---|---|
@@ -164,26 +164,33 @@ Stripped library sizes in release and test-support variants, measured on 2026-12
 | Android `x86_64` | 978,880 bytes | 998,752 bytes | 876,624 bytes |
 | Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 793,088 bytes | 821,760 bytes | 653,824 bytes |
 | Desktop `linux-x86_64` (WSL, Ubuntu 24.04, built 2026-12-10) | 953,384 bytes | 973,176 bytes | 855,904 bytes (test-support 874,168) |
-| Apple `aarch64-apple-ios`, static archive built off a Mac, never linked | not measured at `opt-level = 3` | not measured at `opt-level = 3` | 6,036,296 bytes (`__text` of the crate object: 328,960); test-support 6,042,176 bytes |
-| Apple `aarch64-apple-ios-sim`, same | not measured at `opt-level = 3` | not measured at `opt-level = 3` | 6,022,872 bytes (327,788); test-support 6,028,712 bytes |
-| Apple `x86_64-apple-ios`, same | not measured at `opt-level = 3` | not measured at `opt-level = 3` | 5,938,528 bytes (412,332); test-support 5,943,672 bytes |
-| Apple `aarch64-apple-darwin`, same | not measured at `opt-level = 3` | not measured at `opt-level = 3` | 5,966,984 bytes (314,716); test-support 5,972,776 bytes |
-| Apple `x86_64-apple-darwin`, same | not measured at `opt-level = 3` | not measured at `opt-level = 3` | 5,996,152 bytes (412,642); test-support 6,001,504 bytes |
+| Apple `aarch64-apple-ios`, static archive | 6,201,232 bytes (`__text` of the crate object: 437,668) | 6,207,552 bytes | 6,036,296 bytes (`__text` of the crate object: 328,960); test-support 6,042,176 bytes |
+| Apple `aarch64-apple-ios-sim`, static archive | 6,188,656 bytes (`__text` of the crate object: 436,532) | 6,194,912 bytes | 6,022,872 bytes (327,788); test-support 6,028,712 bytes |
+| Apple `x86_64-apple-ios`, static archive | 6,127,312 bytes (`__text` of the crate object: 541,016) | 6,133,120 bytes | 5,938,528 bytes (412,332); test-support 5,943,672 bytes |
+| Apple `aarch64-apple-darwin`, static archive | 6,136,120 bytes (`__text` of the crate object: 427,592) | 6,142,368 bytes | 5,966,984 bytes (314,716); test-support 5,972,776 bytes |
+| Apple `x86_64-apple-darwin`, static archive | 6,181,464 bytes (`__text` of the crate object: 541,032) | 6,187,472 bytes | 5,996,152 bytes (412,642); test-support 6,001,504 bytes |
+| Apple slice `ios-arm64` | 6,201,232 bytes | 6,207,552 bytes | |
+| Apple slice `ios-arm64_x86_64-simulator` | 12,316,016 bytes | 12,328,080 bytes | |
+| Apple slice `macos-arm64_x86_64` | 12,317,632 bytes | 12,329,888 bytes | |
+| Desktop `macos` (universal arm64 and x86_64 dylib) | 1,650,104 bytes | 1,699,544 bytes | |
 | C library, Android `arm64-v8a`, for comparison | 189,960 bytes | | |
 
-The Android libraries grew by 11 to 12 %, the Windows DLL by 21 % (653,824 to 793,088 bytes). The Linux library, built in WSL on 2026-12-10, grew by 11.4 % (855,904 to 953,384 bytes). The Apple figures are those measured at `opt-level = "s"` and are not re-measured: the archives were built on another day, and are to be rebuilt with the new profile.
+The Android libraries grew by 11 to 12 %, the Windows DLL by 21 % (653,824 to 793,088 bytes). The Linux library, built in WSL on 2026-12-10, grew by 11.4 % (855,904 to 953,384 bytes). The `__text` of the Apple crate objects grew by 31 to 36 %, the archives by 3 % only, most of them being the standard library. The Android, Windows and Linux figures predate the key wiping fix of 2026-12-19 in the Rust library (`design.md`, "Implementation notes of the macOS run"), which these libraries contain too.
 
 The C library figure is a stripped shared library of `ports/reimplementations/c-language/` with Mbed TLS 3.6.8 and
 mlkem-native (`MinSizeRel`), without JNI glue or operating-system hooks.
 
-The Apple figures are not those of a macOS build: the static libraries were built on Windows
-(`cargo rustc -p wa_flightbox_ffi --release --locked --target ... --features c-abi --crate-type staticlib`,
-`IPHONEOS_DEPLOYMENT_TARGET=15.0`, `MACOSX_DEPLOYMENT_TARGET=12.0`, as in
-[`swift/README.md`](swift/README.md#privacy-manifest)) and never linked into an app. An archive is not stripped and
-holds the whole standard library and `compiler_builtins`, of which the linker keeps only what is used; the `__text`
-section of the object of the crate, measured with `llvm-size`, is closer to the code added to an app. The XCFramework
-slices merge two of these with `lipo` for the simulator and for macOS (never run: no macOS host). The size added to an
-app is to be measured on macOS (`design.md`, "Implementation notes of the Swift layer"; tasks 3.9 and 5.7).
+The Apple archives at `opt-level = 3` are those of `build_native_libraries.sh --apple`, the figures per target being
+those of the merged slices split with `lipo -thin`. Those at `opt-level = "s"` were built on Windows with the same
+`--crate-type staticlib`. An archive is not stripped and holds the whole standard library and `compiler_builtins`, of
+which the linker keeps only what is used; the `__text` section of the object of the crate, measured with `llvm-size`, is
+closer to the code added to an app. A minimal SwiftUI app linking the package for arm64 iOS has an executable of 677,176
+bytes, 493,884 of them in `__text` (Release archive, unsigned).
+
+Cargo drops LTO when an `rlib` is among the crate types, as in the manifest of `wa_flightbox_ffi`. The Apple libraries
+are therefore built with `cargo rustc --crate-type staticlib`. The JNI libraries are still built with every crate type. The
+macOS one has no LTO, whatever the table caption says (765,344 bytes for arm64, 731,840 with LTO); the others are built
+by the same command and were not checked.
 
 ### Checks
 

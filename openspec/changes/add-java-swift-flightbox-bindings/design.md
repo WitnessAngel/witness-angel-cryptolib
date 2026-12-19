@@ -472,7 +472,7 @@ The CLI's extra rules belong to the Java host tool, not to the wrapper: forced r
 
 **Size and reproducibility:**
 - **Binary size** was estimated at 0.5 to 1 MB per Android ABI with `opt-level = "s"` (the release profile now uses `opt-level = 3`, see "Task 4.12"), LTO, one codegen unit and `strip`. The Rust change's footprint figures cover the core on Cortex-M only. Task 3.9 measured 0.50 to 0.84 MiB per Android ABI at `"s"`, and 0.57 to 0.93 MiB at `opt-level = 3`, against 0.18 MiB for a C library build on `arm64-v8a` (Implementation notes, and the table in `ports/bindings/README.md`).
-- **Reproducible builds.** The toolchains are pinned (`rust-toolchain.toml`, the NDK version, the Xcode version in CI), with `--remap-path-prefix` for the workspace and the cargo home, `SOURCE_DATE_EPOCH` and `codegen-units = 1`. The spec requires reproducible native libraries, not reproducible AARs, JARs or XCFrameworks, whose archive metadata depend on Gradle and Xcode. Whether rustc's `ar` archives are deterministic on Apple targets is **(unverified: no macOS host was available on 2026-11-23)**; task 3.10 checks it with a double build. The build script builds from a staged copy of the sources, since `--remap-path-prefix` alone left the Android libraries dependent on the checkout directory (Implementation notes).
+- **Reproducible builds.** The toolchains are pinned (`rust-toolchain.toml`, the NDK version, the Xcode version in CI), with `--remap-path-prefix` for the workspace and the cargo home, `SOURCE_DATE_EPOCH` and `codegen-units = 1`. The spec requires reproducible native libraries, not reproducible AARs, JARs or XCFrameworks, whose archive metadata depend on Gradle and Xcode. rustc's `ar` archives are deterministic on Apple targets **(checked 2026-12-19 on macOS by the double build of task 3.10)**. The build script builds from a staged copy of the sources, since `--remap-path-prefix` alone left the Android libraries dependent on the checkout directory (Implementation notes).
 
 ### D16. Tests, golden cases, and the Java host tools in the interop suite
 
@@ -618,7 +618,7 @@ These notes cover tasks 1.1 to 3.11: the crate `wa_flightbox_ffi` in `ports/bind
 **Task 1.2.** Each fact that was checked carries its source in place, marked **(checked 2026-11-23)**: in Context, D3, D10, D15, D16 and D17. The marks that remain, each with its reason:
 - whether Kotlin reads JSpecify annotations from a `compileOnly` dependency: no documentation states it; task 4.15 can settle it;
 - whether `std` or the file helper use `stat` or file timestamps (D15, privacy manifest): checked off a Mac by task 5.6 (`fstat` through `std`), to be checked again on an Xcode build;
-- whether Apple static archives are deterministic (D15): no macOS host was available, so task 3.10 stays open for them;
+- whether Apple static archives are deterministic (D15): checked on 2026-12-19, they are (see the implementation notes of the macOS run);
 - the JVM start-up estimate (D16): task 6.4 measures it;
 - the legal readings of D18: they are questions for the author.
 
@@ -954,6 +954,36 @@ That run stays just below the 15 minutes of D16, on a fast desktop machine. In `
 - The decryption check reads one `manifest.json` per directory, and the Gradle test tasks write one directory each (`jvm-test`, `jvm-testOnJdk25`, `jvm-testWithReleaseLibrary`, `jvm-kotlin-usage-check`), so the tox environment runs it once per directory.
 - The script empties `binding_outputs` before Gradle runs; the test tasks therefore declare their directory as an output, without which a second run with unchanged inputs would find them up to date and write nothing. Checked with `:kotlin-usage-check:test`: up to date while its directory exists, run again once it is deleted.
 - `tox -e java_flightbox` passed on Windows (2026-12-09), in Git Bash with tox 4 provisioned by `uvx`, the header check run with cbindgen 0.29.4, and the two C builds of `WA_C_BUILD_ROOT`: the four directories of outputs decrypted, and 2215 passed and 253 skipped in the golden cases and the interop suite. That run took about 14 hours of wall time, over a night, while the first run took 1092 s, and no driver call reached its 600 s timeout, so the machine was most likely suspended; the first run gives the duration. Linux was not tried: WSL has no JDK here.
+
+### Implementation notes of the macOS run (2026-12-19)
+
+These notes cover the Apple parts of tasks 3.6, 3.9, 3.10, group 5 and 7.2, run for the first time on a Mac: macOS 27.3 (arm64), Xcode 27.3 (Apple Swift 6.4.4), Rust 1.96.1, the iOS 26.5 simulator. They replace what the notes above mark as never run or unverified on Apple platforms.
+
+**A key left in released memory (defect of the Rust library, fixed).**
+- `secret_wiping_on_release` failed on arm64 macOS: after finalization, a released block held the first 16 bytes of a payload key, in both document formats, inline and offloaded.
+- `SymmetricCipherStream::finish` took the ChaCha20-Poly1305 state out of its slot with `Option::take()`. The state moved out was wiped, but its bytes stayed in the slot, in the node vector of the pipeline, released without being wiped. `AesEaxEncryption::finish` did the same with its CMAC state, which holds the subkeys.
+- The defect is not specific to Apple: what `take()` leaves depends on the layout chosen by the compiler. An isolated probe found the key left on x86_64 as well, where the test passes. The arm64 Android library is compiled from the same code and was not checked.
+- The fix: the CMAC is finished in place and dropped in place; the ChaCha20-Poly1305 state, which the backend interface consumes, is replaced by one of a zero key. Neither the backend interface nor any output changes.
+- `allocator_robustness` of the Rust library passed on the defective code on arm64, so only the test of the FFI crate sees it, and only on arm64. The moved states still pass through the stack, unwiped, as before.
+
+**D15: what the build scripts needed on macOS.**
+- *Staged copy.* The tar of macOS (bsdtar) matches `--exclude=./Cargo.toml` at any depth, and dropped the manifest of the crate. The two root files are now removed after the copy. `build_and_test_typescript_bindings.sh` has the same exclusions and was not run here.
+- *Stripping.* The dyld of macOS 27 refuses the dylibs that rustc 1.96.1 strips ("mis-aligned LINKEDIT string pool"). The procedural macro `curve25519_dalek_derive` could not be loaded, which broke the x86_64 targets: the release profile no longer strips host artifacts (`build-override`). The JNI dylib could not be loaded either: it is now built unstripped, then stripped by the `strip` of Xcode.
+- *LTO.* Cargo drops LTO when an `rlib` is among the crate types, so the first archive had one object per crate (20.9 MB for `ios-arm64`) and failed the minimum OS check. The Apple libraries are built with `cargo rustc --crate-type staticlib`, as in the audit of task 5.6: 6.2 MB and one object. The JNI libraries are still built with every crate type: cargo passes no `-C lto` for the macOS one, contrary to D15, and the same command builds those of the other platforms, not checked here. Changing it is left to the author, since it would change the Android libraries already tested.
+- *Install name.* rustc recorded the absolute output path in the JNI dylib. It is now `@rpath/libwa_flightbox_ffi.dylib`.
+
+**Task 3.10.** `check-reproducibility --apple` passed, with no change needed for the archives: rustc writes zero timestamps, UIDs and GIDs, and no path of the machine is in them. The SHA-256 digests begin with `38f87af0ef6c99c7` (ios-arm64), `c447f30030e6ea63` (simulator) and `f54131c534ce1234` (macos), with `SOURCE_DATE_EPOCH=1797238590`. The desktop dylib differed until its install name was set, then was identical (`c600777ff91a34a5`).
+
+**Task 5.1.** `vtool -show-build` answers "file is not mach-o" on an archive; on the object of the crate, extracted, it shows iOS 15.0, as `otool -l` does. The script failed with each of the three slices missing, with an iOS slice built for 16.0 and with a macOS slice built for 13.0, and passed on the real slices.
+
+**The decryption step** failed outside tox: three self-tests of the pytest check need the Rust command-line tool, which nothing named. The script now builds it, unless `WA_RUST_ENCRYPT_FILE_CLI` is set.
+
+**Xcode behaviours that were unverified:**
+- `xcodebuild` uses the variant of `WA_FLIGHTBOX_FFI_VARIANT` with a derived data directory per run; a change of variant within one directory was not tried;
+- `xcodebuild test` accepts the `unsafeFlags` of the test target of the local package;
+- `xcodebuild -create-xcframework` names the slices as expected.
+
+**Task 5.6.** The manifest agrees with a linked and archived app, whose one call of `fstat` was traced to the backtrace code of `std` (`ports/bindings/swift/README.md`). Xcode's privacy report is made only by the Organizer window and was not generated.
 
 ## Risks / Trade-offs
 

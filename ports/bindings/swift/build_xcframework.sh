@@ -17,9 +17,8 @@
 #      the XCFramework holds the three slices and the header, and the release check of its libraries.
 # Any missing slice, tool or failed check stops the script with an error.
 #
-# This script has never been run: no macOS host was available when it was written (2026-11-23). The minimum OS
-# check (step 2) was run off a Mac on Apple static libraries built on Windows, with
-# WA_OTOOL="llvm-objdump --macho --private-headers", whose output is that of the otool of Xcode (llvm-otool).
+# Run on macOS 27.3 with Xcode 27.3 (2026-12-19), the failures on a missing slice and on another minimum OS included.
+# otool reads the archives, which vtool refuses.
 #
 # Usage:
 #   build_xcframework.sh [--variants "release test-support"] [--skip-native-build]

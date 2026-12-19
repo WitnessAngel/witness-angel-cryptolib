@@ -18,7 +18,7 @@
 #      the Python interpreter has wacryptolib's dependencies;
 #   8. on macOS only, xcodebuild: the tests on an iOS simulator, and the link of the tests for an iOS device.
 # Linux is where the layer is developed and tested, not a platform it is delivered for (design, Implementation
-# notes of the Swift layer). Steps 2 to 8 on macOS have never been run (no macOS host on 2026-11-23).
+# notes of the Swift layer). Every step passes on macOS 27.3 with Xcode 27.3 (2026-12-19).
 #
 # A step whose tool is missing is skipped with a message, unless WA_REQUIRE_ALL_STEPS=1. A failing step is reported
 # and the next independent steps still run; the script then exits with status 1, listing every failed step.
@@ -214,9 +214,17 @@ fi
 
 # 7. DECRYPTION BY WACRYPTOLIB #
 
+# The self-tests of the check encrypt files with the Rust command-line tool, built here (already done under tox)
+# unless WA_RUST_ENCRYPT_FILE_CLI names one
 run_decryption_check() {
+    local rust_cli="${WA_RUST_ENCRYPT_FILE_CLI:-}"
+    if [ -z "$rust_cli" ]; then
+        (cd "$REPOSITORY_DIR/ports/reimplementations/rust" && CARGO_TARGET_DIR="$BUILD_ROOT/native_rust" \
+            cargo build --locked -p wa_flightbox_host_tools) || return 1
+        rust_cli="$BUILD_ROOT/native_rust/debug/wa_flightbox_encrypt_file_cli"
+    fi
     (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
-        WA_BINDING_OUTPUTS_DIR="$BINDING_OUTPUTS_DIR" \
+        WA_BINDING_OUTPUTS_DIR="$BINDING_OUTPUTS_DIR" WA_RUST_ENCRYPT_FILE_CLI="$rust_cli" \
         "$PYTHON" -m pytest -q ports/bindings/tests/test_binding_outputs_decryption.py)
 }
 if [ "$SWIFT_TEST_STATUS" -ne 0 ]; then

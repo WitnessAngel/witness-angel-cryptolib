@@ -77,7 +77,7 @@ wa_output_sink_t wa_tool_get_file_sink(FILE *file);
  * failure. */
 char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t document_format);
 
-/* `path` + ".payload", malloc()'d */
+/* `path` + WA_OFFLOADED_PAYLOAD_SUFFIX, malloc()'d */
 char *wa_tool_build_payload_path(const char *cryptainer_path);
 
 /* "json" -> JSON, "cbor" -> CBOR (any letter case); 0 if unknown */

@@ -158,7 +158,13 @@ endif()
 
 # LIBRARY #
 
+# WA_FLIGHTBOX_VERSION, from the project version
+set(WA_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/wa_flightbox_generated_include")
+configure_file(include/wa_flightbox/wa_flightbox_version.h.in
+    "${WA_GENERATED_INCLUDE_DIR}/wa_flightbox/wa_flightbox_version.h" @ONLY)
+
 set(WA_LIBRARY_SOURCES
+    src/core/wa_build_information.c
     src/core/wa_cryptainer_encryptor.c
     src/core/wa_cryptainer_base_generation.c
     src/core/wa_key_cipher_layers_encryption.c
@@ -201,7 +207,7 @@ if(WA_DOCUMENT_FORMAT_CBOR_ENABLED)
 endif()
 
 add_library(wa_flightbox STATIC ${WA_LIBRARY_SOURCES})
-target_include_directories(wa_flightbox PUBLIC include PRIVATE src)
+target_include_directories(wa_flightbox PUBLIC include "${WA_GENERATED_INCLUDE_DIR}" PRIVATE src)
 target_compile_definitions(wa_flightbox
     PUBLIC
         WA_DOCUMENT_FORMAT_JSON_ENABLED=${WA_DOCUMENT_FORMAT_JSON_ENABLED}

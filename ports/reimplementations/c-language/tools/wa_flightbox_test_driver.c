@@ -9,7 +9,9 @@
  * Exit code: 0 when the subcommand ran (whatever its status), 2 on usage errors, 1 on driver failures.
  *
  * Subcommands:
- *   build-info                                                crypto backend and enabled document formats
+ *   build-info                                                the library's build information: implementation,
+ *                                                             version, crypto backend, enabled document formats
+ *                                                             and test support
  *   symmetric-encrypt ALGO KEY IV_OR_NONCE PLAINTEXT          one-shot cipherdict of a given symkey
  *   hpke-seal x25519|ml-kem-768 PK RANDOMNESS INFO AAD PLAINTEXT
  *                                                             HPKE base mode seal, the KEM drawing RANDOMNESS
@@ -743,23 +745,21 @@ cleanup:
     return result;
 }
 
+/* The fields of wa_flightbox_get_build_information(), and the status */
 static int wa_driver_build_info(int argument_count)
 {
-#if defined(WA_CRYPTO_BACKEND_MBEDTLS)
-    static const char backend_name[] = "MBEDTLS";
-#elif defined(WA_CRYPTO_BACKEND_WOLFCRYPT)
-    static const char backend_name[] = "WOLFCRYPT";
-#else
-#error "No crypto backend defined"
-#endif
+    const char *build_information = wa_flightbox_get_build_information();
+    size_t length = strlen(build_information);
     if (argument_count != 0) {
         return WA_DRIVER_USAGE_ERROR;
     }
-    wa_driver_print_text_field("backend", backend_name);
-    wa_driver_begin_field("document_formats");
-    printf("[%s%s%s]", WA_DOCUMENT_FORMAT_JSON_ENABLED ? "\"json\"" : "",
-           WA_DOCUMENT_FORMAT_JSON_ENABLED && WA_DOCUMENT_FORMAT_CBOR_ENABLED ? ", " : "",
-           WA_DOCUMENT_FORMAT_CBOR_ENABLED ? "\"cbor\"" : "");
+    if (length < 2u || build_information[length - 1u] != '}') {
+        fprintf(stderr, "Error: the build information is not a JSON object\n");
+        return WA_DRIVER_FAILURE;
+    }
+    /* The library's object, left open for the status field */
+    fwrite(build_information, 1, length - 1u, stdout);
+    wa_driver_field_count = 1;
     wa_driver_print_status_field(WA_STATUS_OK);
     return wa_driver_end();
 }

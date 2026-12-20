@@ -232,6 +232,16 @@ wa_status_t wa_cryptainer_encryptor_write_cryptainer(const wa_cryptainer_encrypt
     return wa_document_serialize_to_sink(encryptor->base.cryptainer, encryptor->resolved_format, cryptainer_sink);
 }
 
+wa_document_format_t wa_cryptainer_encryptor_get_document_format(const wa_cryptainer_encryptor_t *encryptor)
+{
+    return encryptor == NULL ? WA_DOCUMENT_FORMAT_BUILD_DEFAULT : encryptor->resolved_format;
+}
+
+int wa_cryptainer_encryptor_is_offloaded(const wa_cryptainer_encryptor_t *encryptor)
+{
+    return encryptor != NULL && encryptor->is_offloaded;
+}
+
 void wa_cryptainer_encryptor_destroy(wa_cryptainer_encryptor_t *encryptor_or_null)
 {
     const wa_platform_hooks_t *platform_hooks;

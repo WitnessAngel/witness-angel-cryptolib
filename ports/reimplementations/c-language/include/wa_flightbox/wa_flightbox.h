@@ -9,6 +9,7 @@
 #define WA_FLIGHTBOX_H
 
 #include "wa_flightbox_config.h"
+#include "wa_build_information.h"
 #include "wa_status_codes.h"
 #include "wa_platform_hooks.h"
 #include "wa_document_formats.h"

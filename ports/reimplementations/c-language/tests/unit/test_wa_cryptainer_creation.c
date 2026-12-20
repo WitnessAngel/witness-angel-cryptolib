@@ -1001,7 +1001,8 @@ static void test_creation_arguments_and_options(void)
 
     /* The build default format */
     initialize_options(&options, &platform->hooks);
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
+                      WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK); /* Empty payload */
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
     WA_CHECK(sink.length > 0 &&
@@ -1323,6 +1324,93 @@ static void test_metadata_error_locations(void)
     wa_test_platform_destroy(platform);
 }
 
+/* The document format and the payload ciphertext location of `encryptor`, as expected */
+static void check_encryptor_getters(const wa_cryptainer_encryptor_t *encryptor, wa_document_format_t expected_format,
+                                    int expected_offloaded)
+{
+    WA_CHECK(wa_cryptainer_encryptor_get_document_format(encryptor) == expected_format);
+    WA_CHECK(wa_cryptainer_encryptor_is_offloaded(encryptor) == expected_offloaded);
+}
+
+static void test_encryptor_getters(void)
+{
+    static const wa_document_format_t explicit_formats[] = {WA_DOCUMENT_FORMAT_JSON, WA_DOCUMENT_FORMAT_CBOR};
+    static const int explicit_formats_enabled[] = {WA_DOCUMENT_FORMAT_JSON_ENABLED, WA_DOCUMENT_FORMAT_CBOR_ENABLED};
+    const wa_document_format_t default_format =
+        WA_DOCUMENT_FORMAT_JSON_ENABLED ? WA_DOCUMENT_FORMAT_JSON : WA_DOCUMENT_FORMAT_CBOR;
+    wa_test_platform_t *platform = wa_test_platform_create(91u);
+    wa_device_profile_t *device_profile = NULL;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
+    wa_cryptainer_encryptor_options_t options;
+    wa_test_memory_sink_t sink;
+    wa_test_memory_sink_t payload_sink;
+    size_t format_index;
+    WA_REQUIRE(platform != NULL);
+    wa_test_memory_sink_initialize(&sink);
+    wa_test_memory_sink_initialize(&payload_sink);
+    WA_REQUIRE_STATUS(wa_test_load_device_profile_sample("minimal_rsa_authenticator", &platform->hooks, &device_profile),
+                      WA_STATUS_OK);
+    initialize_options(&options, &platform->hooks);
+
+    /* No encryptor */
+    check_encryptor_getters(NULL, WA_DOCUMENT_FORMAT_BUILD_DEFAULT, 0);
+
+    /* The build default is resolved, and both answers hold in every state: created, streaming, finished, written */
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
+                      WA_STATUS_OK);
+    check_encryptor_getters(encryptor, default_format, 0);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
+    check_encryptor_getters(encryptor, default_format, 0);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
+    check_encryptor_getters(encryptor, default_format, 0);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
+    check_encryptor_getters(encryptor, default_format, 0);
+    wa_cryptainer_encryptor_destroy(encryptor);
+
+    /* Each enabled format, inline and offloaded, also once failed */
+    for (format_index = 0; format_index < sizeof(explicit_formats) / sizeof(explicit_formats[0]); ++format_index) {
+        if (!explicit_formats_enabled[format_index]) {
+            continue;
+        }
+        options.document_format = explicit_formats[format_index];
+        WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
+                          WA_STATUS_OK);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 0);
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 3), WA_STATUS_INVALID_ARGUMENT);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 0);
+        wa_cryptainer_encryptor_destroy(encryptor);
+
+        payload_sink.length = 0;
+        WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink,
+                                                                   &encryptor, NULL, 0),
+                          WA_STATUS_OK);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 1);
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 1);
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 1);
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 0), WA_STATUS_WRONG_STATE);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 1);
+        wa_cryptainer_encryptor_destroy(encryptor);
+
+        payload_sink.length = 0;
+        payload_sink.fail_after_byte_count = 0;
+        WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink,
+                                                                   &encryptor, NULL, 0),
+                          WA_STATUS_OK);
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
+        check_encryptor_getters(encryptor, explicit_formats[format_index], 1);
+        wa_cryptainer_encryptor_destroy(encryptor);
+        payload_sink.fail_after_byte_count = WA_TEST_NO_FAILURE;
+    }
+
+    wa_test_memory_sink_release(&sink);
+    wa_test_memory_sink_release(&payload_sink);
+    wa_device_profile_destroy(device_profile);
+    WA_CHECK(wa_test_allocator_is_clean(&platform->allocator));
+    wa_test_platform_destroy(platform);
+}
+
 static void test_state_machine(void)
 {
     wa_test_platform_t *platform = wa_test_platform_create(79u);
@@ -1344,7 +1432,8 @@ static void test_state_machine(void)
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(NULL, &sink.sink), WA_STATUS_INVALID_ARGUMENT);
 
     /* CREATED and STREAMING: writing is refused without changing the state */
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
+                      WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_WRONG_STATE);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_WRONG_STATE);
@@ -1376,7 +1465,8 @@ static void test_state_machine(void)
     wa_cryptainer_encryptor_destroy(encryptor);
 
     /* A NULL chunk with a length is an argument error, which fails the encryptor */
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
+                      WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 3), WA_STATUS_INVALID_ARGUMENT);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
     wa_cryptainer_encryptor_destroy(encryptor);
@@ -1721,6 +1811,7 @@ int main(void)
     WA_RUN_TEST(test_metadata_checks);
     WA_RUN_TEST(test_metadata_error_locations);
     WA_RUN_TEST(test_state_machine);
+    WA_RUN_TEST(test_encryptor_getters);
     WA_RUN_TEST(test_payload_sink_struct_is_copied);
     WA_RUN_TEST(test_payload_secrets_are_wiped_once_used);
     WA_RUN_TEST(test_one_call_helper_and_suffixes);

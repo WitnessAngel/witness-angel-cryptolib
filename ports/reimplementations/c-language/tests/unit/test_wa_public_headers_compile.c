@@ -7,11 +7,15 @@
 
 #include "wa_flightbox/wa_flightbox.h"
 
+/* The string macros of the umbrella header, the generated version included */
+static const char wa_version[] = WA_FLIGHTBOX_VERSION;
+static const char wa_offloaded_payload_suffix[] = WA_OFFLOADED_PAYLOAD_SUFFIX;
+
 int main(void)
 {
     wa_cryptainer_encryptor_options_t options;
     options.platform_hooks = NULL;
     options.document_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
     (void)options;
-    return (int)WA_STATUS_OK;
+    return (sizeof(wa_version) > 1u && sizeof(wa_offloaded_payload_suffix) > 1u) ? (int)WA_STATUS_OK : 1;
 }

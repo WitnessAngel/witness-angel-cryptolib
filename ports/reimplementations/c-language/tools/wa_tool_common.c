@@ -488,10 +488,10 @@ char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t d
 
 char *wa_tool_build_payload_path(const char *cryptainer_path)
 {
-    char *path = (char *)malloc(strlen(cryptainer_path) + sizeof(".payload"));
+    char *path = (char *)malloc(strlen(cryptainer_path) + sizeof(WA_OFFLOADED_PAYLOAD_SUFFIX));
     if (path != NULL) {
         strcpy(path, cryptainer_path);
-        strcat(path, ".payload");
+        strcat(path, WA_OFFLOADED_PAYLOAD_SUFFIX);
     }
     return path;
 }

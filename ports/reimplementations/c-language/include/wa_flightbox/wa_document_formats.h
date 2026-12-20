@@ -20,9 +20,12 @@ typedef enum wa_document_format {
     WA_DOCUMENT_FORMAT_CBOR = 2            /* WA-CBOR, core deterministic encoding */
 } wa_document_format_t;
 
+/* Suffix of the file holding the payload ciphertext of an offloaded cryptainer: <cryptainer file name> + suffix. */
+#define WA_OFFLOADED_PAYLOAD_SUFFIX ".payload"
+
 /* Lowercase cryptainer file suffix of a format: ".crypt.json" or ".crypt.cbor" (the build default being resolved
  * first), or NULL for an unknown or disabled format. Cryptainer files are named <basename> + suffix, and offloaded
- * payloads <cryptainer file name> + ".payload". */
+ * payloads <cryptainer file name> + WA_OFFLOADED_PAYLOAD_SUFFIX. */
 const char *wa_document_format_get_cryptainer_suffix(wa_document_format_t document_format);
 
 /* 1 if the format (the build default being resolved first) is compiled in, else 0. */

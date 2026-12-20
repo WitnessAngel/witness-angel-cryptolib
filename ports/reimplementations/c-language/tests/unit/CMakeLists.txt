@@ -21,7 +21,8 @@ endfunction()
 
 # The public API compiles alone (only the umbrella header, no internal include path)
 add_executable(test_wa_public_headers_compile test_wa_public_headers_compile.c)
-target_include_directories(test_wa_public_headers_compile PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(test_wa_public_headers_compile PRIVATE "${PROJECT_SOURCE_DIR}/include"
+    "${WA_GENERATED_INCLUDE_DIR}")
 target_compile_definitions(test_wa_public_headers_compile PRIVATE
     WA_DOCUMENT_FORMAT_JSON_ENABLED=${WA_DOCUMENT_FORMAT_JSON_ENABLED}
     WA_DOCUMENT_FORMAT_CBOR_ENABLED=${WA_DOCUMENT_FORMAT_CBOR_ENABLED})
@@ -104,6 +105,8 @@ wa_add_unit_test(test_wa_public_key_constraints)
 wa_add_unit_test(test_wa_cryptoconf_validation)
 wa_add_unit_test(test_wa_device_profile_loading)
 wa_add_unit_test(test_wa_cryptainer_creation)
+wa_add_unit_test(test_wa_build_information)
+target_compile_definitions(test_wa_build_information PRIVATE "WA_TEST_PROJECT_VERSION=\"${PROJECT_VERSION}\"")
 wa_add_unit_test(test_wa_robustness)
 
 # Host tools

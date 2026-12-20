@@ -51,8 +51,8 @@ wa_status_t wa_cryptainer_encryptor_create_inline(const wa_device_profile_t *dev
                                                   size_t error_location_buffer_size);
 
 /* Step 1, for a cryptainer whose payload ciphertext is offloaded: the ciphertext is delivered progressively to
- * `payload_sink`, to be stored as the "<cryptainer file name>.payload" sibling file, and the cryptainer only holds
- * the offloaded marker. Memory use is then bounded, whatever the payload size.
+ * `payload_sink`, to be stored as the <cryptainer file name> + WA_OFFLOADED_PAYLOAD_SUFFIX sibling file, and the
+ * cryptainer only holds the offloaded marker. Memory use is then bounded, whatever the payload size.
  *
  * The wa_output_sink_t that `payload_sink` points to is copied into the encryptor (a NULL sink, or one without a
  * write function, gives WA_STATUS_INVALID_ARGUMENT), but whatever its `sink_context` designates must outlive the
@@ -77,6 +77,14 @@ wa_status_t wa_cryptainer_encryptor_finalize_cryptainer(wa_cryptainer_encryptor_
  * times, also after a chunk or a finalization refused because the encryptor was FINISHED. */
 wa_status_t wa_cryptainer_encryptor_write_cryptainer(const wa_cryptainer_encryptor_t *encryptor,
                                                      const wa_output_sink_t *cryptainer_sink);
+
+/* Document format of the cryptainer, chosen at creation (WA_DOCUMENT_FORMAT_JSON or WA_DOCUMENT_FORMAT_CBOR, the
+ * build default being resolved), in every state; WA_DOCUMENT_FORMAT_BUILD_DEFAULT for a NULL encryptor. */
+wa_document_format_t wa_cryptainer_encryptor_get_document_format(const wa_cryptainer_encryptor_t *encryptor);
+
+/* 1 if the encryptor was created by wa_cryptainer_encryptor_create_offloaded(), 0 if by _create_inline() or NULL, in
+ * every state. */
+int wa_cryptainer_encryptor_is_offloaded(const wa_cryptainer_encryptor_t *encryptor);
 
 /* Release an encryptor, wiping every secret. NULL is a no-op. */
 void wa_cryptainer_encryptor_destroy(wa_cryptainer_encryptor_t *encryptor_or_null);

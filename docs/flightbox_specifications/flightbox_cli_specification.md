@@ -310,7 +310,9 @@ after the commit, and leaves the new outputs in place.
    `Error: cannot create <path> (temporary file)`.
 2. **Permissions** (POSIX systems). A temporary file that replaces an existing regular file gets exactly the
    permission bits of that file (not its owner), so that a private recording does not become readable by others. Any
-   other output is created with the permissions `0644`, narrowed by the umask.
+   other output is created with the permissions `0644`, narrowed by the umask. A symbolic link at an output path is
+   not followed: the commit replaces the link itself by a regular file, which gets these default permissions, not
+   those of the link's target, and the target is left as it was.
 3. **Read-only files** (Windows). Before moving anything, a tool refuses to replace a cryptainer file or a payload file
    that has the read-only attribute: `Error: cannot replace <path> (read-only file)`.
 4. **Commit**, once both outputs are complete, flushed and closed:

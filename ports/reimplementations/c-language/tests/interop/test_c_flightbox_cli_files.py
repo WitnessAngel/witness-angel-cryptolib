@@ -209,6 +209,36 @@ def test_forced_run_keeps_permissions_of_replaced_outputs(c_build, document_form
     assert _list_files(tmp_path) == files_before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
+def test_forced_run_replaces_symlinked_outputs_by_regular_files(c_build, document_format, tmp_path):
+    """A symbolic link at an output path is replaced, not written through, and its target's permissions are not
+    copied: a link to a world-writable file gives a regular file with the default permissions."""
+    if c_build.implementation not in ("c", "go"):
+        pytest.skip("Only the C and Go CLIs give the permissions of a replaced output to its replacement")
+    cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    default_permissions = stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode)
+    targets_dir = tmp_path / "targets"
+    targets_dir.mkdir()
+    for name, old_bytes in [(cryptainer_name, old_cryptainer), (payload_name, old_payload)]:
+        target_path = targets_dir / name
+        os.replace(tmp_path / name, target_path)
+        os.chmod(target_path, 0o666)
+        os.symlink(target_path, tmp_path / name)
+
+    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    assert process.returncode == 0, process.stderr
+    for name, old_bytes in [(cryptainer_name, old_cryptainer), (payload_name, old_payload)]:
+        output_status = os.lstat(tmp_path / name)
+        assert stat.S_ISREG(output_status.st_mode), name
+        assert stat.S_IMODE(output_status.st_mode) == default_permissions, name
+        assert (tmp_path / name).read_bytes() != old_bytes
+        assert (targets_dir / name).read_bytes() == old_bytes  # The link's target is left as it was
+        assert stat.S_IMODE(os.stat(targets_dir / name).st_mode) == 0o666
+    assert _list_files(tmp_path) == sorted(files_before + ["targets"])
+
+
 def test_bundle_refuses_or_deletes_previous_payload_file(c_build, document_format, tmp_path):
     """A bundled cryptainer is not left next to the payload file of a previous offloaded cryptainer of that name."""
     cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(

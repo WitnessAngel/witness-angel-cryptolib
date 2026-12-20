@@ -263,10 +263,12 @@ FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporar
 #if defined(_WIN32)
     return wa_tool_open_new_sibling_file(final_path, "tmp", WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS, temporary_path_out);
 #else
-    /* The file which replaces an existing one keeps its permissions (not its owner): a private file must not become
-     * readable by others. It is created with them at most, the umask narrowing them, then given exactly them. */
+    /* The file which replaces an existing regular file keeps its permissions (not its owner): a private file must
+     * not become readable by others. It is created with them at most, the umask narrowing them, then given exactly
+     * them. A symbolic link is not followed: the renaming replaces the link itself by a regular file, which gets
+     * the default permissions rather than those of the link's target */
     struct stat final_status;
-    int is_replacing = stat(final_path, &final_status) == 0 && S_ISREG(final_status.st_mode);
+    int is_replacing = lstat(final_path, &final_status) == 0 && S_ISREG(final_status.st_mode);
     unsigned int permissions =
         is_replacing ? (unsigned int)final_status.st_mode & 0777u : WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
     FILE *file = wa_tool_open_new_sibling_file(final_path, "tmp", permissions, temporary_path_out);

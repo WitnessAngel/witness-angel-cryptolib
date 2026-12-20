@@ -38,9 +38,10 @@ func syncDirectoryOfFile(path string) error {
 }
 
 // permissionsOfReplacedFile gives the permission bits of the regular file at finalPath, and true, or the default
-// permissions and false when there is no such file.
+// permissions and false when there is no such file. A symbolic link is not followed: the renaming replaces the link
+// itself by a regular file, which gets the default permissions rather than those of the link's target.
 func permissionsOfReplacedFile(finalPath string) (os.FileMode, bool) {
-	information, err := os.Stat(finalPath)
+	information, err := os.Lstat(finalPath)
 	if err != nil || !information.Mode().IsRegular() {
 		return defaultOutputPermissions, false
 	}

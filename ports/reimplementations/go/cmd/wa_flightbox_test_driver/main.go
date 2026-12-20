@@ -11,7 +11,7 @@
 //
 // Subcommands:
 //
-//	build-info                                                implementation, crypto backend, document formats
+//	build-info                                                implementation, version, crypto backend, formats
 //	symmetric-encrypt ALGO KEY IV_OR_NONCE PLAINTEXT          one-shot cipherdict of a given symkey
 //	hpke-seal x25519|ml-kem-768 PK RANDOMNESS INFO AAD PLAINTEXT
 //	                                                          HPKE base mode seal, the KEM drawing RANDOMNESS
@@ -29,21 +29,21 @@
 //	                                                          1/10000 s incremented per call); offloaded when
 //	                                                          --output-payload is given; N = 0 for one chunk
 //
-// build-info reports "implementation": "go" and "backend": "GO_CRYPTO" and, beyond the fields of the C driver,
-// "fips140_enabled", "fips140_version" and "go_version". Like the Rust driver, encrypt-cryptainer does not report the
+// build-info prints flightbox.GetBuildInformation(): "implementation": "go", "version", "backend": "GO_CRYPTO",
+// "document_formats" and "test_support", the fields common to every implementation, then "fips140_enabled",
+// "fips140_version" and "go_version". Like the Rust driver, encrypt-cryptainer does not report the
 // allocator figures of the C driver, which Go cannot measure per allocation.
 package main
 
 import (
 	"bytes"
-	"crypto/fips140"
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 
+	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/flightbox"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/core"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/encoding"
@@ -54,8 +54,6 @@ import (
 
 const (
 	statusOK          = "WA_STATUS_OK"
-	implementation    = "go"
-	backendName       = "GO_CRYPTO"
 	exitFailure       = 1
 	exitUsageError    = 2
 	defaultSeed       = 1
@@ -668,13 +666,16 @@ func buildInfo(arguments []string) (*jsonOutput, error) {
 	if len(arguments) != 0 {
 		return nil, usageFailure
 	}
+	information := flightbox.GetBuildInformation()
 	output := &jsonOutput{}
-	output.textField("implementation", implementation)
-	output.textField("backend", backendName)
-	output.rawField("document_formats", `["`+strings.Join(hosttools.DocumentFormatNames, `", "`)+`"]`)
-	output.rawField("fips140_enabled", strconv.FormatBool(fips140.Enabled()))
-	output.textField("fips140_version", fips140.Version())
-	output.textField("go_version", runtime.Version())
+	output.textField("implementation", information.Implementation)
+	output.textField("version", information.Version)
+	output.textField("backend", information.Backend)
+	output.rawField("document_formats", `["`+strings.Join(information.DocumentFormats, `", "`)+`"]`)
+	output.rawField("test_support", strconv.FormatBool(information.TestSupport))
+	output.rawField("fips140_enabled", strconv.FormatBool(information.FIPS140Enabled))
+	output.textField("fips140_version", information.FIPS140Version)
+	output.textField("go_version", information.GoVersion)
 	output.textField("status", statusOK)
 	return output, nil
 }

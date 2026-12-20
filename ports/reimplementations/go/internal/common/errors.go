@@ -113,9 +113,10 @@ type Error struct {
 	Err error
 }
 
-// Error gives the description of the kind, then the location and the wrapped error when present.
+// Error gives the text layout of every flightbox implementation, "WA_STATUS_<NAME>: <description> (at <location>):
+// <detail>": the status name and the description of the kind, then the location and the wrapped error when present.
 func (e *Error) Error() string {
-	message := e.Kind.Error()
+	message := e.Kind.StatusName() + ": " + e.Kind.Error()
 	if e.Location != "" {
 		message += " (at " + e.Location + ")"
 	}

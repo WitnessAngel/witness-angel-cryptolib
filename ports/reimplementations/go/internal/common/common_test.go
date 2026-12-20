@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strings"
 	"testing"
 )
 
@@ -53,7 +52,9 @@ func TestErrorsIsAndAs(t *testing.T) {
 	if !errors.As(wrapped, &asError) || asError.Location != located.Location || asError.Kind != ErrMissingPublicKey {
 		t.Error("errors.As")
 	}
-	if located.Error() != "no public key entry matches a key cipher layer (at cryptoconf.payload_cipher_layers[0].key_cipher_layers[1])" {
+	// The text layout "WA_STATUS_<NAME>: <description> (at <location>): <detail>"
+	if located.Error() != "WA_STATUS_MISSING_PUBLIC_KEY: no public key entry matches a key cipher layer "+
+		"(at cryptoconf.payload_cipher_layers[0].key_cipher_layers[1])" {
 		t.Error(located.Error())
 	}
 	cause := io.ErrShortWrite
@@ -61,8 +62,18 @@ func TestErrorsIsAndAs(t *testing.T) {
 	if !errors.Is(sinkError, cause) || !errors.Is(sinkError, ErrSinkWriteFailure) || errors.Unwrap(sinkError) != cause {
 		t.Error("wrapping")
 	}
-	if !strings.HasSuffix(sinkError.Error(), ": short write") {
+	if sinkError.Error() != "WA_STATUS_SINK_WRITE_FAILURE: "+ErrSinkWriteFailure.Error()+": short write" {
 		t.Error(sinkError.Error())
+	}
+	if text := NewError(ErrWrongState).Error(); text != "WA_STATUS_WRONG_STATE: "+ErrWrongState.Error() {
+		t.Error(text)
+	}
+	if text := (&Error{Kind: ErrInvalidProfile, Location: "metadata", Err: cause}).Error(); text !=
+		"WA_STATUS_INVALID_PROFILE: invalid device profile, cryptoconf or metadata (at metadata): short write" {
+		t.Error(text)
+	}
+	if text := NewError(ErrorKind(99)).Error(); text != "WA_STATUS_INTERNAL_ERROR: internal error" {
+		t.Error(text)
 	}
 	if KindOf(wrapped) != ErrInternalError || KindOf(located) != ErrMissingPublicKey || KindOf(ErrWrongState) != ErrWrongState {
 		t.Error("KindOf")

@@ -5,6 +5,8 @@ with wacryptolib: the cryptainers it writes are decrypted by wacryptolib, its tr
 authenticators, JSON-RPC servers) and the Authenticator app, unchanged. It is pure Go (no cgo): `go build` gives a
 static binary for any `GOOS`/`GOARCH`.
 
+Library version: `0.1.0` (the `flightbox.Version` constant, which a test compares with this line).
+
 It implements steps 1 to 3 of the
 [flightbox encryptor specification](../../../docs/flightbox_specifications/flightbox_encryptor_specification.md)
 (its "Go profile" is described in §10.4 there), with the feature set of the [C library](../c-language/README.md)

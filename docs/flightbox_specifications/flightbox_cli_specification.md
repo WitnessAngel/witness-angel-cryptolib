@@ -1,0 +1,633 @@
+# Flightbox command-line tools: specification
+
+Status: draft of the command-line protocol shared by the host tools of the flightbox ports, written 2026-12-20. It is
+taken from the C tools, which are the reference, and from the tools of the other ports. The differences between ports are
+listed in section 7 (informative) and the open decisions in section 8.
+
+Every port that has a native or WebAssembly build for a host computer ships two command-line tools:
+
+- **`wa_flightbox_encrypt_file_cli`** encrypts a file into a cryptainer, with a device profile and the operating
+  system's randomness (section 3);
+- **`wa_flightbox_test_driver`** runs one function of the port per call, on hex arguments, and prints the result as
+  JSON. It exists so that the pytest interoperability suite can drive every port the same way (section 4).
+
+These are host tools, for development, tests and the operators of a test bench. They are not the Python `flightbox`
+CLI of wacryptolib, which encrypts with a cryptoconf and a keystore pool and also decrypts. `wa_flightbox_encrypt_file_cli`
+only follows its output naming (section 3.3).
+
+What these tools encrypt, and the bytes they produce, are defined elsewhere:
+
+- the cryptainer: the flightbox encryptor specification
+  (`docs/flightbox_specifications/flightbox_encryptor_specification.md`, referred to below as "the encryptor
+  specification");
+- the device profile: the flightbox device profile specification
+  (`docs/flightbox_specifications/flightbox_device_profile_specification.md`, referred to below as "the device profile
+  specification");
+- WA-CBOR documents, metadata included: `docs/specifications/wa_cbor_document_format.md`.
+
+The key words MUST, SHOULD and MAY are used in the RFC 2119 sense.
+
+Sources of truth (in this repository):
+
+| Topic | File |
+|---|---|
+| C tools (reference) | `ports/reimplementations/c-language/tools/` (`wa_flightbox_encrypt_file_cli.c`, `wa_flightbox_test_driver.c`, `wa_tool_common.c`) |
+| C status names and descriptions | `ports/reimplementations/c-language/src/core/wa_status_codes.c`, `tools/wa_tool_common.c` (`wa_tool_get_status_name`) |
+| C deterministic platform of the test driver | `ports/reimplementations/c-language/tests/unit/wa_test_support.c` |
+| Rust tools (also built for `wasm32-wasip1`) | `ports/reimplementations/rust/wa_flightbox_host_tools/` |
+| Go tools | `ports/reimplementations/go/cmd/wa_flightbox_encrypt_file_cli/`, `cmd/wa_flightbox_test_driver/`, `internal/hosttools/` |
+| Java tools (over the native Rust library) | `ports/bindings/java/flightbox-host-tools/` |
+| Node.js launchers of the `wasm32-wasip1` Rust tools | `ports/bindings/typescript/interop/` (`wasi_launcher.mjs`, `*.mjs`) |
+| Interoperability suite | `ports/reimplementations/c-language/tests/interop/` (`c_flightbox_interop_support.py`, `test_c_flightbox_cli_files.py`, `test_c_flightbox_rejections.py`) |
+| Requirements of each port | `openspec/specs/c-flightbox-encryptor/spec.md` ("Host command-line tool"), `openspec/specs/rust-flightbox-encryptor/spec.md` and `openspec/specs/go-flightbox-encryptor/spec.md` ("Host command-line tools"), the Java spec of the change `add-java-swift-flightbox-bindings` ("Java host tools in the interop suite") |
+
+---
+
+## 1. Overview
+
+### 1.1 Ports and tools
+
+| Port | `wa_flightbox_encrypt_file_cli` | `wa_flightbox_test_driver` |
+|---|---|---|
+| C (Mbed TLS or wolfCrypt backend) | yes | full |
+| Rust (RustCrypto or wolfCrypt backend) | yes | full |
+| Rust, `wasm32-wasip1` build run by Node.js | yes (through `.mjs` launchers) | full (through `.mjs` launchers) |
+| Go | yes | full |
+| Java (JNI binding over the Rust library) | yes | restricted, with batch mode |
+| TypeScript (WebAssembly binding) | none of its own: the `wasm32-wasip1` Rust build above stands for it | none of its own |
+| Swift | none | none |
+| MicroPython | none | none |
+
+A **full** test driver offers every subcommand of section 4.3. A **restricted** test driver offers a subset, which it
+lists in the `subcommands` field of `build-info` (section 4.4). A binding whose language layer has no access to the
+primitives of the library MAY offer a restricted driver; a reimplementation SHOULD offer a full one.
+
+A new port that has host builds SHOULD ship both tools, so that the interoperability suite (section 6) runs against it
+without changes.
+
+### 1.2 Conformance
+
+A conforming tool:
+
+- accepts the arguments of this specification, and refuses others as usage errors;
+- writes the same files, with the same names, under the same rules;
+- prints the same lines on stdout, and on stderr error lines of the same form (section 2.4);
+- exits with the same codes (section 2.2).
+
+The exact text of the usage message is informative. Words of error messages other than those this specification quotes
+MAY differ, but implementations SHOULD print the C messages, which the interop suite matches by substring.
+
+---
+
+## 2. Common conventions
+
+### 2.1 Arguments
+
+- Arguments are text. On Windows, a tool MUST read its command line in UTF-16 (the wide-character command line) and
+  convert it to UTF-8, so that every file name is reachable; the ANSI code page of `main()`'s arguments cannot name
+  every file. On POSIX systems, C and Go take arguments as given; Rust requires them in UTF-8 on every system, and
+  the JVM decodes them with the locale (section 7).
+- An argument that cannot be converted (an unpaired surrogate on Windows, or invalid UTF-8 where the language requires
+  Unicode arguments) MUST be refused before anything else is done, rather than silently changed. Which exit code this
+  gives is an open point (section 8). Under Node.js (WASI) and in Java, such characters arrive already replaced by
+  U+FFFD, so the tools cannot see them.
+- Wildcards are never expanded by the tools.
+- `-` alone names stdin wherever a file is read, where this specification allows it.
+
+### 2.2 Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success; for the test driver, the subcommand ran, whatever its status; `--help` of the encryption tool |
+| 1 | failure: invalid input files, encryption failure, file system failure; for the test driver, a failure of the driver itself (section 4.2) |
+| 2 | usage error: unknown option, missing or invalid argument value, wrong argument count |
+
+No other exit code is part of the protocol. A crash of the runtime is a bug of the tool, not a protocol outcome, and
+its exit code depends on the port and the build (section 7, "Crashes").
+
+### 2.3 Streams
+
+- stdout carries the results only: output paths (section 3.8) or one JSON object (section 4.2). It is written in UTF-8.
+- stderr carries the usage text and the error and warning lines. It is written in UTF-8.
+- Lines end with LF; CRLF is tolerated on Windows, where the C runtime and the JVM print it. Readers MUST accept both.
+- On a usage error, a tool prints an `Error: ...` line, when it has one, then the usage text, both on stderr.
+- `-h` or `--help` of `wa_flightbox_encrypt_file_cli` prints the usage text on stdout. The test driver has no help
+  option: `--help` is an unknown subcommand there (usage on stderr, exit 2).
+
+### 2.4 Status names and error lines
+
+The library errors of every port map to the status names of the C library, which are those of "Error categories" in
+the encryptor specification (section 5.5):
+
+```
+WA_STATUS_OK  WA_STATUS_INVALID_ARGUMENT  WA_STATUS_UNSUPPORTED_FORMAT  WA_STATUS_DECODING_ERROR
+WA_STATUS_INVALID_PROFILE  WA_STATUS_UNSUPPORTED_TYPE  WA_STATUS_UNSUPPORTED_FEATURE
+WA_STATUS_UNSUPPORTED_SIGNATURE  WA_STATUS_UNSUPPORTED_ALGORITHM  WA_STATUS_MISSING_PUBLIC_KEY
+WA_STATUS_KEY_CONSTRAINT_VIOLATION  WA_STATUS_NESTING_TOO_DEEP  WA_STATUS_OUT_OF_MEMORY
+WA_STATUS_RANDOMNESS_FAILURE  WA_STATUS_CRYPTO_BACKEND_FAILURE  WA_STATUS_SINK_WRITE_FAILURE
+WA_STATUS_WRONG_STATE  WA_STATUS_INTERNAL_ERROR
+```
+
+An error that is not a library error but must be reported with a status (a failure of the language runtime) is
+reported as `WA_STATUS_INTERNAL_ERROR`.
+
+A **status error line** of `wa_flightbox_encrypt_file_cli` has this form, on a single line:
+
+```
+Error: <context>: <description> [<status name>]
+Error: <context>: <description> [<status name>] at <location>
+```
+
+- `<context>` is one of the contexts of section 3.8, and contains no `:`;
+- `<description>` is the description of the status. Implementations SHOULD use the text of
+  `wa_status_get_description()` in `wa_status_codes.c`;
+- ` at <location>` is present when the library reports the location of the faulty item (profile loading, in every
+  port), and the location contains no white space. C truncates it to 255 bytes.
+
+The interop suite parses these lines with
+`^Error: (?P<context>[^:]+): .+ \[(?P<status>WA_STATUS_[A-Z_]+)\](?: at (?P<location>\S+))?$`.
+
+The other error lines start with `Error: ` and are listed in section 3.8. Warning lines start with `Warning: ` and do
+not change the exit code.
+
+---
+
+## 3. `wa_flightbox_encrypt_file_cli`
+
+### 3.1 Synopsis
+
+```
+wa_flightbox_encrypt_file_cli -p PROFILE [options] INPUT_FILE
+```
+
+`INPUT_FILE` (or `-` for stdin) is encrypted into a cryptainer, with the device profile `PROFILE`, the randomness of
+the operating system and the system clock.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `-p`, `--profile` | file, or `-` | required | device profile, a WA-CBOR document (device profile specification) |
+| `-o`, `--output-basename` | name | `INPUT_FILE` | basename of the output files (section 3.3); required when `INPUT_FILE` is `-` |
+| `-m`, `--metadata` | file, or `-` | none | cryptainer metadata, a WA-CBOR document holding a map (encryptor specification, section 5.4) |
+| `--format` | `json` or `cbor`, in any letter case | `json` when the build has Extended JSON, else `cbor` | document format of the cryptainer, also used as the key ciphertext format `F` of its layers |
+| `--bundle` | | off | embed the payload ciphertext in the cryptainer, instead of offloading it into `<cryptainer file>.payload` |
+| `--chunk-size` | decimal number of bytes, 1 to 1073741824 (1 GiB) | 1048576 | bytes read from the input and given to the encryptor at a time |
+| `--force` | | off | replace existing output files, once the new ones are complete (section 3.6) |
+| `-h`, `--help` | | | print the usage on stdout and exit 0 |
+
+The usage text ends with a line `Formats of this build: json cbor` listing the formats of the build.
+
+### 3.2 Argument parsing
+
+Arguments are read from left to right:
+
+1. `-h` or `--help` stops the parsing: the usage is printed on stdout and the tool exits with 0, even if later
+   arguments are invalid. An invalid argument before it gives a usage error instead.
+2. An option that takes a value takes the next argument as its value, whatever it is (even if it starts with `-`). An
+   option given again replaces its earlier value. `--option=value`, grouped short options (`-pf`) and the `--`
+   end-of-options marker are not supported.
+3. Any other argument that starts with `-` and is not `-` alone is an unknown option.
+4. The first remaining argument is `INPUT_FILE`; a second one is an unexpected argument.
+
+Then:
+
+- `INPUT_FILE` and `-p` are required;
+- at most one of `INPUT_FILE`, `PROFILE` and `METADATA` may be `-`;
+- `-o` is required when `INPUT_FILE` is `-`;
+- `--chunk-size` MUST be made of ASCII digits only (leading zeros allowed, `007` is 7): a sign, white space, a hex
+  prefix, an empty value, zero, and values above 1 GiB (also beyond 64 bits) are refused;
+- `--format` MUST be `json` or `cbor`.
+
+Each violation is a usage error (exit 2), with one of these lines before the usage:
+
+```
+Error: option <option> needs a value
+Error: unknown format <value> (json or cbor)
+Error: invalid chunk size <value>
+Error: unknown option <argument>
+Error: unexpected argument <argument>
+Error: an input file and a profile (-p) are required
+Error: stdin ('-') can only be one of the input file, the profile and the metadata
+Error: an output basename (-o) is required when the input is stdin
+```
+
+A format that the build does not have is not a usage error: it gives
+`Error: this build does not support the <json|cbor> format` and exit 1.
+
+### 3.3 Output names
+
+The output names follow those of `flightbox encrypt` (OpenSpec capability `cryptainer-file-naming`):
+
+1. The basename is the `-o` value, or else `INPUT_FILE`.
+2. A trailing `.crypt.json`, `.crypt.cbor` or `.crypt`, in any letter case, is removed, once. Only ASCII letters are
+   folded.
+3. If nothing is left, or what is left ends with `/` or `\`, the tool fails with `Error: invalid output basename`
+   (exit 1).
+4. The **cryptainer file** is what is left followed by the lowercase suffix of the format: `.crypt.json` or
+   `.crypt.cbor`.
+5. The **payload file** is the cryptainer file followed by `.payload`. It is written unless `--bundle` is given, but
+   its name is used in both cases (sections 3.5 and 3.7).
+
+Examples: `recording.bin` with `cbor` gives `recording.bin.crypt.cbor` and `recording.bin.crypt.cbor.payload`;
+`-o Clip.CRYPT` with `cbor` gives `Clip.crypt.cbor`; `-o clip.crypt.json` with `cbor` gives `clip.crypt.cbor`.
+
+The rest of the basename is kept as typed, directories included. Paths are relative to the current directory.
+
+### 3.4 Order of operations
+
+A tool MUST run the checks of steps 1 to 6 before it reads the payload, and MUST NOT leave a file it created behind
+when it fails. The read-only check of section 3.6 (Windows) only happens at the commit, after the encryption; moving it
+before step 7 is allowed. A tool runs these steps in order, and stops at the first failure:
+
+1. Read the arguments (sections 2.1 and 3.2), and check that the build has the requested format.
+2. Build the output names (section 3.3).
+3. Refuse an output that is one of the input files (section 3.5), the cryptainer file first, then the payload file.
+4. Without `--force`, refuse existing outputs (section 3.5), the cryptainer file first, then the payload file.
+5. Read the whole profile and load it. A loading failure gives the status error line of the context
+   `invalid device profile`, with the location of the faulty item when there is one (a failure of the whole
+   document, such as a root that is not a map, has none).
+6. Read the whole metadata file, if any, and decode it as WA-CBOR. A decoding failure gives the context
+   `invalid metadata`. A decoded document that is not valid metadata (not a map, too deep) is refused by the encryptor
+   at the next step.
+7. Open the input file, and create the encryptor (context `cryptainer creation failed`).
+8. Unless `--bundle` is given, create the payload output (section 3.6 for its name with `--force`). An implementation
+   MAY create it before the encryptor (C does), as long as it deletes it on failure.
+9. Read the input in chunks of `--chunk-size` bytes until its end, giving each non-empty chunk to the encryptor
+   (context `payload encryption failed`). An empty input gives no chunk. A read error gives
+   `Error: cannot read the input file <path>`.
+10. Finalize the encryptor (context `finalization failed`).
+11. Flush the payload output to its storage device and close it.
+12. Create the cryptainer output, write the cryptainer into it (context `cryptainer writing failed`), flush it to its
+    storage device and close it. A write, flush or close failure of the cryptainer output is reported with
+    `WA_STATUS_SINK_WRITE_FAILURE` when the encryptor itself reported no error.
+13. Commit the outputs (section 3.6).
+14. Print the output paths (section 3.8) and exit with 0.
+
+The payload file is always written, and committed, before the cryptainer file, so that a cryptainer never refers to a
+missing payload file.
+
+### 3.5 Existing outputs and inputs
+
+**Outputs being inputs.** An output path (the cryptainer file, or the payload file even with `--bundle`) that names
+the same file as `INPUT_FILE`, `PROFILE` or `METADATA` (when they are not `-`) MUST be refused, with or without
+`--force`, whatever the spelling of the paths (`./`, absolute or relative, symbolic links, hard links). "Same file"
+means the same device and inode on POSIX systems, the same volume serial number and file index on Windows. Only an
+existing output can be such a file. The error is:
+
+```
+Error: the output file <path> is the <input file|profile|metadata file>
+```
+
+**Existing outputs.** Without `--force`, a tool MUST refuse to run when the cryptainer file or the payload file exists
+(any kind of file, directories included, readable or not), even with `--bundle` (section 3.7):
+
+```
+Error: <path> already exists (use --force to overwrite it)
+```
+
+Both refusals happen before anything is read or encrypted. The outputs created without `--force` are created
+exclusively (`O_EXCL`, `CREATE_NEW`), so an output that appears during the run makes it fail rather than be
+overwritten: `Error: cannot create <path> (existing file?)`.
+
+### 3.6 Replacing outputs (`--force`)
+
+With `--force`, a failure before or during the commit (steps 1 to 5 below) MUST leave the existing outputs as they
+were, and a cryptainer MUST never end up next to the payload file of another cryptainer. A failure of step 7 comes
+after the commit, and leaves the new outputs in place.
+
+1. **Temporary files.** Each output is written to a new file next to its final path, named
+   `<final path>.tmp-NNN`, `NNN` being the first number from `000` to `999` for which an exclusive creation succeeds.
+   The search stops early when a creation fails for another reason than an existing file (an unwritable directory):
+   `Error: cannot create <path> (temporary file)`.
+2. **Permissions** (POSIX systems). A temporary file that replaces an existing regular file gets exactly the
+   permission bits of that file (not its owner), so that a private recording does not become readable by others. Any
+   other output is created with the permissions `0644`, narrowed by the umask.
+3. **Read-only files** (Windows). Before moving anything, a tool refuses to replace a cryptainer file or a payload file
+   that has the read-only attribute: `Error: cannot replace <path> (read-only file)`.
+4. **Commit**, once both outputs are complete, flushed and closed:
+   1. the existing payload file, if any, is moved aside to `<payload file>.old-NNN` (the name being reserved first by
+      an empty file created exclusively); a failure gives `Error: cannot replace <payload file>`;
+   2. the temporary payload file, if any, is renamed to the payload file;
+   3. the temporary cryptainer file is renamed to the cryptainer file. A rename replaces an existing file; on Windows
+      it is written through (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). A failure gives
+      `Error: cannot replace <path>`.
+5. **Rollback.** When a rename of step 4 fails, the previous payload file is put back from `.old-NNN`, or, when there
+   was none, the new payload file is deleted. The temporary files are deleted. If the previous state cannot be
+   restored, nothing is deleted, and the tool prints where each file is:
+
+   ```
+   Error: cannot restore the previous state of <payload file>; nothing was deleted:
+     the previous payload file is <path>.old-NNN
+     the new payload file is <path>
+     the new cryptainer file is <path>
+   ```
+
+   The line of the previous payload file is printed only when one was moved aside, and the line of the new payload
+   file only without `--bundle`. The new files are named by where they are at that moment, which can be their
+   `.tmp-NNN` names.
+
+6. **Clean-up.** After a successful commit, the `.old-NNN` file is deleted. A failure to delete it gives
+   `Warning: cannot delete <path>.old-NNN, the previous version of <payload file>`, and the run still succeeds.
+7. **Durability** (POSIX systems). The directory of the cryptainer file is then flushed (`fsync` of the directory,
+   `EINVAL` meaning there is nothing to flush). A failure gives
+   `Error: cannot synchronize the directory of <cryptainer file>` and exit 1, although the outputs are kept.
+
+Without `--force`, the outputs are written at their final paths directly, and step 7 applies too.
+
+### 3.7 `--bundle` and a leftover payload file
+
+With `--bundle`, the cryptainer holds its payload ciphertext, and no payload file is written. A payload file left next
+to it by an earlier offloaded cryptainer of the same name would pass for its payload, so:
+
+- without `--force`, an existing `<cryptainer file>.payload` is refused like an existing output (section 3.5);
+- with `--force`, it is moved aside before the cryptainer is renamed, and deleted once the cryptainer is in place
+  (section 3.6, steps 4 to 6);
+- if that file is one of the input files, it is refused (section 3.5), and never deleted.
+
+### 3.8 Results and messages
+
+On success, stdout holds the cryptainer path, then, unless `--bundle` was given, the payload path, one per line, as
+built in section 3.3. On failure, stdout is empty.
+
+On failure, stderr holds at least one `Error:` line. A rejected input (an invalid profile or metadata, a refused
+cryptainer creation) gives exactly one line, a status error line (section 2.4).
+
+Contexts of status error lines:
+
+| Context | Step |
+|---|---|
+| `invalid device profile` | profile loading (3.4, step 5), with ` at <location>` when there is one |
+| `invalid metadata` | metadata decoding (3.4, step 6) |
+| `cryptainer creation failed` | encryptor creation (step 7) |
+| `payload encryption failed` | a chunk (step 9) |
+| `finalization failed` | finalization (step 10) |
+| `cryptainer writing failed` | cryptainer output (step 12) |
+
+Other error lines (besides those of sections 3.2, 3.5 and 3.6):
+
+```
+Error: cannot read the command line
+Error: cannot read the profile <path>
+Error: cannot read the metadata <path>
+Error: cannot open the input file <path>
+Error: cannot read the input file <path>
+Error: cannot write <path>
+Error: out of memory
+```
+
+---
+
+## 4. `wa_flightbox_test_driver`
+
+### 4.1 Synopsis
+
+```
+wa_flightbox_test_driver SUBCOMMAND ARGUMENTS...
+```
+
+Each call runs one function of the port and prints one JSON object on stdout. The driver is a test tool. It reaches
+internal functions of the port and a deterministic platform, and MUST NOT be shipped as a production tool.
+
+### 4.2 Arguments, output and exit codes
+
+- **Byte strings** are given in hex, in any letter case, an even number of digits, `""` for no bytes; or as `@FILE`,
+  for the raw bytes of a file, beyond the limits of command lines. Invalid hex or an unreadable `@FILE` is a usage
+  error (`Error: invalid hex for <NAME>`, `Error: cannot read <file> for <NAME>`).
+- **Numbers** are ASCII decimal digits, at most 2^64 − 1.
+- **Output**: one JSON object, on one line, ending with a newline. Byte strings are lowercase hex strings, numbers
+  are JSON integers, `"status"` holds a status name (section 2.4). Readers MUST parse it as JSON, not depend on key order or
+  white space. Implementations SHOULD print the C layout, `{"key": value, "key": value}`, keys in the order of
+  section 4.3 (the extra fields of section 4.4 may come first: Rust and Go print `implementation` before `backend`).
+- **Data fields** are printed only when the status is `WA_STATUS_OK`, unless section 4.3 says otherwise. Exception, in
+  C and Rust: tree fields are printed one format after the other, so if the WA-CBOR writer fails after the Extended
+  JSON one succeeded, the object holds `"json"` next to the error status.
+- **Tree fields**: where section 4.3 prints a tree (a cipherdict, a decoded document), it prints one field per format
+  of the build, `"json"` and/or `"cbor"`, holding the tree serialized by that writer (encryptor specification, sections
+  2.1 and 2.2).
+- **Exit codes**: 0 when the subcommand ran, even if it reports an error status; 2 on usage errors (an unknown
+  subcommand, a wrong argument count, an invalid argument, an unreadable `@FILE`), with the usage text on stderr; 1 on
+  a failure of the driver itself (an unreadable file named by an option, not by `@`; a file that cannot be written; out
+  of memory; stdout that cannot be written), with an `Error:` line on stderr, except when stdout cannot be written or
+  memory runs out, where every port exits with 1 silently.
+
+### 4.3 Subcommands
+
+| Subcommand and arguments | Function | Output fields |
+|---|---|---|
+| `build-info` | identity of the build (section 4.4) | `backend`, `document_formats`, `status`, and the fields of section 4.4 |
+| `symmetric-encrypt ALGO KEY IV_OR_NONCE PLAINTEXT` | one-shot encryption of `PLAINTEXT` into a cipherdict, with a given symkey (encryptor specification, section 3.4). `ALGO` is `AES_CBC`, `AES_EAX` or `CHACHA20_POLY1305`; `KEY` has 32 bytes; `IV_OR_NONCE` has 16 bytes (12 for `CHACHA20_POLY1305`) | tree fields, `status` |
+| `hpke-seal x25519\|ml-kem-768 PK RANDOMNESS INFO AAD PLAINTEXT` | HPKE base mode seal (section 3.5), the KEM drawing its randomness from `RANDOMNESS`, replayed byte for byte; a draw beyond its end fails | `enc`, `sealed`, then always `consumed_randomness_length` (bytes drawn), `status` |
+| `ml-kem-encapsulate PK COINS` | derandomized ML-KEM-768 encapsulation, after the public key check of profile loading. `PK` has 1184 bytes, `COINS` 32 | `kem_ciphertext`, `shared_secret`, `status` |
+| `cbor-decode CBOR` | decode a WA-CBOR document, then serialize it back with every writer | tree fields, `status` |
+| `serialize FORMAT symkey ALGO KEY IV_OR_NONCE` | serialization of a symkey, as a key cipher layer does, in `FORMAT` (`json` or `cbor`, a format of the build) | `serialized`, `status` |
+| `serialize FORMAT shard WRITTEN_INDEX SHARD` | serialization of a Shamir shard; `WRITTEN_INDEX` is its 1-based index, 1 to 255 | `serialized`, `status` |
+| `serialize FORMAT key-struct KEY_BYTES [METADATA_CBOR]` | serialization of the key struct of an asymmetric layer, with optional WA-CBOR metadata (`""` or absent for none) | `serialized`, `status` |
+| `wrap-key FORMAT ALGO PUBLIC_KEY KEY_BYTES [METADATA_CBOR]` | asymmetric wrapping of a key struct with the system randomness, after the key checks of profile loading. `ALGO` is `RSA_OAEP`, `ECIES_X25519` or `ML_KEM_768`; for `RSA_OAEP`, `PUBLIC_KEY` is `MODULUS:EXPONENT`, both in hex | tree fields, `status` |
+| `load-profile PROFILE_FILE` | load a device profile file (not a byte string: a path, `-` for stdin) | `status`, then always `location` (`""` when the status is `WA_STATUS_OK`) |
+| `encrypt-cryptainer OPTIONS` | deterministic cryptainer (section 4.5) | section 4.5 |
+| `batch` | batch mode (section 4.6), restricted drivers only | none |
+
+Arguments of the wrong count or form are usage errors, as are a `FORMAT` the build does not have
+(`Error: this build does not support the <format> format`, the format echoed as typed), an unknown algorithm, KEM or
+structure name, and byte strings of the wrong length for `symmetric-encrypt` and `serialize FORMAT symkey` (key and IV
+or nonce), `hpke-seal` (the public key) and `ml-kem-encapsulate`. An unreadable `PROFILE_FILE` is a driver failure
+(exit 1).
+
+### 4.4 `build-info`
+
+| Field | Type | Required | Values |
+|---|---|---|---|
+| `implementation` | string | no (`"c"` when absent) | `"rust"`, `"go"`, `"java"`; C prints none |
+| `backend` | string | yes | `"MBEDTLS"`, `"WOLFCRYPT"`, `"RUSTCRYPTO"`, `"GO_CRYPTO"` |
+| `document_formats` | array of strings | yes | the formats of the build, among `"json"` and `"cbor"`, in this order |
+| `target_architecture` | string | no (`"native"` when absent) | `"wasm32"` for the `wasm32-wasip1` Rust build |
+| `subcommands` | array of strings | no (all of section 4.3, `batch` excepted, when absent) | the subcommands offered by a restricted driver, `"batch"` included when it has batch mode |
+| `status` | string | yes | `"WA_STATUS_OK"` |
+
+A driver MAY add other fields, which readers MUST ignore (Go prints `fips140_enabled`, a boolean, `fips140_version`
+and `go_version`). The OpenSpec change `unify-flightbox-encryptor-apis` adds the build information fields common to
+every port (`version`, `test_support`, and `native_library_version` in the bindings).
+
+A driver that cannot tell its build information fails with exit 1 (Java: when the native library is not a test-support
+build).
+
+### 4.5 `encrypt-cryptainer`
+
+```
+encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]
+                   [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+```
+
+Options come in pairs, in any order; each one takes a value. `--profile`, `--input` and `--output-cryptainer` are
+required. Unlike the encryption tool, this subcommand reads whole files into memory, has no overwrite protection, and
+runs on a deterministic platform, so that every port produces the same bytes from the same arguments.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--profile FILE` | required | device profile file |
+| `--input FILE` | required | payload file |
+| `--output-cryptainer FILE` | required | cryptainer file, created or truncated |
+| `--output-payload FILE` | none: inline ciphertext | offloads the payload ciphertext into this file, created or truncated |
+| `--format` | the build default (section 3.1) | document format |
+| `--metadata FILE` | none | metadata, a WA-CBOR document |
+| `--chunk-size N` | 0 | chunk size; 0, or a size above the payload length, gives the whole payload in one chunk. An empty payload gives one chunk of 0 bytes |
+| `--seed N` | 1 | seed of the deterministic random generator |
+| `--time T` | 17672256000000 (2026-01-01T00:00:00Z) | first value of the clock, in ten-thousandths of a second since the Unix epoch |
+
+**Deterministic platform.** Ports MUST reproduce it exactly, together with the order of random draws of the encryptor
+specification (section 6.8):
+
+- the random generator is splitmix64, its 64-bit state starting at the seed. Each call that asks for `L` bytes draws
+  `ceil(L / 8)` values, each written as 8 little-endian bytes, the unused bytes of the last value being dropped. A
+  value is drawn by adding `0x9e3779b97f4a7c15` to the state, then mixing the new state
+  `z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9; z = (z ^ (z >> 27)) * 0x94d049bb133111eb; z ^ (z >> 31)`, all modulo 2^64;
+- the clock returns its current value, then adds 1 to it, at each call.
+
+**Output.** The files are written only when the status is `WA_STATUS_OK`, the payload file first. Then the driver
+prints:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `status` | yes | status of the whole operation: profile loading, metadata decoding, creation, chunks, finalization, writing |
+| `location` | yes | location of the faulty item, `""` when there is none |
+| `random_call_count` | SHOULD | number of calls to the random generator, zero-length calls included |
+| `peak_allocated_bytes`, `leaked_block_count`, `unwiped_secret_release_count` | MAY | figures of an instrumented allocator (C only) |
+
+An unreadable profile, payload or metadata file (`Error: cannot read an input file, or out of memory`) or a failure to
+write an output (`Error: cannot write the output files`) is a driver failure (exit 1).
+
+### 4.6 Batch mode
+
+A driver whose start-up is slow (a JVM) MAY offer a batch mode, listed as `"batch"` in the `subcommands` field of
+`build-info`. It is started as `wa_flightbox_test_driver batch`, with no other argument, and keeps running while
+requests come in on stdin. Integers are 32-bit, big-endian, unsigned.
+
+- **Request**: the argument count `N`, then `N` times the byte length of an argument and its UTF-8 bytes. The arguments
+  are those of a single run, the subcommand first. `batch` itself is refused as a request: its response is a usage
+  error (exit code 2, the usage on stderr).
+- **Response**: the exit code, the length of the stdout bytes and the bytes, the length of the stderr bytes and the bytes,
+  exactly what a single run with these arguments would give. Each response is flushed.
+
+A request that throws (a bug) gets a response with exit code 1 and the error on its stderr, and the batch goes on,
+except after a fatal error of the runtime (out of memory, stack overflow), after which the driver writes the response,
+prints `Error: batch stopped after a virtual machine error` on its own stderr, and exits with 1.
+
+The driver exits with 0 at the end of stdin, between requests. It exits with 1, with an `Error: batch request: ...`
+line on its own stderr, on a truncated request, more than 4096 arguments, an argument longer than 16 MiB, or one that is
+not UTF-8; and with `Error: cannot write a batch response: ...` when it cannot write a response.
+
+Within a batch, `-` cannot name stdin (it carries the requests): it fails as an unreadable file, exit code 1 in the
+response. The current directory is that of the driver process. A client MUST run a request that uses `-` or another current directory as a single run.
+
+---
+
+## 5. Platform notes
+
+- **WebAssembly (`wasm32-wasip1` under Node.js).** The launchers `<tool>.mjs` run the tool under `node:wasi`
+  (preview 1), with the environment of the process, stdin, stdout and stderr, and its exit code. The current
+  directory is preopened as `.`. Every argument is examined, option values included: on POSIX systems, the top-level
+  directory of each absolute path (also after `@`) is preopened as itself; on Windows, the drive of the current
+  directory and each drive named by an absolute drive path are preopened as `/<letter>`, and those paths are rewritten
+  to `/<letter>/...`, with forward slashes. As a result, under WASI:
+  - relative paths that go above the current directory, UNC paths, drive-relative paths (`C:x`) and root-relative
+    paths (`\dir\x`) are not reachable;
+  - a preopen whose directory does not exist (`-o /nonexistent/x`) makes Node.js fail before the tool starts (exit 1,
+    with a JavaScript stack trace, not an `Error:` line);
+  - the paths printed on Windows are the rewritten ones;
+  - there are no permission bits;
+  - outputs being inputs are compared lexically, the current directory being `/` for the tool: links are never
+    detected, two spellings of one file are missed, and two different files can be taken as the same (a relative `x`
+    and an absolute `/x`), which is why the interop suite skips that test for such builds;
+  - Node.js prints a warning line on stderr unless it runs with `--no-warnings`, which the interop suite passes, not the
+    launcher.
+- **Java.** The JVM reads its arguments in the ANSI code page on Windows, so names outside it cannot be passed. The
+  tools look for the native library next to their JARs, and set the system property
+  `org.witnessangel.flightbox.library.path` to it when it is there and the property is not set already (it can be set
+  through `JAVA_OPTS` in the start scripts); otherwise the library is looked for in `java.library.path`, then in the
+  desktop natives JAR. The Java CLI decodes `-m` metadata with a function that only test-support builds of the native
+  library have, which the installation of the host tools ships.
+
+---
+
+## 6. Interoperability suite
+
+The pytest suite of `ports/reimplementations/c-language/tests/interop/` runs against every build that has these two
+tools. It is configured through environment variables only:
+
+| Variable | Meaning |
+|---|---|
+| `WA_FLIGHTBOX_C_BUILD_DIR` | directories holding the two tools, separated by `os.pathsep` (`:` on POSIX systems, `;` on Windows), in order; when empty, every test is skipped except those that need no build; a listed directory without the tools is an error |
+| `WA_FLIGHTBOX_NODE` | Node.js executable for the `.mjs` launchers (`node` by default) |
+| `WA_FLIGHTBOX_NO_BATCH` | any value other than `""` or `0` runs one process per driver call, even for drivers with batch mode |
+| `JAVA_HOME` | JVM used by the Java start scripts |
+
+The suite finds each tool in a build directory as `<tool>.exe`, `<tool>.bat` or `<tool>` on Windows, `<tool>` or
+`<tool>.exe` elsewhere, or else as `<tool>.mjs`, run with Node.js (`--no-warnings`). It runs `build-info` once per build,
+and names the build `[implementation-][architecture-]<backend in lowercase>-<formats joined by +>`, without
+implementation for C and without architecture for native builds (`mbedtls-json+cbor`, `go-go_crypto-json+cbor`,
+`rust-wasm32-rustcrypto-json+cbor`). Tests are parametrized by build and by document format of the build.
+
+How the suite uses the tools, which ports MUST support:
+
+- a driver call MUST exit with 0 and print one JSON object; byte strings are given in hex while their raw bytes fit in
+  a budget of 8 KiB per call (16 KiB of hex text), and as `@FILE` beyond; the budget is filled in argument order, so a
+  small argument after one sent as a file can still be inline;
+- a test that needs a driver subcommand not listed in `subcommands` is skipped for that build;
+- batch mode is used when the build lists `batch`, the variable above allows it, and no argument is `-`; the batch
+  process lives for the whole session, and is restarted when it ends without answering or when the current directory
+  changes;
+- every tool run has a 600-second timeout;
+- the CLI tests (`test_c_flightbox_cli_files.py`) check sections 3.2 to 3.8: chunk sizes accepted and refused, stdin used
+  once, outputs being inputs, existing outputs with and without `--force`, rollback when the cryptainer cannot be
+  replaced, the leftover payload file of `--bundle`, files locked or read-only on Windows, permissions kept on POSIX
+  systems, and names outside ASCII; the rejection tests (`test_c_flightbox_rejections.py`) check the status error line
+  of each rejected input, an empty stdout, no output file and a non-zero exit;
+- the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte.
+
+---
+
+## 7. Differences between ports (informative)
+
+As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C.
+
+| Topic | Differences |
+|---|---|
+| Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust (on every system, so native Rust cannot take a non-UTF-8 file name on POSIX) and Go: `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters by U+FFFD (non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver does not convert its arguments to UTF-8 on Windows; the Rust and Go drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
+| Same-file check (Rust, POSIX) | Rust uses the `same_file` crate, which opens both paths for reading: an unreadable output is never recognised as an input, and a FIFO at an output path blocks the tool, this check coming before the existence check. C and Go compare the device and inode from `stat` |
+| Formats of the build | Go and Java always have both formats: the usage always says `(default: json)` and the format check never fails |
+| Usage text | Rust and Java word the `--bundle` and `--force` lines differently |
+| Payload output creation | C creates it before the encryptor (section 3.4, step 8); Rust, Go and Java after |
+| Read-only check before the commit (Windows) | Rust and Java have none. A read-only payload file is moved aside and replaced; Rust then deletes its `.old-NNN` copy (the standard library deletes read-only files; exit 0, no warning), Java warns that it cannot (exit 0, the copy left behind). A read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The suite tests the read-only payload case for C only, and its comment on the non-C behaviour is out of date for Rust |
+| Permissions kept on replacement, `0644` default | Rust and Java create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files; Go behaves like C. The suite tests this for C only |
+| Directory flush after the commit | Rust and Java have none |
+| Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through |
+| Status of write failures | Java reports every cryptainer write failure as `WA_STATUS_SINK_WRITE_FAILURE`. Its payload output is buffered (64 KiB) and flushed by the finalization, so payload write failures come in the contexts `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, instead of `Error: cannot write <payload file>` |
+| Error locations | C truncates them to 255 bytes |
+| Java metadata check | the Java CLI decodes metadata through a test-support function of the native library |
+| `build-info` | Rust adds `implementation: "rust"` (and `target_architecture: "wasm32"` for WASI); Go adds `implementation`, `fips140_enabled`, `fips140_version`, `go_version`; Java adds `implementation` and `subcommands` |
+| Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |
+| `encrypt-cryptainer` output | Rust and Go print `status`, `location`, `random_call_count`; Java prints `status` and `location` only |
+| Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
+| Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |
+| Driver output on a late failure | C prints field by field, so a failure can leave a partial object (exit 1); the others print the object whole |
+| Crashes | Rust: a panic exits with 101 in debug builds (those the suite uses); release builds abort (`panic = "abort"`: SIGABRT, 134, on POSIX, `0xC0000409` on Windows), and a failed allocation aborts in every build. WASI builds are release builds, so a panic is a trap: exit 1 with a JavaScript stack trace. Go: panics and allocation failures (a 1 GiB chunk) exit with 2. Java: an uncaught exception or error (a missing native library, an out-of-memory error outside the guarded allocations) prints `Exception in thread "main"` and a stack trace, exit 1; in batch mode, this goes into the response |
+
+---
+
+## 8. Open points
+
+Decisions to take before this draft becomes normative:
+
+1. **Divergences of section 7.** Bring Rust and Java to the C file handling (read-only check, permissions, directory
+   flush, write-through renames, and for Rust a same-file check by device and inode), or relax sections 3.5 to 3.7
+   into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
+   before the encryption in every port (section 3.4).
+2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go), and
+   apply it to both tools of every port.
+3. **Error line layout.** The change `unify-flightbox-encryptor-apis` (design D6) moves library error messages to
+   `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Decide whether the status error lines of section 2.4
+   follow it, which needs the regular expression of the rejection tests to change, or keep their current form.
+4. **`random_call_count`.** Make it required, which needs the Java test support to count random calls.
+5. **Crashes.** Decide whether tools catch panics and runtime errors and turn them into exit 1, so that no crash uses
+   the usage-error code 2 (Go).
+6. **Where the ports' requirements point.** Once this document is normative, the requirements on host tools in the C,
+   Rust, Go and Java OpenSpec specs can refer to it instead of to the C tools.

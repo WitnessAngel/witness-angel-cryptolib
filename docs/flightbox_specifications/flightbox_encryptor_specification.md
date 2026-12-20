@@ -27,6 +27,7 @@ Sources of truth (in this repository):
 | MicroPython platform utilities | `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, `ports/reimplementations/micropython/src/cryptainer/fallback_adapter.py` |
 | Pure-Python HPKE X25519 seal | `src/wacryptolib/_crypto_backend/fallback/hpke_x25519_seal.py` (vendored in `ports/reimplementations/micropython/lib/`) |
 | Device profile (input of embedded encryptors) | `docs/flightbox_specifications/flightbox_device_profile_specification.md` |
+| Host command-line tools of the ports (`wa_flightbox_encrypt_file_cli`, `wa_flightbox_test_driver`) | `docs/flightbox_specifications/flightbox_cli_specification.md` |
 | C reimplementation (steps 1 to 3, informative) | `ports/reimplementations/c-language/` (`README.md`, unit test vector generators in `tests/unit/generate_*.py`, interop suites in `tests/interop/`) |
 | Rust reimplementation (steps 1 to 3, informative) | `ports/reimplementations/rust/` (`README.md`, test vectors as JSON files in `test_vectors/`, checked by the interop suites of the C tree) |
 | Go reimplementation (steps 1 to 3, informative) | `ports/reimplementations/go/` (`README.md`; tests reading the Rust tree's test vectors, interop suites of the C tree run against its host tools) |

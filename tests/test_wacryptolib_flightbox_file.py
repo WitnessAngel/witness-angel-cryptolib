@@ -584,6 +584,11 @@ class _CountingStream(io.BytesIO):
         self.bytes_read += len(data)
         return data
 
+    def readinto(self, buffer):
+        count = super().readinto(buffer)
+        self.bytes_read += count
+        return count
+
 
 def test_loading_without_ciphertext_reads_no_chunk_content():
     head, tail = _enc(_head()), _enc(_tail())
@@ -605,6 +610,48 @@ def test_loading_without_ciphertext_reads_no_chunk_content():
     assert full_bytes_read == len(data)
     assert full_content.cryptainer == content.cryptainer and full_content.findings == content.findings
     assert full_content.payload_ciphertext == b"".join(chunks)
+
+
+@pytest.mark.parametrize("ciphertext_size", [0, 1, 2, 1000])
+def test_reading_small_ciphertexts(tmp_path, ciphertext_size):
+    ciphertext = os.urandom(ciphertext_size)
+    chunks = [ciphertext[:1], ciphertext[1:]] if ciphertext_size > 1 else [ciphertext]
+    path = _write_file(tmp_path, "x.flightbox", FLIGHTBOX_FILE_LABEL, _enc(_head()), *map(_chunk, chunks), _enc(_tail()))
+    content = read_flightbox_file(path)
+    assert type(content.payload_ciphertext) is bytes and content.payload_ciphertext == ciphertext
+    assert content.findings == []
+
+
+def test_reading_ciphertext_into_a_single_buffer(tmp_path):
+    import tracemalloc
+
+    chunk_count, chunk_size = 16, 1024 * 1024
+    chunks = [os.urandom(chunk_size) for _ in range(chunk_count)]
+    path = _write_file(tmp_path, "x.flightbox", FLIGHTBOX_FILE_LABEL, _enc(_head()), *map(_chunk, chunks), _enc(_tail()))
+    del chunks[1:]
+
+    tracemalloc.start()
+    try:
+        content = read_flightbox_file(path)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert type(content.payload_ciphertext) is bytes  # What the cryptainer structure requires
+    assert len(content.payload_ciphertext) == content.ciphertext_size == chunk_count * chunk_size
+    assert content.payload_ciphertext.startswith(chunks[0])
+    assert peak < 1.25 * chunk_count * chunk_size, peak  # The ciphertext is held once, not twice
+
+    # A file which shrinks while its ciphertext is read is refused
+    class _ShrinkingStream(io.BytesIO):
+        def readinto(self, buffer):
+            return 0
+
+    data = path.read_bytes()
+    reader = _flightbox_file._FlightboxFileReader(
+        _ShrinkingStream(data), file_size=len(data), include_payload_ciphertext=True
+    )
+    with pytest.raises(FlightboxFileError, match="shrank"):
+        reader.read(filename="x.flightbox")
 
 
 def test_findings_are_logged(tmp_path):

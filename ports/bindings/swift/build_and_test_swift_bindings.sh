@@ -10,13 +10,16 @@
 #      - on Linux, the static libraries of wa_flightbox_ffi (cargo feature c-abi), copied to
 #        build/native/linux/VARIANT/, where Package.swift finds the test-support one;
 #      - on macOS, the XCFrameworks of build_xcframework.sh;
-#   3. the trap lint of Sources/ (check_no_trapping_code.py), after its self-test;
+#   3. the trap lint of Sources/ and host_tools/Sources/ (check_no_trapping_code.py), after its self-test;
 #   4. swift build of the library, then of the tests, in the Swift 6 language mode, refusing any warning;
 #   5. swift test, writing the cryptainers of the outputs test into <build root>/binding_outputs;
 #   6. swift test under the Thread Sanitizer;
-#   7. the wacryptolib decryption of those cryptainers (ports/bindings/tests/test_binding_outputs_decryption.py), when
-#      the Python interpreter has wacryptolib's dependencies;
-#   8. on macOS only, xcodebuild: the tests on an iOS simulator, and the link of the tests for an iOS device.
+#   7. the host tools (host_tools/, OpenSpec change add-swift-flightbox-cli): their build, refusing any warning, and
+#      their tests; their directory is written to <build root>/interop_build_dirs.txt;
+#   8. when the Python interpreter has wacryptolib's dependencies, the wacryptolib decryption of the cryptainers of the
+#      Swift tests and of the command-line tool, its messages compared with those of the Rust tool
+#      (ports/bindings/tests/test_binding_outputs_decryption.py), and the interoperability suite over the host tools;
+#   9. on macOS only, xcodebuild: the tests on an iOS simulator, and the link of the tests for an iOS device.
 # Linux is where the layer is developed and tested, not a platform it is delivered for (design, Implementation
 # notes of the Swift layer). Every step passes on macOS 27.3 with Xcode 27.3 (2026-12-19).
 #
@@ -30,8 +33,8 @@
 #   WA_CARGO_TARGET_DIR      cargo target directory on Linux (default: <build root>/cargo); the test-support build
 #                            uses the same path with a -test-support suffix
 #   WA_SWIFT                 the swift driver (default: swift)
-#   WA_PYTHON                Python 3.11+ interpreter for steps 3 and 7 (default: python3)
-#   WA_IOS_SIMULATOR_DESTINATION  xcodebuild destination of step 8 (default: platform=iOS Simulator,name=iPhone 17)
+#   WA_PYTHON                Python 3.11+ interpreter for steps 3 and 8 (default: python3)
+#   WA_IOS_SIMULATOR_DESTINATION  xcodebuild destination of step 9 (default: platform=iOS Simulator,name=iPhone 17)
 #   WA_REQUIRE_ALL_STEPS     1 to fail instead of skipping a step (CI)
 #   WA_SKIP_THREAD_SANITIZER 1 to skip step 6
 
@@ -156,14 +159,17 @@ NATIVE_STATUS=$?
 
 run_step "Trap lint self-test" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" --self-test
 run_step "Trap lint of Sources/" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" "$SOURCE_DIR/Sources"
+run_step "Trap lint of host_tools/Sources/" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" \
+    "$SOURCE_DIR/host_tools/Sources"
 
 # 4. SWIFT BUILD #
 
-# swift_build_without_warnings LOG ARGUMENTS... ; swift build, failing on any warning of its output
-swift_build_without_warnings() {
-    local log="$1"
-    shift
-    (cd "$SOURCE_DIR" && "$SWIFT" build --scratch-path "$SCRATCH_PATH" "$@") 2>&1 | tee "$log"
+# build_package_without_warnings PACKAGE_DIRECTORY SCRATCH_PATH LOG ARGUMENTS... ; swift build, failing on any warning of
+# its output
+build_package_without_warnings() {
+    local package_directory="$1" scratch_path="$2" log="$3"
+    shift 3
+    (cd "$package_directory" && "$SWIFT" build --scratch-path "$scratch_path" "$@") 2>&1 | tee "$log"
     local status="${PIPESTATUS[0]}"
     [ "$status" -eq 0 ] || return "$status"
     if grep -E -q "warning:" "$log"; then
@@ -171,6 +177,11 @@ swift_build_without_warnings() {
         grep -E "warning:" "$log" | sort -u >&2
         return 1
     fi
+}
+
+# swift_build_without_warnings LOG ARGUMENTS... ; the same for the package of the library
+swift_build_without_warnings() {
+    build_package_without_warnings "$SOURCE_DIR" "$SCRATCH_PATH" "$@"
 }
 
 if [ "$NATIVE_STATUS" -ne 0 ]; then
@@ -212,10 +223,37 @@ else
     run_step "swift test under the Thread Sanitizer" run_thread_sanitizer_tests
 fi
 
-# 7. DECRYPTION BY WACRYPTOLIB #
+# 7. HOST TOOLS #
 
-# The self-tests of the check encrypt files with the Rust command-line tool, built here (already done under tox)
-# unless WA_RUST_ENCRYPT_FILE_CLI names one
+# Over the test-support native library, WA_FLIGHTBOX_FFI_VARIANT being exported above
+HOST_TOOLS_DIR="$SOURCE_DIR/host_tools"
+HOST_TOOLS_SCRATCH_PATH="$SCRATCH_PATH-host-tools"
+HOST_TOOLS_BIN_DIR=""
+build_host_tools() {
+    build_package_without_warnings "$HOST_TOOLS_DIR" "$HOST_TOOLS_SCRATCH_PATH" "$BUILD_ROOT/swift_build_host_tools.log" \
+        --build-tests || return 1
+    HOST_TOOLS_BIN_DIR="$(cd "$HOST_TOOLS_DIR" &&
+        "$SWIFT" build --scratch-path "$HOST_TOOLS_SCRATCH_PATH" --show-bin-path)" || return 1
+    [ -x "$HOST_TOOLS_BIN_DIR/wa_flightbox_encrypt_file_cli" ] &&
+        [ -x "$HOST_TOOLS_BIN_DIR/wa_flightbox_test_driver" ] || return 1
+    echo "$HOST_TOOLS_BIN_DIR" > "$BUILD_ROOT/interop_build_dirs.txt"
+}
+run_host_tools_tests() {
+    (cd "$HOST_TOOLS_DIR" && "$SWIFT" test --scratch-path "$HOST_TOOLS_SCRATCH_PATH")
+}
+rm -f "$BUILD_ROOT/interop_build_dirs.txt"
+run_step "swift build of the host tools (no warnings)" build_host_tools
+HOST_TOOLS_STATUS=$?
+if [ "$HOST_TOOLS_STATUS" -eq 0 ]; then
+    run_step "swift test of the host tools" run_host_tools_tests
+else
+    skip_step "swift test of the host tools: their build failed"
+fi
+
+# 8. CHECKS BY WACRYPTOLIB #
+
+# The check also encrypts files with the Rust command-line tool, built here (already done under tox) unless
+# WA_RUST_ENCRYPT_FILE_CLI names one, and with the Swift one
 run_decryption_check() {
     local rust_cli="${WA_RUST_ENCRYPT_FILE_CLI:-}"
     if [ -z "$rust_cli" ]; then
@@ -225,18 +263,32 @@ run_decryption_check() {
     fi
     (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
         WA_BINDING_OUTPUTS_DIR="$BINDING_OUTPUTS_DIR" WA_RUST_ENCRYPT_FILE_CLI="$rust_cli" \
+        WA_SWIFT_ENCRYPT_FILE_CLI="${HOST_TOOLS_BIN_DIR:+$HOST_TOOLS_BIN_DIR/wa_flightbox_encrypt_file_cli}" \
         "$PYTHON" -m pytest -q ports/bindings/tests/test_binding_outputs_decryption.py)
 }
-if [ "$SWIFT_TEST_STATUS" -ne 0 ]; then
-    skip_step "wacryptolib decryption: swift test failed"
-elif ! (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src" "$PYTHON" -c "import pytest, wacryptolib.cryptainer") \
+# The tests needing a driver subcommand other than build-info are skipped by the suite
+run_interoperability_suite() {
+    (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+        WA_FLIGHTBOX_C_BUILD_DIR="$HOST_TOOLS_BIN_DIR" \
+        "$PYTHON" -m pytest -q ports/reimplementations/c-language/tests/interop)
+}
+if ! (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src" "$PYTHON" -c "import pytest, wacryptolib.cryptainer") \
     >/dev/null 2>&1; then
-    skip_step "wacryptolib decryption: $PYTHON lacks pytest or wacryptolib's dependencies (run it with tox)"
+    skip_step "checks by wacryptolib: $PYTHON lacks pytest or wacryptolib's dependencies (run it with tox)"
 else
-    run_step "wacryptolib decryption of the Swift outputs" run_decryption_check
+    if [ "$SWIFT_TEST_STATUS" -ne 0 ]; then
+        skip_step "wacryptolib decryption: swift test failed"
+    else
+        run_step "wacryptolib decryption of the Swift outputs" run_decryption_check
+    fi
+    if [ "$HOST_TOOLS_STATUS" -ne 0 ]; then
+        skip_step "interoperability suite: the build of the host tools failed"
+    else
+        run_step "interoperability suite over the Swift host tools" run_interoperability_suite
+    fi
 fi
 
-# 8. XCODEBUILD (macOS) #
+# 9. XCODEBUILD (macOS) #
 
 run_simulator_tests() {
     (cd "$SOURCE_DIR" && xcodebuild test -scheme WAFlightbox -destination "$IOS_SIMULATOR_DESTINATION" \

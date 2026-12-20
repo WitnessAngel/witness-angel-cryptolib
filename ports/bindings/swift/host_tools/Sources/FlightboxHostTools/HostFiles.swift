@@ -1,0 +1,202 @@
+// This file is part of Witness Angel Cryptolib
+// SPDX-FileCopyrightText: Copyright Prolifik SARL
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+// File operations of the host tools, after those of the Rust tools (wa_flightbox_host_tools/src/lib.rs). Paths go to
+// the operating system as the UTF-8 bytes given: FileManager and URL may normalize Unicode names.
+
+/// Call `body` again while it is interrupted by a signal.
+private func retryingInterruptions<Result: SignedInteger>(_ body: () -> Result) -> Result {
+    while true {
+        let result = body()
+        if result != -1 || errno != EINTR {
+            return result
+        }
+    }
+}
+
+/// A file descriptor open for reading, nil on failure. A directory opens, and fails at the first read.
+func openForReading(_ path: String) -> Int32? {
+    let fileDescriptor = retryingInterruptions { open(path, O_RDONLY | O_CLOEXEC) }
+    return fileDescriptor >= 0 ? fileDescriptor : nil
+}
+
+/// A file descriptor of a new file, nil when anything exists at this path or when the file cannot be created.
+func createNewFile(_ path: String) -> Int32? {
+    let fileDescriptor = retryingInterruptions { open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666) }
+    return fileDescriptor >= 0 ? fileDescriptor : nil
+}
+
+/// Close a file descriptor whose content no longer matters, or was read only.
+func closeQuietly(_ fileDescriptor: Int32) {
+    _ = close(fileDescriptor)
+}
+
+/// Fill `buffer`, short only at the end of the file: the length read, nil on failure.
+func readFully(_ fileDescriptor: Int32, into buffer: UnsafeMutableRawBufferPointer) -> Int? {
+    var length = 0
+    while length < buffer.count {
+        let remaining = UnsafeMutableRawBufferPointer(rebasing: buffer[length...])
+        let readCount = retryingInterruptions { read(fileDescriptor, remaining.baseAddress, remaining.count) }
+        guard readCount >= 0 else { return nil }
+        if readCount == 0 {
+            break
+        }
+        length += readCount
+    }
+    return length
+}
+
+/// Write all the bytes; whether it succeeded.
+func writeFully(_ fileDescriptor: Int32, _ bytes: UnsafeRawBufferPointer) -> Bool {
+    var remaining = bytes
+    while !remaining.isEmpty {
+        let writtenCount = retryingInterruptions { write(fileDescriptor, remaining.baseAddress, remaining.count) }
+        guard writtenCount > 0 else { return false }
+        remaining = UnsafeRawBufferPointer(rebasing: remaining[writtenCount...])
+    }
+    return true
+}
+
+/// The whole content of a file, or of the standard input for `-`; nil on failure.
+func readFile(_ path: String) -> Data? {
+    let isStandardInput = path == "-"
+    guard let fileDescriptor = isStandardInput ? STDIN_FILENO : openForReading(path) else { return nil }
+    defer {
+        if !isStandardInput {
+            closeQuietly(fileDescriptor)
+        }
+    }
+    var content = Data()
+    var block = [UInt8](repeating: 0, count: 1 << 16)
+    while true {
+        guard let length = block.withUnsafeMutableBytes({ readFully(fileDescriptor, into: $0) }) else { return nil }
+        content.append(contentsOf: block[..<length])
+        if length < block.count {
+            return content
+        }
+    }
+}
+
+private func fileInformation(_ path: String) -> stat? {
+    var information = stat()
+    return stat(path, &information) == 0 ? information : nil
+}
+
+/// Whether something exists at this path (symbolic links being followed).
+func fileExists(_ path: String) -> Bool {
+    fileInformation(path) != nil
+}
+
+/// Whether both paths lead to the same existing file, under any name (relative paths, links).
+func filesAreSame(_ pathA: String, _ pathB: String) -> Bool {
+    guard let informationA = fileInformation(pathA), let informationB = fileInformation(pathB) else { return false }
+    return informationA.st_dev == informationB.st_dev && informationA.st_ino == informationB.st_ino
+}
+
+/// Delete a file; whether it succeeded.
+func deleteFile(_ path: String) -> Bool {
+    unlink(path) == 0
+}
+
+/// Move a complete file to its final path, replacing what is there; whether it succeeded.
+func replaceFile(_ sourcePath: String, _ destinationPath: String) -> Bool {
+    rename(sourcePath, destinationPath) == 0
+}
+
+/// Create a new file next to `finalPath`, named after it with `label` and a number: its descriptor and its path.
+func createNewSiblingFile(_ finalPath: String, label: String) -> (fileDescriptor: Int32, path: String)? {
+    for attempt in 0..<1000 {
+        let number = String(attempt)
+        let paddedNumber = String(repeating: "0", count: max(0, 3 - number.count)) + number
+        let siblingPath = "\(finalPath).\(label)-\(paddedNumber)"
+        if let fileDescriptor = createNewFile(siblingPath) {
+            return (fileDescriptor, siblingPath)
+        }
+        if !fileExists(siblingPath) {
+            return nil  // Not a name clash: the directory is not writable
+        }
+    }
+    return nil
+}
+
+/// Move the file at `path` to a new name next to it (`path.old-NNN`), leaving nothing at `path`: the new path, to be
+/// given to `replaceFile` to put the file back; nil on failure.
+func moveFileAside(_ path: String) -> String? {
+    // The name is reserved by an empty file, which the renaming replaces
+    guard let (fileDescriptor, backupPath) = createNewSiblingFile(path, label: "old") else { return nil }
+    closeQuietly(fileDescriptor)
+    guard replaceFile(path, backupPath) else {
+        _ = deleteFile(backupPath)
+        return nil
+    }
+    return backupPath
+}
+
+/// Have the operating system write a file to its storage device; whether it succeeded.
+private func synchronize(_ fileDescriptor: Int32) -> Bool {
+    #if canImport(Darwin)
+    // On Apple systems fsync leaves the data in the cache of the device
+    if retryingInterruptions({ fcntl(fileDescriptor, F_FULLFSYNC) }) != -1 {
+        return true
+    }
+    // Some file systems, such as network ones, do not have it
+    guard [ENOTSUP, EINVAL, ENOTTY].contains(errno) else { return false }
+    #endif
+    return retryingInterruptions { fsync(fileDescriptor) } == 0
+}
+
+/// A new file written through a buffer.
+final class BufferedOutputFile {
+    private static let bufferSize = 1 << 16
+
+    private var fileDescriptor: Int32
+    private var buffer: [UInt8] = []
+
+    /// Takes ownership of `fileDescriptor`.
+    init(fileDescriptor: Int32) {
+        self.fileDescriptor = fileDescriptor
+        buffer.reserveCapacity(Self.bufferSize)
+    }
+
+    deinit {
+        if fileDescriptor >= 0 {
+            closeQuietly(fileDescriptor)
+        }
+    }
+
+    /// Whether it succeeded.
+    func write(_ bytes: Data) -> Bool {
+        if buffer.count + bytes.count > Self.bufferSize, !flush() {
+            return false
+        }
+        if bytes.count > Self.bufferSize {
+            return bytes.withUnsafeBytes { writeFully(fileDescriptor, $0) }
+        }
+        buffer.append(contentsOf: bytes)
+        return true
+    }
+
+    private func flush() -> Bool {
+        let isWritten = buffer.withUnsafeBytes { writeFully(fileDescriptor, $0) }
+        buffer.removeAll(keepingCapacity: true)
+        return isWritten
+    }
+
+    /// Write what is still buffered, have the operating system write the file to its storage device, and close it:
+    /// after a success, the content survives a power loss, and so does a renaming of the file made afterwards.
+    func finish() -> Bool {
+        let isWritten = flush() && synchronize(fileDescriptor)
+        let isClosed = close(fileDescriptor) == 0
+        fileDescriptor = -1
+        return isWritten && isClosed
+    }
+}

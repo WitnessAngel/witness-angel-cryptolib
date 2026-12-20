@@ -22,6 +22,9 @@ Each cryptainer must pass wacryptolib's strict validation (Python and JSON-Schem
 formats of its document format, hold the expected metadata, and decrypt to the expected payload with no report
 error. Without the variable, the manifest tests are skipped (unless WA_REQUIRE_ALL_STEPS=1); the check itself is
 then still tested on outputs of the Rust command-line tool, when its build is found.
+
+The outputs of the Swift command-line tool (ports/bindings/swift/host_tools) named by $WA_SWIFT_ENCRYPT_FILE_CLI, if
+any, are checked likewise, and its help and usage errors compared with those of the Rust tool.
 """
 
 import hashlib
@@ -38,6 +41,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 INTEROP_DIR = REPOSITORY_ROOT / "ports" / "reimplementations" / "c-language" / "tests" / "interop"
 OUTPUTS_DIR_ENVIRONMENT_VARIABLE = "WA_BINDING_OUTPUTS_DIR"
 RUST_CLI_ENVIRONMENT_VARIABLE = "WA_RUST_ENCRYPT_FILE_CLI"
+SWIFT_CLI_ENVIRONMENT_VARIABLE = "WA_SWIFT_ENCRYPT_FILE_CLI"
 CLI_NAME = "wa_flightbox_encrypt_file_cli"
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
 
@@ -127,7 +131,7 @@ def test_binding_outputs_are_decrypted(tmp_path):
     print("%d binding outputs of %s decrypted" % (len(entries), outputs_dir))
 
 
-# THE CHECK ITSELF, ON OUTPUTS OF THE RUST COMMAND-LINE TOOL #
+# THE CHECK ITSELF, ON OUTPUTS OF THE COMMAND-LINE TOOLS #
 
 
 def _get_rust_cli_path() -> Path:
@@ -144,12 +148,23 @@ def _get_rust_cli_path() -> Path:
     pytest.skip(message)
 
 
-def _write_rust_cli_outputs(outputs_dir: Path) -> list:
-    """Outputs of the Rust command-line tool, in each format, offloaded and bundled, with a manifest."""
+def _get_swift_cli_path() -> Path:
+    # Given by the environment of the Swift bindings only: not required by the others, whatever WA_REQUIRE_ALL_STEPS
+    from_environment = os.environ.get(SWIFT_CLI_ENVIRONMENT_VARIABLE)
+    if not from_environment:
+        pytest.skip("No Swift command-line tool given in %s" % SWIFT_CLI_ENVIRONMENT_VARIABLE)
+    return Path(from_environment).resolve()
+
+
+CLI_PATH_GETTERS = {"rust": _get_rust_cli_path, "swift": _get_swift_cli_path}
+
+
+def _write_cli_outputs(outputs_dir: Path, implementation="rust") -> list:
+    """Outputs of a command-line tool, in each format, offloaded and bundled, with a manifest."""
     from wacryptolib.utilities import dump_to_cbor_bytes
 
     interop = _interop()
-    cli_path = _get_rust_cli_path()
+    cli_path = CLI_PATH_GETTERS[implementation]()
     profile_name = "synthetic_all_payload_algos"
     profile_path = outputs_dir / "profile.cbor"
     profile_path.write_bytes(interop.get_profile(profile_name)[3])
@@ -161,7 +176,7 @@ def _write_rust_cli_outputs(outputs_dir: Path) -> list:
     entries = []
     for document_format in CRYPTAINER_SUFFIXES:
         for offloaded in (True, False):
-            basename = "rust_cli_%s_%s" % (document_format, "offloaded" if offloaded else "bundled")
+            basename = "%s_cli_%s_%s" % (implementation, document_format, "offloaded" if offloaded else "bundled")
             command = [str(cli_path), "-p", str(profile_path), "-m", str(metadata_path), "--format", document_format]
             command += ["-o", str(outputs_dir / basename), str(input_path)]
             if not offloaded:
@@ -183,10 +198,11 @@ def _write_rust_cli_outputs(outputs_dir: Path) -> list:
     return entries
 
 
-def test_check_passes_on_rust_cli_outputs(tmp_path):
+@pytest.mark.parametrize("implementation", sorted(CLI_PATH_GETTERS))
+def test_check_passes_on_cli_outputs(implementation, tmp_path):
     outputs_dir = tmp_path / "outputs"
     outputs_dir.mkdir()
-    entries = _write_rust_cli_outputs(outputs_dir)
+    entries = _write_cli_outputs(outputs_dir, implementation)
     assert _get_manifest_entries(outputs_dir) == entries
     for entry in entries:
         check_binding_output(outputs_dir, entry, tmp_path / "work")
@@ -195,7 +211,7 @@ def test_check_passes_on_rust_cli_outputs(tmp_path):
 def test_check_fails_on_a_truncated_cryptainer(tmp_path):
     outputs_dir = tmp_path / "outputs"
     outputs_dir.mkdir()
-    entries = _write_rust_cli_outputs(outputs_dir)
+    entries = _write_cli_outputs(outputs_dir)
     for entry in entries:
         cryptainer_path = outputs_dir / entry["cryptainer"]
         cryptainer_path.write_bytes(cryptainer_path.read_bytes()[:-7])
@@ -206,7 +222,54 @@ def test_check_fails_on_a_truncated_cryptainer(tmp_path):
 def test_check_fails_on_a_wrong_payload_digest(tmp_path):
     outputs_dir = tmp_path / "outputs"
     outputs_dir.mkdir()
-    entry = _write_rust_cli_outputs(outputs_dir)[0]
+    entry = _write_cli_outputs(outputs_dir)[0]
     entry = dict(entry, payload_sha256=hashlib.sha256(b"another payload").hexdigest())
     with pytest.raises(AssertionError):
         check_binding_output(outputs_dir, entry, tmp_path / "work")
+
+
+# THE SWIFT COMMAND-LINE TOOL AGAINST THE RUST ONE #
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--help"],
+        ["-p", "profile.cbor", "-h", "--unknown"],
+        [],
+        ["input.bin"],
+        ["-p", "profile.cbor"],
+        ["--unknown", "-p", "profile.cbor", "input.bin"],
+        ["-f", "json"],
+        ["input.bin", "-p"],
+        ["input.bin", "--chunk-size"],
+        ["-p", "profile.cbor", "--format", "yaml", "input.bin"],
+        ["-p", "profile.cbor", "--chunk-size", "0", "input.bin"],
+        ["-p", "profile.cbor", "--chunk-size", "", "input.bin"],
+        ["-p", "profile.cbor", "input.bin", "other.bin"],
+        ["-p", "-", "-o", "out", "-"],
+        ["-p", "-", "-m", "-", "input.bin"],
+        ["-p", "profile.cbor", "-"],
+        ["-p", "profile.cbor", b"input-\xff.bin"],
+        # Accepted command lines, whose files are refused
+        ["-p", "missing.cbor", "input.bin"],
+        ["-p", "input.bin", "input.bin"],
+        ["-p", "input.bin", "-o", ".crypt", "input.bin"],
+        ["-p", "input.bin", "-o", "missing/out", "input.bin"],
+    ],
+    ids=lambda arguments: repr(arguments)[1:-1] or "none",
+)
+def test_swift_cli_messages_are_those_of_the_rust_cli(arguments, tmp_path):
+    results = []
+    for implementation in ("rust", "swift"):
+        work_dir = tmp_path / implementation
+        work_dir.mkdir()
+        (work_dir / "input.bin").write_bytes(b"not a profile")
+        cli_path = CLI_PATH_GETTERS[implementation]().resolve()
+        process = subprocess.run(
+            [str(cli_path), *arguments], capture_output=True, cwd=work_dir, stdin=subprocess.DEVNULL, timeout=600
+        )
+        assert [path.name for path in work_dir.iterdir()] == ["input.bin"]
+        results.append((process.returncode, process.stdout, process.stderr))
+    assert results[1] == results[0]
+    assert results[0][0] == (0 if {"-h", "--help"} & set(arguments) else 1 if b"Usage" not in results[0][2] else 2)

@@ -3,3 +3,5 @@
 /.build/
 /.swiftpm/
 /build/
+/host_tools/.build/
+/host_tools/.swiftpm/

@@ -19,6 +19,7 @@ pool by `scripts/flightbox/export_device_profile.py`.
 | Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
 | `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | built with Xcode 27.3, release and test-support; fails as it must on a missing slice and on another minimum OS |
 | `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. Not run on a physical iPhone |
+| `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 (arm64, 2026-12-20); not run on Linux yet |
 | `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report is blank, no data being collected (see the audit below) |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
@@ -89,7 +90,7 @@ An error thrown by a caller's closure, file handle or payload source is propagat
 or file handle, or of the native layer other than an invalid argument, puts the encryptor in the failed state,
 every later call then throwing the wrong-state error. No error of the library is reported by a trap: a lint
 (`check_no_trapping_code.py`) refuses force unwraps, `try!`, `as!`, `fatalError`, `precondition` and `assert` in
-`Sources/`.
+`Sources/` and `host_tools/Sources/`.
 
 A panic of the native layer is caught at the C ABI and reported as the internal-error status, the encryptor then refusing
 every call. Two cases are not caught and abort the process: a second panic during the unwinding of a first one, and
@@ -125,6 +126,32 @@ The decryption check of the outputs, from the repository root, after a run of th
 WA_BINDING_OUTPUTS_DIR=ports/bindings/swift/build/binding_outputs PYTHONPATH=src \
     python -m pytest ports/bindings/tests/test_binding_outputs_decryption.py
 ```
+
+## Command-line tool
+
+`host_tools/` is a separate Swift package, for macOS and Linux, holding `wa_flightbox_encrypt_file_cli`: it encrypts a
+file with a device profile, through the public API above, with the options, messages, exit statuses and file rules of
+the C, Rust, Go and Java tools of the same name (OpenSpec change `add-swift-flightbox-cli`). An app depending on
+`WAFlightbox` gets nothing of it. It is a development and test tool, not one to distribute: it is linked to the
+test-support native library, for one function that tells invalid metadata from a refused cryptainer. Its randomness is
+still that of the operating system.
+
+After a run of `build_and_test_swift_bindings.sh`, or on macOS of `build_xcframework.sh build`, which makes that library:
+
+```sh
+cd ports/bindings/swift/host_tools
+export WA_FLIGHTBOX_FFI_VARIANT=test-support
+swift build
+"$(swift build --show-bin-path)/wa_flightbox_encrypt_file_cli" --help
+```
+
+For instance, `wa_flightbox_encrypt_file_cli -p profile.cbor --format cbor recording.mp4` writes
+`recording.mp4.crypt.cbor` and `recording.mp4.crypt.cbor.payload`, and prints their paths. Device profiles come from
+`scripts/flightbox/export_device_profile.py`.
+
+`wa_flightbox_test_driver`, next to it, only has the subcommand `build-info`, by which the interoperability suite of
+`ports/reimplementations/c-language/tests/interop` identifies the build; the suite skips the tests needing another one.
+As the Rust and Java tools, and unlike the C one, the tool gives a replaced file the default permissions.
 
 ## Privacy manifest
 

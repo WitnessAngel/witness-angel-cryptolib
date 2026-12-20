@@ -363,6 +363,23 @@ def test_consistency_amendment_changes_macs_and_digests():
     assert "payload_digest_value" in finding.message
 
 
+def test_consistency_amendment_keeps_missing_macs_and_digests():
+    def _tail_without_macs_and_digest():
+        tail = _tail(digest=None)
+        del tail["payload_cipher_layers"][0]["payload_macs"]
+        return tail
+
+    # Missing from both FINISHED documents: unchanged
+    assert _check(_head(), _tail_without_macs_and_digest(), _tail_without_macs_and_digest()) == []
+    # Missing from one of them only: changed, both ways
+    for documents in [(_tail(), _tail_without_macs_and_digest()), (_tail_without_macs_and_digest(), _tail())]:
+        findings = _check(_head(), *documents)
+        assert sorted(finding.message.split(" changes ")[1].split(",")[0] for finding in findings) == [
+            "payload_cipher_layers[0].payload_ciphertext_signatures[0].payload_digest_value",
+            "payload_cipher_layers[0].payload_macs",
+        ]
+
+
 def test_consistency_legacy_signature_field_name():
     def _legacy(document):
         layer = document["payload_cipher_layers"][0]

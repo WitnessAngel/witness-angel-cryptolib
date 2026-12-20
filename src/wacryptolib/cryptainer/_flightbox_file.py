@@ -148,6 +148,14 @@ def _get_comparison_encoding(value):
         return object()
 
 
+def _late_values_are_equal(first, second):
+    """Whether two late values, possibly _MISSING, are equal: a field missing from both documents is unchanged, and
+    one missing from one document only is changed."""
+    if first is _MISSING or second is _MISSING:
+        return first is second
+    return _get_comparison_encoding(first) == _get_comparison_encoding(second)
+
+
 def _find_first_difference(first, second, path=""):
     """Return the path of the first difference between two trees, or None if they are equal."""
     if _get_comparison_encoding(first) == _get_comparison_encoding(second):
@@ -234,9 +242,8 @@ def _check_document_states_and_consistency(documents) -> list:
             previous_fixed_values, previous_signatures = _collect_late_values(previous_document)
             fixed_values, signatures = _collect_late_values(document)
             for path in sorted(set(previous_fixed_values) | set(fixed_values)):
-                if _get_comparison_encoding(previous_fixed_values.get(path, _MISSING)) != _get_comparison_encoding(
-                    fixed_values.get(path, _MISSING)
-                ):
+                previous_fixed_value = previous_fixed_values.get(path, _MISSING)
+                if not _late_values_are_equal(previous_fixed_value, fixed_values.get(path, _MISSING)):
                     _add_error(
                         offset,
                         "Document at offset %d changes %s, set by the document at offset %d"

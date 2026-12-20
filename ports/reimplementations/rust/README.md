@@ -86,26 +86,35 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
     )?;
     // Step 2: any number of chunks, of any size
     for chunk in recording.chunks(1000) {
-        encryptor.encrypt_payload_chunk(chunk)?;
+        encryptor.encrypt_chunk(chunk)?;
     }
     // End of step 2 and step 3: the encryptor is consumed, so that no chunk can follow
-    let finished = encryptor.finalize()?;
-    finished.write_cryptainer(&mut cryptainer_file)?;
+    let finished = encryptor.finalize_cryptainer()?;
+    finished.write_to(&mut cryptainer_file)?;
     Ok((cryptainer_file, payload_file))
 }
 ```
 
-- `CryptainerEncryptor::create()` keeps the payload ciphertext in memory and embeds it in the cryptainer;
+- `CryptainerEncryptor::create_inline()` keeps the payload ciphertext in memory and embeds it in the cryptainer;
   `create_offloaded()` streams it to a sink. `encrypt_payload_in_one_call()` does everything for a small payload.
+  The names are those of every flightbox implementation (the cross-language API table of the encryptor
+  specification, section 10): `encrypt_chunk`, `finalize_cryptainer`, and `write_to` on the finished cryptainer.
+- **Getters**: `document_format()` and `is_offloaded()` on an encryptor, in any state; `document_format()`,
+  `cryptainer_suffix()` (`.crypt.json` or `.crypt.cbor`) and the tree `cryptainer()` on a finished cryptainer;
+  `limits()` on a profile. `OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
+- **Version and build information**: `wa_flightbox::VERSION`, and `build_information::<B>()`, whose fields
+  (`implementation` `"rust"`, `version`, `backend`, `document_formats`, `test_support`) are the keys of the build
+  information of the other implementations; the `build-info` subcommand of the test driver prints them.
 - **Errors** are `wa_flightbox::Error`: an `ErrorKind` named after the status codes of the C library (its
   `status_name()` gives the C name, e.g. `WA_STATUS_INVALID_PROFILE`), and, for a rejected profile or metadata, the
   location of the fault (`cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo`). As in C, a
   location is printable ASCII without spaces: each byte of a map key other than printable ASCII, and the space, `.`,
-  `[`, `]` and `\`, is written as `\xNN`.
-- **Lifecycle**: what the C API reports as `WA_STATUS_WRONG_STATE` mostly cannot be written. `finalize()` takes
-  the encryptor by value, and an offloaded encryptor cannot exist without its sink. The one remaining case is an
-  encryptor used again after one of its calls failed: it returns `ErrorKind::WrongState`, and nothing more is
-  written.
+  `[`, `]` and `\`, is written as `\xNN`. The error text has the layout of every implementation,
+  `WA_STATUS_<NAME>: <description> (at <location>)`, the location part being left out when empty.
+- **Lifecycle**: what the C API reports as `WA_STATUS_WRONG_STATE` mostly cannot be written.
+  `finalize_cryptainer()` takes the encryptor by value, and an offloaded encryptor cannot exist without its sink.
+  The one remaining case is an encryptor used again after one of its calls failed: it returns
+  `ErrorKind::WrongState`, and nothing more is written.
 - **Metadata** is a `Value` tree: built with `Map::from_entries()` and `Value`'s conversions, or decoded from
   WA-CBOR with `decode_document_from_cbor()`. It must be a map without Extended JSON keyword maps (`{"$uuid":
   ...}`), within the nesting limit.
@@ -255,7 +264,9 @@ a member of the workspace but not one of its default members: plain `cargo build
 ### Writing a backend, for a hardware AES
 
 A backend is a type without data implementing `CryptoBackend`, with two associated types for the streaming
-primitives. The usual case is a chip with an AES peripheral: write an `Aes256Encryptor` driving it, and delegate
+primitives, and an associated constant `NAME` reported by `build_information()` (`RUSTCRYPTO`, `WOLFCRYPT`). `NAME`
+is required since the API unification of the flightbox implementations: a backend written before it does not
+compile until it adds the constant. The usual case is a chip with an AES peripheral: write an `Aes256Encryptor` driving it, and delegate
 the rest to the RustCrypto backend.
 
 ```rust,ignore
@@ -274,6 +285,7 @@ impl Aes256Encryptor for PeripheralAes {
 struct MyChipBackend;
 
 impl CryptoBackend for MyChipBackend {
+    const NAME: &'static str = "MYCHIP"; // as reported by build_information()
     type Aes256 = PeripheralAes;
     type ChaCha20Poly1305 = <RustCryptoBackend as CryptoBackend>::ChaCha20Poly1305;
     fn compute_sha256(parts: &[&[u8]]) -> Result<[u8; 32]> { RustCryptoBackend::compute_sha256(parts) }

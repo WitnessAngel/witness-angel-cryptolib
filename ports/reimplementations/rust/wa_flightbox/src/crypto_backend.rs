@@ -75,6 +75,7 @@
 //! }
 //!
 //! impl CryptoBackend for NullBackend {
+//!     const NAME: &'static str = "NULL";
 //!     type Aes256 = NullAes;
 //!     type ChaCha20Poly1305 = NullChaCha;
 //!     fn compute_sha256(_parts: &[&[u8]]) -> Result<[u8; SHA256_DIGEST_SIZE]> {
@@ -190,6 +191,10 @@ pub trait ChaCha20Poly1305Encryptor: Sized {
 
 /// The primitives of a crypto backend. See the [module documentation](self) for the contract.
 pub trait CryptoBackend {
+    /// The name of the backend in build information, in capitals: `RUSTCRYPTO` and `WOLFCRYPT` for the backends of
+    /// this repository.
+    const NAME: &'static str;
+
     /// AES-256 block encryption in CBC and CTR modes.
     type Aes256: Aes256Encryptor;
     /// ChaCha20-Poly1305 streaming encryption.

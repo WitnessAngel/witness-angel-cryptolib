@@ -166,9 +166,11 @@ impl From<ErrorKind> for Error {
     }
 }
 
+/// The text of an error has the layout common to every flightbox implementation,
+/// `WA_STATUS_<NAME>: <description> (at <location>)`, the location part being left out when there is none.
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.kind.description())?;
+        write!(formatter, "{}: {}", self.kind.status_name(), self.kind.description())?;
         if !self.location.is_empty() {
             write!(formatter, " (at {})", self.location)?;
         }
@@ -200,16 +202,24 @@ mod tests {
     }
 
     #[test]
-    fn display_includes_the_location() {
+    fn display_has_the_common_layout_with_and_without_location() {
         let error = Error::with_location(
             ErrorKind::MissingPublicKey,
             "cryptoconf.payload_cipher_layers[0]".into(),
         );
         assert_eq!(
             error.to_string(),
-            "no public key entry matches a key cipher layer (at cryptoconf.payload_cipher_layers[0])"
+            "WA_STATUS_MISSING_PUBLIC_KEY: no public key entry matches a key cipher layer \
+             (at cryptoconf.payload_cipher_layers[0])"
         );
-        assert_eq!(Error::new(ErrorKind::OutOfMemory).to_string(), "out of memory");
+        assert_eq!(
+            Error::new(ErrorKind::OutOfMemory).to_string(),
+            "WA_STATUS_OUT_OF_MEMORY: out of memory"
+        );
+        assert_eq!(
+            Error::with_location(ErrorKind::InvalidProfile, String::new()).to_string(),
+            "WA_STATUS_INVALID_PROFILE: invalid device profile, cryptoconf or metadata"
+        );
         assert_eq!(Error::from(ErrorKind::OutOfMemory).location(), "");
     }
 }

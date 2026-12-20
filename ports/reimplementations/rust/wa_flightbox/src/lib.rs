@@ -18,9 +18,9 @@
 //! let options = EncryptorOptions::default();
 //! let mut encryptor = CryptainerEncryptor::<RustCryptoBackend, _>::create_offloaded(
 //!     &profile, None, &options, &mut hooks, &mut payload_file)?;               // Step 1
-//! encryptor.encrypt_payload_chunk(chunk)?;                                     // Step 2, any number of times
-//! let finished = encryptor.finalize()?;                                        // End of step 2, and step 3
-//! finished.write_cryptainer(&mut cryptainer_file)?;
+//! encryptor.encrypt_chunk(chunk)?;                                     // Step 2, any number of times
+//! let finished = encryptor.finalize_cryptainer()?;                                        // End of step 2, and step 3
+//! finished.write_to(&mut cryptainer_file)?;
 //! ```
 //!
 //! # Cargo features
@@ -52,6 +52,7 @@
 
 extern crate alloc;
 
+mod build_information;
 mod core;
 pub mod crypto_backend;
 mod encoding;
@@ -62,6 +63,7 @@ mod limits;
 mod platform_hooks;
 mod primitives;
 
+pub use crate::build_information::{BuildInformation, VERSION, build_information};
 pub use crate::core::cryptainer_encryptor::{
     CryptainerEncryptor, EncryptorOptions, FinishedCryptainer, encrypt_payload_in_one_call,
 };

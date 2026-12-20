@@ -12,7 +12,7 @@
 //! Subcommands:
 //!
 //! ```text
-//! build-info                                                implementation, crypto backend, document formats
+//! build-info                                                library build information (capability flightbox-encryptor-api)
 //! symmetric-encrypt ALGO KEY IV_OR_NONCE PLAINTEXT          one-shot cipherdict of a given symkey
 //! hpke-seal x25519|ml-kem-768 PK RANDOMNESS INFO AAD PLAINTEXT
 //!                                                           HPKE base mode seal, the KEM drawing RANDOMNESS
@@ -50,8 +50,8 @@ use wa_flightbox::{
 };
 use wa_flightbox_backend_conformance::test_support::{DeterministicHooks, ReplayedRandomHooks};
 use wa_flightbox_host_tools::{
-    BACKEND_NAME, HostPlatformHooks, ToolBackend, command_line_arguments, decode_hex, enabled_document_format_names,
-    encode_hex, open_output_file, parse_document_format, read_file,
+    HostPlatformHooks, ToolBackend, command_line_arguments, decode_hex, encode_hex, open_output_file,
+    parse_document_format, read_file,
 };
 
 const SYMKEY_KEY_SIZE: usize = 32;
@@ -486,12 +486,12 @@ fn encrypt_chunks<S: OutputSink>(
     mut encryptor: CryptainerEncryptor<ToolBackend, S>,
     mut chunks: std::slice::Chunks<'_, u8>,
 ) -> wa_flightbox::Result<Vec<u8>> {
-    encryptor.encrypt_payload_chunk(chunks.next().unwrap_or(&[]))?;
+    encryptor.encrypt_chunk(chunks.next().unwrap_or(&[]))?;
     for chunk in chunks {
-        encryptor.encrypt_payload_chunk(chunk)?;
+        encryptor.encrypt_chunk(chunk)?;
     }
     let mut cryptainer = Vec::new();
-    encryptor.finalize()?.write_cryptainer(&mut cryptainer)?;
+    encryptor.finalize_cryptainer()?.write_to(&mut cryptainer)?;
     Ok(cryptainer)
 }
 
@@ -534,7 +534,7 @@ fn encrypt_deterministically(
         Ok((cryptainer, Some(payload_ciphertext)))
     } else {
         let encryptor =
-            CryptainerEncryptor::<ToolBackend>::create(&device_profile, metadata.as_ref(), &options, hooks)?;
+            CryptainerEncryptor::<ToolBackend>::create_inline(&device_profile, metadata.as_ref(), &options, hooks)?;
         Ok((encrypt_chunks(encryptor, chunks)?, None))
     }
 }
@@ -590,14 +590,19 @@ fn build_info(arguments: &[String]) -> DriverResult {
     if !arguments.is_empty() {
         return Err(DriverError::Usage);
     }
+    // The build information of the library (capability flightbox-encryptor-api), then the driver's own fields
+    let information = wa_flightbox::build_information::<ToolBackend>();
     let mut output = JsonOutput::default();
-    output.text_field("implementation", "rust");
-    output.text_field("backend", BACKEND_NAME);
-    let format_names: Vec<String> = enabled_document_format_names()
+    output.text_field("implementation", information.implementation);
+    output.text_field("version", information.version);
+    output.text_field("backend", information.backend);
+    let format_names: Vec<String> = information
+        .document_formats
         .iter()
         .map(|name| format!("\"{name}\""))
         .collect();
     output.raw_field("document_formats", &format!("[{}]", format_names.join(", ")));
+    output.raw_field("test_support", if information.test_support { "true" } else { "false" });
     // The WASI build of the interop suite (add-typescript-flightbox-wasm-bindings, design D11): a build identity of
     // its own, native builds keeping their output unchanged
     #[cfg(target_family = "wasm")]

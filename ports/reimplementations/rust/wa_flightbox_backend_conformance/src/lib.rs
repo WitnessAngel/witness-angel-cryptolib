@@ -423,7 +423,7 @@ pub fn check_maximum_rsa_modulus_size<B: CryptoBackend>() {
     .expect("limits");
     let create = |profile_bytes: &[u8], hooks: &mut DeterministicHooks| {
         let profile = DeviceProfile::load_from_cbor(profile_bytes, &limits).expect("device profile");
-        CryptainerEncryptor::<B>::create(&profile, None, &options, hooks).map(drop)
+        CryptainerEncryptor::<B>::create_inline(&profile, None, &options, hooks).map(drop)
     };
     let mut hooks = DeterministicHooks::new(1);
     create(&profile_bytes, &mut hooks).expect(

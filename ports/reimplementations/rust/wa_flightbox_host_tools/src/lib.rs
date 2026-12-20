@@ -45,13 +45,6 @@ pub use wa_flightbox_backend_rustcrypto::RustCryptoBackend as ToolBackend;
 #[cfg(all(feature = "backend-wolfcrypt", not(feature = "backend-rustcrypto")))]
 pub use wa_flightbox_backend_wolfcrypt::WolfCryptBackend as ToolBackend;
 
-/// The name of the crypto backend of this build, as the test driver reports it.
-#[cfg(feature = "backend-rustcrypto")]
-pub const BACKEND_NAME: &str = "RUSTCRYPTO";
-/// The name of the crypto backend of this build, as the test driver reports it.
-#[cfg(all(feature = "backend-wolfcrypt", not(feature = "backend-rustcrypto")))]
-pub const BACKEND_NAME: &str = "WOLFCRYPT";
-
 /// Platform hooks of a host: the random generator of the operating system, and the system clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostPlatformHooks;

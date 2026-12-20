@@ -195,16 +195,16 @@ fn run_workflow(
             &mut payload_sink,
         )?;
         for chunk in payload.chunks(3000) {
-            encryptor.encrypt_payload_chunk(chunk)?;
+            encryptor.encrypt_chunk(chunk)?;
         }
-        encryptor.finalize()?.write_cryptainer(&mut cryptainer_sink)?;
+        encryptor.finalize_cryptainer()?.write_to(&mut cryptainer_sink)?;
     } else {
         let mut encryptor =
-            CryptainerEncryptor::<RustCryptoBackend>::create(&device_profile, Some(&metadata), &options, hooks)?;
+            CryptainerEncryptor::<RustCryptoBackend>::create_inline(&device_profile, Some(&metadata), &options, hooks)?;
         for chunk in payload.chunks(3000) {
-            encryptor.encrypt_payload_chunk(chunk)?;
+            encryptor.encrypt_chunk(chunk)?;
         }
-        encryptor.finalize()?.write_cryptainer(&mut cryptainer_sink)?;
+        encryptor.finalize_cryptainer()?.write_to(&mut cryptainer_sink)?;
     }
     Ok(cryptainer_sink.byte_count)
 }
@@ -348,10 +348,14 @@ fn no_released_block_holds_a_secret_after_an_aborted_creation() {
                     document_format: format,
                     ..EncryptorOptions::default()
                 };
-                let mut encryptor =
-                    CryptainerEncryptor::<RustCryptoBackend>::create(&device_profile, None, &options, &mut hooks)
-                        .unwrap();
-                encryptor.encrypt_payload_chunk(&[0x5a; 5001]).unwrap();
+                let mut encryptor = CryptainerEncryptor::<RustCryptoBackend>::create_inline(
+                    &device_profile,
+                    None,
+                    &options,
+                    &mut hooks,
+                )
+                .unwrap();
+                encryptor.encrypt_chunk(&[0x5a; 5001]).unwrap();
             });
             assert_eq!(
                 tracking.released_secret_count, 0,
@@ -369,7 +373,7 @@ fn an_inline_ciphertext_beyond_the_allocator_limit_is_an_out_of_memory_error() {
         let device_profile =
             DeviceProfile::load_from_cbor(&device_profile_sample(sample_name), &EncryptorLimits::default()).unwrap();
         let mut hooks = DeterministicHooks::new(92);
-        let mut encryptor = CryptainerEncryptor::<RustCryptoBackend>::create(
+        let mut encryptor = CryptainerEncryptor::<RustCryptoBackend>::create_inline(
             &device_profile,
             None,
             &EncryptorOptions::default(),
@@ -379,11 +383,11 @@ fn an_inline_ciphertext_beyond_the_allocator_limit_is_an_out_of_memory_error() {
         // 256 KiB more than what the encryptor holds now: the inline ciphertext cannot reach 1 MiB
         let (outcome, tracking) = track(&[], Some(256 * 1024), || {
             for chunk_index in 0..256 {
-                if let Err(error) = encryptor.encrypt_payload_chunk(&chunk) {
+                if let Err(error) = encryptor.encrypt_chunk(&chunk) {
                     return Some((
                         chunk_index,
                         error.kind(),
-                        encryptor.encrypt_payload_chunk(&chunk).unwrap_err().kind(),
+                        encryptor.encrypt_chunk(&chunk).unwrap_err().kind(),
                     ));
                 }
             }
@@ -398,7 +402,7 @@ fn an_inline_ciphertext_beyond_the_allocator_limit_is_an_out_of_memory_error() {
             "{sample_name}: refused at chunk {chunk_index}"
         );
         assert_eq!(
-            encryptor.finalize().err().map(|error| error.kind()),
+            encryptor.finalize_cryptainer().err().map(|error| error.kind()),
             Some(ErrorKind::WrongState)
         );
     }
@@ -431,12 +435,12 @@ fn measure_offloaded_peak(
         )
         .unwrap();
         for chunk in payload.chunks(chunk_length) {
-            encryptor.encrypt_payload_chunk(chunk).unwrap();
+            encryptor.encrypt_chunk(chunk).unwrap();
         }
         encryptor
-            .finalize()
+            .finalize_cryptainer()
             .unwrap()
-            .write_cryptainer(&mut cryptainer_sink)
+            .write_to(&mut cryptainer_sink)
             .unwrap();
         (
             payload_sink.byte_count,
@@ -601,7 +605,7 @@ fn copies_of_trees_beyond_the_allocator_limit_are_out_of_memory_errors() {
     ] {
         let mut hooks = DeterministicHooks::new(94);
         let (result, tracking) = track(&[], Some(live_bytes_limit), || {
-            CryptainerEncryptor::<RustCryptoBackend>::create(
+            CryptainerEncryptor::<RustCryptoBackend>::create_inline(
                 &device_profile,
                 metadata,
                 &EncryptorOptions::default(),

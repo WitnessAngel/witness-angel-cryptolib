@@ -316,7 +316,7 @@ fn encrypt_payload<S: OutputSink>(
             return None;
         };
         if read_count > 0 {
-            if let Err(error) = encryptor.encrypt_payload_chunk(&chunk[..read_count]) {
+            if let Err(error) = encryptor.encrypt_chunk(&chunk[..read_count]) {
                 print_status_error("payload encryption failed", &error, None);
                 return None;
             }
@@ -325,7 +325,7 @@ fn encrypt_payload<S: OutputSink>(
             break;
         }
     }
-    match encryptor.finalize() {
+    match encryptor.finalize_cryptainer() {
         Ok(finished) => Some(finished),
         Err(error) => {
             print_status_error("finalization failed", &error, None);
@@ -453,7 +453,8 @@ fn encrypt(
             &arguments.input_path,
         )
     } else {
-        let created_encryptor = CryptainerEncryptor::<ToolBackend>::create(device_profile, metadata, &options, hooks);
+        let created_encryptor =
+            CryptainerEncryptor::<ToolBackend>::create_inline(device_profile, metadata, &options, hooks);
         encrypt_payload(
             created_encryptor,
             || true,
@@ -478,7 +479,7 @@ fn encrypt(
     let Some(cryptainer_sink) = cryptainer_output.sink.as_mut() else {
         return false;
     };
-    let mut written = finished.write_cryptainer(cryptainer_sink);
+    let mut written = finished.write_to(cryptainer_sink);
     if !cryptainer_output.close() && written.is_ok() {
         written = Err(Error::new(ErrorKind::SinkWriteFailure));
     }

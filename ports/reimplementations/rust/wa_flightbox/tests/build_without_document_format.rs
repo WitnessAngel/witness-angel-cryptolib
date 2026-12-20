@@ -38,7 +38,7 @@ fn every_creation_is_refused_as_an_unsupported_feature() {
         };
 
         let mut hooks = DeterministicHooks::new(1);
-        let error = CryptainerEncryptor::<RustCryptoBackend, NoPayloadSink>::create(
+        let error = CryptainerEncryptor::<RustCryptoBackend, NoPayloadSink>::create_inline(
             &device_profile,
             None,
             &options,

@@ -95,6 +95,7 @@ impl<F: Fault> ChaCha20Poly1305Encryptor for FaultyChaCha<F> {
 }
 
 impl<F: Fault> CryptoBackend for FaultyBackend<F> {
+    const NAME: &'static str = "FAULTY";
     type Aes256 = FaultyAes<F>;
     type ChaCha20Poly1305 = FaultyChaCha<F>;
 

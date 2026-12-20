@@ -45,6 +45,7 @@ pub use crate::chacha20_poly1305_stream::RustCryptoChaCha20Poly1305;
 pub struct RustCryptoBackend;
 
 impl CryptoBackend for RustCryptoBackend {
+    const NAME: &'static str = "RUSTCRYPTO";
     type Aes256 = RustCryptoAes256;
     type ChaCha20Poly1305 = RustCryptoChaCha20Poly1305;
 

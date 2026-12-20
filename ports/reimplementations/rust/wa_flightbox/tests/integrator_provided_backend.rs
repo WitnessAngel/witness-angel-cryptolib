@@ -55,6 +55,7 @@ impl Aes256Encryptor for PeripheralAes {
 struct IntegratorBackend;
 
 impl CryptoBackend for IntegratorBackend {
+    const NAME: &'static str = "INTEGRATOR";
     type Aes256 = PeripheralAes;
     type ChaCha20Poly1305 = <RustCryptoBackend as CryptoBackend>::ChaCha20Poly1305;
 
@@ -121,19 +122,19 @@ fn encrypt_with_both_backends(sample_name: &str, options: &EncryptorOptions, pay
     let device_profile = load_sample(sample_name);
     let mut hooks = DeterministicHooks::new(95);
     let mut encryptor =
-        CryptainerEncryptor::<IntegratorBackend>::create(&device_profile, None, options, &mut hooks).unwrap();
+        CryptainerEncryptor::<IntegratorBackend>::create_inline(&device_profile, None, options, &mut hooks).unwrap();
     for chunk in payload.chunks(chunk_length) {
-        encryptor.encrypt_payload_chunk(chunk).unwrap();
+        encryptor.encrypt_chunk(chunk).unwrap();
     }
-    let finished = encryptor.finalize().unwrap();
+    let finished = encryptor.finalize_cryptainer().unwrap();
 
     let mut hooks = DeterministicHooks::new(95);
     let mut reference_encryptor =
-        CryptainerEncryptor::<RustCryptoBackend>::create(&device_profile, None, options, &mut hooks).unwrap();
-    reference_encryptor.encrypt_payload_chunk(payload).unwrap();
+        CryptainerEncryptor::<RustCryptoBackend>::create_inline(&device_profile, None, options, &mut hooks).unwrap();
+    reference_encryptor.encrypt_chunk(payload).unwrap();
     assert_eq!(
         finished.cryptainer(),
-        reference_encryptor.finalize().unwrap().cryptainer()
+        reference_encryptor.finalize_cryptainer().unwrap().cryptainer()
     );
 }
 

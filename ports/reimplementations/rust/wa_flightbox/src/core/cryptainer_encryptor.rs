@@ -62,14 +62,14 @@ impl<S: OutputSink> PayloadCiphertextOutput<S> {
 
 /// An encryptor creating one cryptainer from a device profile, over the crypto backend `B`.
 ///
-/// The lifecycle is enforced by types: [`Self::finalize`] consumes the encryptor and returns the
+/// The lifecycle is enforced by types: [`Self::finalize_cryptainer`] consumes the encryptor and returns the
 /// [`FinishedCryptainer`], so a chunk after finalization, or a cryptainer written before it, does not compile:
 ///
 /// ```compile_fail
 /// # use wa_flightbox::{CryptainerEncryptor, NoPayloadSink, crypto_backend::CryptoBackend};
 /// fn misuse<B: CryptoBackend>(mut encryptor: CryptainerEncryptor<B, NoPayloadSink>) {
-///     let _finished = encryptor.finalize();
-///     let _ = encryptor.encrypt_payload_chunk(b"too late"); // error[E0382]: borrow of moved value
+///     let _finished = encryptor.finalize_cryptainer();
+///     let _ = encryptor.encrypt_chunk(b"too late"); // error[E0382]: borrow of moved value
 /// }
 /// ```
 ///
@@ -122,7 +122,7 @@ impl<B: CryptoBackend> CryptainerEncryptor<B, NoPayloadSink> {
     /// profile longer than the backend computes with ([`CryptoBackend::maximum_rsa_modulus_bits`]),
     /// `ErrorKind::InvalidProfile` or `ErrorKind::NestingTooDeep` for unusable metadata (all before any random
     /// draw), then those of the random hook and of the crypto backend.
-    pub fn create(
+    pub fn create_inline(
         device_profile: &DeviceProfile,
         cryptainer_metadata: Option<&Value>,
         options: &EncryptorOptions,
@@ -142,7 +142,7 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
     /// Step 1, for a cryptainer whose payload ciphertext is streamed to `payload_ciphertext_sink` (offloaded
     /// location), typically a file named after the cryptainer with
     /// [`OFFLOADED_PAYLOAD_SUFFIX`](crate::OFFLOADED_PAYLOAD_SUFFIX) appended: memory use does not depend on the
-    /// payload size. See [`CryptainerEncryptor::create`] for the other parameters and the errors.
+    /// payload size. See [`CryptainerEncryptor::create_inline`] for the other parameters and the errors.
     pub fn create_offloaded(
         device_profile: &DeviceProfile,
         cryptainer_metadata: Option<&Value>,
@@ -198,7 +198,7 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
     ///
     /// Errors: `ErrorKind::SinkWriteFailure` when the sink fails, `ErrorKind::OutOfMemory` when an inline
     /// ciphertext cannot grow, those of the crypto backend, and `ErrorKind::WrongState` after any failed call.
-    pub fn encrypt_payload_chunk(&mut self, chunk: &[u8]) -> Result<()> {
+    pub fn encrypt_chunk(&mut self, chunk: &[u8]) -> Result<()> {
         if self.has_failed {
             return Err(Error::new(ErrorKind::WrongState));
         }
@@ -207,11 +207,23 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         result
     }
 
+    /// The document format of the cryptainer (never `DocumentFormat::BuildDefault`), in every state of the
+    /// encryptor.
+    pub fn document_format(&self) -> DocumentFormat {
+        self.format.document_format()
+    }
+
+    /// Whether the payload ciphertext is streamed to a sink (offloaded location) rather than stored in the
+    /// cryptainer (inline location).
+    pub fn is_offloaded(&self) -> bool {
+        matches!(self.output, PayloadCiphertextOutput::Offloaded(_))
+    }
+
     /// End of step 2 and step 3: flush the cipher streams, store the payload MACs and the inline ciphertext if
     /// any, and return the finished cryptainer. The cipher contexts and scratch buffers are released wiped.
     ///
-    /// Errors: as [`Self::encrypt_payload_chunk`]. The encryptor is consumed in any case.
-    pub fn finalize(mut self) -> Result<FinishedCryptainer> {
+    /// Errors: as [`Self::encrypt_chunk`]. The encryptor is consumed in any case.
+    pub fn finalize_cryptainer(mut self) -> Result<FinishedCryptainer> {
         if self.has_failed {
             return Err(Error::new(ErrorKind::WrongState));
         }
@@ -243,7 +255,7 @@ pub struct FinishedCryptainer {
 impl FinishedCryptainer {
     /// Write the cryptainer to `cryptainer_sink`, in the document format chosen at creation. Errors:
     /// `ErrorKind::SinkWriteFailure` when the sink fails.
-    pub fn write_cryptainer<W: OutputSink>(&self, cryptainer_sink: &mut W) -> Result<()> {
+    pub fn write_to<W: OutputSink>(&self, cryptainer_sink: &mut W) -> Result<()> {
         serialize_to_sink(Node::Value(&self.cryptainer), self.format, cryptainer_sink)
     }
 
@@ -254,7 +266,22 @@ impl FinishedCryptainer {
 
     /// The document format of the cryptainer (never `DocumentFormat::BuildDefault`).
     pub fn document_format(&self) -> DocumentFormat {
+        self.format.document_format()
+    }
+
+    /// The lowercase suffix of a cryptainer file in the document format of this cryptainer: `.crypt.json` or
+    /// `.crypt.cbor`.
+    pub fn cryptainer_suffix(&self) -> &'static str {
         match self.format {
+            ResolvedFormat::ExtendedJson => ".crypt.json",
+            ResolvedFormat::Cbor => ".crypt.cbor",
+        }
+    }
+}
+
+impl ResolvedFormat {
+    fn document_format(self) -> DocumentFormat {
+        match self {
             ResolvedFormat::ExtendedJson => DocumentFormat::ExtendedJson,
             ResolvedFormat::Cbor => DocumentFormat::Cbor,
         }
@@ -271,7 +298,7 @@ pub fn encrypt_payload_in_one_call<B: CryptoBackend, W: OutputSink>(
     payload: &[u8],
     cryptainer_sink: &mut W,
 ) -> Result<()> {
-    let mut encryptor = CryptainerEncryptor::<B>::create(device_profile, cryptainer_metadata, options, hooks)?;
-    encryptor.encrypt_payload_chunk(payload)?;
-    encryptor.finalize()?.write_cryptainer(cryptainer_sink)
+    let mut encryptor = CryptainerEncryptor::<B>::create_inline(device_profile, cryptainer_metadata, options, hooks)?;
+    encryptor.encrypt_chunk(payload)?;
+    encryptor.finalize_cryptainer()?.write_to(cryptainer_sink)
 }

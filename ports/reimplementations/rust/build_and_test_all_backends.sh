@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Build and test the flightbox Rust encryptor in every configuration (design D12), on Linux or WSL:
-#   - formatting and lints;
+#   - formatting and lints, and the check of retired public API names;
 #   - RustCrypto backend with both document formats: conformance, unit tests, host tools;
 #   - wolfCrypt backend with both document formats: the same, on wolfSSL sources fetched at the version pinned by
 #     the C tree unless WA_WOLFSSL_SOURCE_DIR gives them;
@@ -76,6 +76,8 @@ skip_step() {
 
 log_step "Formatting and lints"
 cargo fmt --all --check
+# No public item keeps a name retired by the API unification of the flightbox implementations
+"$PYTHON" "$REPOSITORY_DIR/scripts/flightbox/check_retired_api_names.py" --tree rust
 (cd fuzz && cargo fmt --check)
 CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo clippy --all-targets -- -D warnings
 CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" RUSTDOCFLAGS="-D warnings" cargo doc --no-deps

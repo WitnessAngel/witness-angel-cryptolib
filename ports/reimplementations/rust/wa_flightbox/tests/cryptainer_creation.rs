@@ -102,17 +102,17 @@ fn encrypt_payload(
         let mut encryptor =
             Encryptor::create_offloaded(device_profile, metadata, options, hooks, &mut offloaded_ciphertext)?;
         for chunk in payload.chunks(chunk_length.max(1)) {
-            encryptor.encrypt_payload_chunk(chunk)?;
+            encryptor.encrypt_chunk(chunk)?;
         }
-        encryptor.finalize()?
+        encryptor.finalize_cryptainer()?
     } else {
-        let mut encryptor = Encryptor::create(device_profile, metadata, options, hooks)?;
+        let mut encryptor = Encryptor::create_inline(device_profile, metadata, options, hooks)?;
         for chunk in payload.chunks(chunk_length.max(1)) {
-            encryptor.encrypt_payload_chunk(chunk)?;
+            encryptor.encrypt_chunk(chunk)?;
         }
-        encryptor.finalize()?
+        encryptor.finalize_cryptainer()?
     };
-    finished.write_cryptainer(&mut cryptainer_bytes)?;
+    finished.write_to(&mut cryptainer_bytes)?;
     let format = finished.document_format();
     assert_ne!(format, DocumentFormat::BuildDefault);
     let cryptainer = read_document(format, &cryptainer_bytes);
@@ -681,7 +681,7 @@ fn options_are_checked_before_any_random_draw() {
             payload_processing_slice_size: invalid_slice_size,
             ..EncryptorOptions::default()
         };
-        let error = Encryptor::create(&device_profile, None, &options, &mut hooks)
+        let error = Encryptor::create_inline(&device_profile, None, &options, &mut hooks)
             .err()
             .expect("a refused slice size");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -694,7 +694,7 @@ fn options_are_checked_before_any_random_draw() {
     for format in [DocumentFormat::ExtendedJson, DocumentFormat::Cbor] {
         if !format.is_enabled() {
             // A build without this format: explicit refusal, in both entry points
-            let error = Encryptor::create(&device_profile, None, &options_for(format), &mut hooks)
+            let error = Encryptor::create_inline(&device_profile, None, &options_for(format), &mut hooks)
                 .err()
                 .unwrap();
             assert_eq!(error.kind(), ErrorKind::UnsupportedFeature);
@@ -722,9 +722,9 @@ fn options_are_checked_before_any_random_draw() {
         DocumentFormat::Cbor
     };
     assert!(DocumentFormat::BuildDefault.is_enabled());
-    let finished = Encryptor::create(&device_profile, None, &EncryptorOptions::default(), &mut hooks)
+    let finished = Encryptor::create_inline(&device_profile, None, &EncryptorOptions::default(), &mut hooks)
         .unwrap()
-        .finalize()
+        .finalize_cryptainer()
         .unwrap();
     assert_eq!(finished.document_format(), expected_default);
     assert_eq!(
@@ -748,7 +748,7 @@ fn metadata_are_checked_before_any_random_draw() {
     let options = EncryptorOptions::default();
     let mut hooks = DeterministicHooks::new(78);
     let mut refused = |metadata: &Value| {
-        Encryptor::create(&device_profile, Some(metadata), &options, &mut hooks)
+        Encryptor::create_inline(&device_profile, Some(metadata), &options, &mut hooks)
             .err()
             .expect("refused metadata")
             .kind()
@@ -801,7 +801,7 @@ fn metadata_are_checked_before_any_random_draw() {
             DeviceProfile::load_from_cbor(&device_profile_sample("minimal_rsa_authenticator"), &limits).unwrap();
         let create = |metadata: &Value| {
             let mut hooks = DeterministicHooks::new(78);
-            Encryptor::create(&shallow_profile, Some(metadata), &options_for(format), &mut hooks).map(|_| ())
+            Encryptor::create_inline(&shallow_profile, Some(metadata), &options_for(format), &mut hooks).map(|_| ())
         };
         assert!(create(&nested_metadata(15)).is_ok());
         assert_eq!(
@@ -833,7 +833,7 @@ fn metadata_are_copied_at_creation() {
     let device_profile = load_sample("minimal_rsa_authenticator");
     let mut hooks = DeterministicHooks::new(79);
     let mut metadata = sample_metadata();
-    let encryptor = Encryptor::create(
+    let encryptor = Encryptor::create_inline(
         &device_profile,
         Some(&metadata),
         &EncryptorOptions::default(),
@@ -842,7 +842,7 @@ fn metadata_are_copied_at_creation() {
     .unwrap();
     metadata.as_map_mut().unwrap().set("device_id", "changed");
     drop(metadata);
-    let finished = encryptor.finalize().unwrap();
+    let finished = encryptor.finalize_cryptainer().unwrap();
     assert_eq!(
         finished.cryptainer().get("cryptainer_metadata"),
         Some(&sample_metadata())
@@ -902,22 +902,19 @@ fn an_encryptor_is_unusable_after_a_failed_call() {
         let mut sink = LimitedSink::new(100, sink_error);
         let mut encryptor =
             Encryptor::create_offloaded(&device_profile, None, &options, &mut hooks, &mut sink).unwrap();
-        encryptor.encrypt_payload_chunk(&payload[..64]).unwrap();
+        encryptor.encrypt_chunk(&payload[..64]).unwrap();
         assert_eq!(
-            encryptor.encrypt_payload_chunk(&payload[64..]).unwrap_err().kind(),
+            encryptor.encrypt_chunk(&payload[64..]).unwrap_err().kind(),
             expected_kind
         );
         // Every later call is refused, without touching the sink
         assert_eq!(
-            encryptor.encrypt_payload_chunk(b"more").unwrap_err().kind(),
+            encryptor.encrypt_chunk(b"more").unwrap_err().kind(),
             ErrorKind::WrongState
         );
+        assert_eq!(encryptor.encrypt_chunk(b"").unwrap_err().kind(), ErrorKind::WrongState);
         assert_eq!(
-            encryptor.encrypt_payload_chunk(b"").unwrap_err().kind(),
-            ErrorKind::WrongState
-        );
-        assert_eq!(
-            encryptor.finalize().err().map(|error| error.kind()),
+            encryptor.finalize_cryptainer().err().map(|error| error.kind()),
             Some(ErrorKind::WrongState)
         );
         assert_eq!(sink.write_count_after_failure, 0);
@@ -928,25 +925,22 @@ fn an_encryptor_is_unusable_after_a_failed_call() {
         let mut sink = LimitedSink::new(16, sink_error);
         let cbc_profile = load_sample("minimal_rsa_authenticator");
         let mut encryptor = Encryptor::create_offloaded(&cbc_profile, None, &options, &mut hooks, &mut sink).unwrap();
-        encryptor.encrypt_payload_chunk(&payload[..17]).unwrap();
+        encryptor.encrypt_chunk(&payload[..17]).unwrap();
         assert_eq!(
-            encryptor.finalize().err().map(|error| error.kind()),
+            encryptor.finalize_cryptainer().err().map(|error| error.kind()),
             Some(expected_kind)
         );
 
         // The cryptainer sink fails: the finished cryptainer stays writable elsewhere
         let mut hooks = DeterministicHooks::new(80);
-        let mut encryptor = Encryptor::create(&device_profile, None, &options, &mut hooks).unwrap();
-        encryptor.encrypt_payload_chunk(&payload).unwrap();
-        let finished = encryptor.finalize().unwrap();
+        let mut encryptor = Encryptor::create_inline(&device_profile, None, &options, &mut hooks).unwrap();
+        encryptor.encrypt_chunk(&payload).unwrap();
+        let finished = encryptor.finalize_cryptainer().unwrap();
         let mut failing_sink = LimitedSink::new(300, sink_error);
-        assert_eq!(
-            finished.write_cryptainer(&mut failing_sink).unwrap_err().kind(),
-            expected_kind
-        );
+        assert_eq!(finished.write_to(&mut failing_sink).unwrap_err().kind(), expected_kind);
         let (mut first_copy, mut second_copy) = (Vec::new(), Vec::new());
-        finished.write_cryptainer(&mut first_copy).unwrap();
-        finished.write_cryptainer(&mut second_copy).unwrap();
+        finished.write_to(&mut first_copy).unwrap();
+        finished.write_to(&mut second_copy).unwrap();
         assert!(first_copy == second_copy && first_copy.len() > 300);
         assert_eq!(
             failing_sink.bytes[..],
@@ -1075,6 +1069,56 @@ fn one_call_helper_and_file_suffixes() {
     }
 }
 
+/// The document format and the location of an encryptor, before and after chunks, and the members of its finished
+/// cryptainer: an inline Extended JSON encryptor and an offloaded WA-CBOR one (those of the enabled formats).
+#[test]
+fn encryptor_getters_before_and_after_finalization() {
+    let device_profile = load_sample("nested_all_layer_kinds");
+    let mut hooks = DeterministicHooks::new(83);
+    if DocumentFormat::ExtendedJson.is_enabled() {
+        let options = options_for(DocumentFormat::ExtendedJson);
+        let mut encryptor = Encryptor::create_inline(&device_profile, None, &options, &mut hooks).unwrap();
+        assert_eq!(encryptor.document_format(), DocumentFormat::ExtendedJson);
+        assert!(!encryptor.is_offloaded());
+        encryptor.encrypt_chunk(b"payload").unwrap();
+        assert_eq!(encryptor.document_format(), DocumentFormat::ExtendedJson);
+        assert!(!encryptor.is_offloaded());
+        let finished = encryptor.finalize_cryptainer().unwrap();
+        assert_eq!(finished.document_format(), DocumentFormat::ExtendedJson);
+        assert_eq!(finished.cryptainer_suffix(), ".crypt.json");
+    }
+    if DocumentFormat::Cbor.is_enabled() {
+        let mut payload_ciphertext = Vec::new();
+        let metadata = sample_metadata();
+        let options = options_for(DocumentFormat::Cbor);
+        let mut encryptor = Encryptor::create_offloaded(
+            &device_profile,
+            Some(&metadata),
+            &options,
+            &mut hooks,
+            &mut payload_ciphertext,
+        )
+        .unwrap();
+        assert_eq!(encryptor.document_format(), DocumentFormat::Cbor);
+        assert!(encryptor.is_offloaded());
+        encryptor.encrypt_chunk(b"payload").unwrap();
+        assert_eq!(encryptor.document_format(), DocumentFormat::Cbor);
+        assert!(encryptor.is_offloaded());
+        let finished = encryptor.finalize_cryptainer().unwrap();
+        assert_eq!(finished.document_format(), DocumentFormat::Cbor);
+        assert_eq!(finished.cryptainer_suffix(), ".crypt.cbor");
+    }
+    // The build default resolves to a concrete format
+    let default_options = EncryptorOptions::default();
+    let encryptor = Encryptor::create_inline(&device_profile, None, &default_options, &mut hooks).unwrap();
+    assert_ne!(encryptor.document_format(), DocumentFormat::BuildDefault);
+    let finished = encryptor.finalize_cryptainer().unwrap();
+    assert_eq!(
+        Some(finished.cryptainer_suffix()),
+        default_options.document_format.cryptainer_suffix()
+    );
+}
+
 /// An empty payload, without any chunk call or with empty chunks, gives the same valid cryptainer.
 #[test]
 fn empty_payloads_and_empty_chunks() {
@@ -1085,27 +1129,27 @@ fn empty_payloads_and_empty_chunks() {
             let device_profile = load_sample(sample_name);
             let options = options_for(format);
             let mut hooks = DeterministicHooks::new(83);
-            let without_chunk = Encryptor::create(&device_profile, None, &options, &mut hooks)
+            let without_chunk = Encryptor::create_inline(&device_profile, None, &options, &mut hooks)
                 .unwrap()
-                .finalize()
+                .finalize_cryptainer()
                 .unwrap();
             let mut hooks = DeterministicHooks::new(83);
-            let mut encryptor = Encryptor::create(&device_profile, None, &options, &mut hooks).unwrap();
+            let mut encryptor = Encryptor::create_inline(&device_profile, None, &options, &mut hooks).unwrap();
             for _ in 0..3 {
-                encryptor.encrypt_payload_chunk(b"").unwrap();
+                encryptor.encrypt_chunk(b"").unwrap();
             }
-            let with_empty_chunks = encryptor.finalize().unwrap();
+            let with_empty_chunks = encryptor.finalize_cryptainer().unwrap();
             assert_eq!(without_chunk.cryptainer(), with_empty_chunks.cryptainer());
             let ciphertext = path(without_chunk.cryptainer(), "payload_ciphertext_struct.ciphertext_value");
             assert_eq!(bytes_length(ciphertext), expected_ciphertext_length);
 
             // Empty chunks between others change nothing either
             let mut hooks = DeterministicHooks::new(83);
-            let mut encryptor = Encryptor::create(&device_profile, None, &options, &mut hooks).unwrap();
+            let mut encryptor = Encryptor::create_inline(&device_profile, None, &options, &mut hooks).unwrap();
             for chunk in [&b"ab"[..], b"", b"cdefgh", b""] {
-                encryptor.encrypt_payload_chunk(chunk).unwrap();
+                encryptor.encrypt_chunk(chunk).unwrap();
             }
-            let in_pieces = encryptor.finalize().unwrap();
+            let in_pieces = encryptor.finalize_cryptainer().unwrap();
             let mut hooks = DeterministicHooks::new(83);
             let whole = encrypt_payload(&mut hooks, &device_profile, None, &options, false, b"abcdefgh", 8).unwrap();
             assert_eq!(in_pieces.cryptainer(), &whole.cryptainer);

@@ -152,6 +152,7 @@ fn is_below(left: &[u8], right: &[u8]) -> bool {
 }
 
 impl CryptoBackend for WolfCryptBackend {
+    const NAME: &'static str = "WOLFCRYPT";
     type Aes256 = WolfCryptAes256;
     type ChaCha20Poly1305 = WolfCryptChaCha20Poly1305;
 

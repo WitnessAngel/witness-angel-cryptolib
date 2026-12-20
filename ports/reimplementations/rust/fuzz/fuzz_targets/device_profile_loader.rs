@@ -69,13 +69,11 @@ fuzz_target!(|data: &[u8]| {
             &mut payload_ciphertext,
         )
         .expect("an accepted profile creates an encryptor with an offloaded payload ciphertext");
+        encryptor.encrypt_chunk(PAYLOAD).expect("a payload chunk is encrypted");
         encryptor
-            .encrypt_payload_chunk(PAYLOAD)
-            .expect("a payload chunk is encrypted");
-        encryptor
-            .finalize()
+            .finalize_cryptainer()
             .expect("the cryptainer is finalized")
-            .write_cryptainer(&mut cryptainer)
+            .write_to(&mut cryptainer)
             .expect("the cryptainer is written");
         assert!(!cryptainer.is_empty() && !payload_ciphertext.is_empty());
     }

@@ -142,9 +142,9 @@ fn run(profile: &[u8], metadata: &[u8], payload: &[u8], use_cbor: bool) -> Resul
         &mut hooks,
         &mut payload_sink,
     )?;
-    encryptor.encrypt_payload_chunk(first_chunk)?;
-    encryptor.encrypt_payload_chunk(second_chunk)?;
-    encryptor.finalize()?.write_cryptainer(&mut cryptainer_sink)?;
+    encryptor.encrypt_chunk(first_chunk)?;
+    encryptor.encrypt_chunk(second_chunk)?;
+    encryptor.finalize_cryptainer()?.write_to(&mut cryptainer_sink)?;
 
     // Inline payload ciphertext, in one call
     encrypt_payload_in_one_call::<RustCryptoBackend, _>(

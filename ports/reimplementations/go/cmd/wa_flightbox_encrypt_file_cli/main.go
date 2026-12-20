@@ -253,6 +253,9 @@ func (output *cliOutput) open(isForced bool) bool {
 	}
 	if file == nil {
 		printError("cannot create %s%s", output.finalPath, reason)
+		if isForced {
+			fmt.Fprintf(os.Stderr, "  the %s.tmp-NNN files left by interrupted runs can be deleted\n", output.finalPath)
+		}
 		return false
 	}
 	output.sink = hosttools.NewFileSink(file)

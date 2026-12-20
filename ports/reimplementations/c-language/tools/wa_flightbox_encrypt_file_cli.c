@@ -189,6 +189,9 @@ static int wa_cli_output_open(wa_cli_output_t *output, int is_forced)
     if (output->file == NULL) {
         fprintf(stderr, "Error: cannot create %s%s\n", output->final_path,
                 is_forced ? " (temporary file)" : " (existing file?)");
+        if (is_forced) {
+            fprintf(stderr, "  the %s.tmp-NNN files left by interrupted runs can be deleted\n", output->final_path);
+        }
         return 0;
     }
     output->is_created = 1;

@@ -151,6 +151,29 @@ def test_forced_run_unable_to_replace_cryptainer_restores_payload(c_build, docum
     assert _list_files(tmp_path) == sorted(set(files_before) - {payload_name})
 
 
+def test_forced_run_without_free_temporary_name_tells_leftovers_can_be_deleted(c_build, document_format, tmp_path):
+    """The 1000 temporary names of an output are taken (by interrupted runs): the existing outputs are kept, and the
+    error tells that the leftover files can be deleted."""
+    cryptainer_name, payload_name, old_cryptainer, old_payload, _files = _prepare_previous_outputs(
+        c_build, document_format, tmp_path
+    )
+    for output_name in (cryptainer_name, payload_name):
+        for number in range(1000):
+            (tmp_path / ("%s.tmp-%03d" % (output_name, number))).write_bytes(b"")
+    files_before = _list_files(tmp_path)
+
+    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    stderr = process.stderr.decode(errors="replace")
+    assert process.returncode == 1, stderr
+    (output_name,) = [name for name in (cryptainer_name, payload_name) if "cannot create %s " % name in stderr]
+    assert "Error: cannot create %s (temporary file)" % output_name in stderr, stderr
+    if c_build.implementation in ("c", "rust", "go"):  # Java and Swift do not print the hint
+        assert "  the %s.tmp-NNN files left by interrupted runs can be deleted" % output_name in stderr, stderr
+    assert (tmp_path / cryptainer_name).read_bytes() == old_cryptainer
+    assert (tmp_path / payload_name).read_bytes() == old_payload
+    assert _list_files(tmp_path) == files_before
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Open files and read-only files can be replaced on POSIX systems")
 @pytest.mark.parametrize("locked_output", ["cryptainer", "payload"])
 @pytest.mark.parametrize("lock", ["open", "read-only"])

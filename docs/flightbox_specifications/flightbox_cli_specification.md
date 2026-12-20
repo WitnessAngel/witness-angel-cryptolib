@@ -346,8 +346,17 @@ after the commit, and leaves the new outputs in place.
 
 1. **Temporary files.** Each output is written to a new file next to its final path, named
    `<final path>.tmp-NNN`, `NNN` being the first number from `000` to `999` for which an exclusive creation succeeds.
-   The search stops early when a creation fails for another reason than an existing file (an unwritable directory):
-   `Error: cannot create <path> (temporary file)`.
+   The search stops early when a creation fails for another reason than an existing file (an unwritable directory).
+   The tools never reclaim these names, so the error is followed by a hint:
+
+   ```
+   Error: cannot create <path> (temporary file)
+     the <path>.tmp-NNN files left by interrupted runs can be deleted
+   ```
+
+   Such files are left by interrupted runs (Ctrl-C, a power loss), and by the failures of steps 5 and 6, whose messages name
+   them: a `.tmp-NNN` file is then a new output that was not committed, and a `.old-NNN` file a previous payload
+   file, to be renamed back to the payload file after a failure of step 5, or deleted after the warning of step 6.
 2. **Permissions** (POSIX systems). A temporary file that replaces an existing regular file gets exactly the
    permission bits of that file (not its owner), so that a private recording does not become readable by others. Any
    other output is created with the permissions `0644`, narrowed by the umask. A symbolic link at an output path is
@@ -715,6 +724,7 @@ As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C
 | Read-only check before the commit (Windows) | For the cryptainer formats, Rust and Java have none (Rust and Java have it for flightbox files). A read-only payload file is moved aside and replaced; Rust then deletes its `.old-NNN` copy (the standard library deletes read-only files; exit 0, no warning), Java warns that it cannot (exit 0, the copy left behind). A read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The suite tests the read-only payload case for C only, and its comment on the non-C behaviour is out of date for Rust |
 | Permissions kept on replacement, `0644` default | For the cryptainer formats, Rust, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files (Rust, Java and Swift behave like C for flightbox files); Go behaves like C. The suite tests this for C only |
 | Directory flush after the commit | Java and Swift have none |
+| Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
 | Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>` |
 | Status of write failures | Java and Swift report every failure of the cryptainer output as `WA_STATUS_SINK_WRITE_FAILURE`, in the context `cryptainer writing failed`. In Java, the finalization flushes the payload buffer (64 KiB), so a failure of the last buffered write comes as `finalization failed` with `WA_STATUS_SINK_WRITE_FAILURE`, and `Error: cannot write <payload file>` is left for a failure of the sync or of the close. Swift handles the payload output like C, with a 64 KiB buffer |

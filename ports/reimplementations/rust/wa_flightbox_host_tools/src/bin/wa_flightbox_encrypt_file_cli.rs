@@ -257,6 +257,12 @@ impl CliOutput {
                 " (existing file?)"
             };
             eprintln!("Error: cannot create {}{reason}", self.final_path);
+            if is_forced {
+                eprintln!(
+                    "  the {}.tmp-NNN files left by interrupted runs can be deleted",
+                    self.final_path
+                );
+            }
             return false;
         };
         self.sink = Some(FileSink::new(file));

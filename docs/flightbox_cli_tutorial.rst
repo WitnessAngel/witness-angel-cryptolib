@@ -48,6 +48,8 @@ This means that we can directly decrypt the content of this cryptainer:
 
 We can then check that readme.rst and readme.rst.decrypted are well the same.
 
+The command prints the problems listed in its decryption report (``--full-report`` prints all its entries). If this report has errors, e.g. a failed signature check or cryptainer metadata which don't match the copy protected by encryption, the command fails without writing the decrypted content, unless ``--allow-errors`` is given. Private keys protected by a passphrase are unlocked with the ``WA_PASSPHRASE`` environment variable, or with ``--passphrase`` options, which other users of the machine may see.
+
 .. hint::
 
     Existing files are never overwritten by the flightbox: if a target file already exists (a cryptainer with the same name in the storage, a decrypted file, a generated cryptoconf...), the command fails with an error, unless the `--force` option is given to that command. Note that without `-o`, decryption writes the cryptainer name minus its ".crypt.json", ".crypt.cbor", ".flightbox" or legacy ".crypt" suffix into the current directory, so `--force` would then replace the original file.
@@ -72,7 +74,7 @@ The ``cryptainer list``, ``summarize``, ``validate``, ``decrypt``, ``delete`` an
 
 .. hint::
 
-    If the documents of a flightbox file disagree, e.g. when the cryptainer metadata was changed after the recording began, ``cryptainer validate`` fails, while ``cryptainer decrypt`` still decrypts the data with the last document of the file, and lists the problem in its decryption report as an entry of type FLIGHTBOX_FILE_ERROR.
+    If the documents of a flightbox file disagree, e.g. when the cryptainer metadata was changed after the recording began, ``cryptainer validate`` fails, and ``cryptainer decrypt`` lists the problem in its decryption report as an entry of type FLIGHTBOX_FILE_ERROR; it only writes the data, decrypted with the last document of the file, if ``--allow-errors`` is given.
 
 
 Creating an authenticator trustee

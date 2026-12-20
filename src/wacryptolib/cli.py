@@ -11,6 +11,7 @@ import sys
 import tempfile
 from datetime import timedelta
 from pathlib import Path
+from pprint import pformat
 
 import click  # See https://click.palletsprojects.com/en/7.x/
 import click_log
@@ -41,6 +42,8 @@ from wacryptolib.cryptainer import (
     FLIGHTBOX_FILE_FORMAT,
     get_cryptainer_document_format,
     OperationReport,
+    DecryptionErrorType,
+    DecryptionErrorCriticity,
     CRYPTAINER_STATES,
     copy_flightbox_file_ciphertext,
     iter_file_blocks,
@@ -1089,6 +1092,30 @@ def delete_cryptainer(ctx, cryptainer_name):
     logger.info("Cryptainer %s successfully deleted" % cryptainer_name)
 
 
+# Report entries which make "cryptainer decrypt" fail (unless --allow-errors), besides those of ERROR or CRITICAL
+# criticity: a failed signature or a tampered metadata means the decrypted content may not be the genuine one
+_DECRYPTION_REPORT_FAILURE_ENTRY_TYPES = (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorType.METADATA_INTEGRITY_ERROR)
+_DECRYPTION_REPORT_FAILURE_CRITICITIES = (DecryptionErrorCriticity.ERROR, DecryptionErrorCriticity.CRITICAL)
+
+
+def _get_decryption_report_failure_entries(operation_report: OperationReport) -> list:
+    return [
+        entry
+        for entry in operation_report.get_all_entries()
+        if entry["entry_criticity"] in _DECRYPTION_REPORT_FAILURE_CRITICITIES
+        or entry["entry_type"] in _DECRYPTION_REPORT_FAILURE_ENTRY_TYPES
+    ]
+
+
+def _get_decryption_passphrases(passphrases) -> list:
+    """Return the passphrases given as options, followed by the one of the WA_PASSPHRASE environment variable."""
+    passphrases = list(passphrases)
+    environment_passphrase = os.getenv("WA_PASSPHRASE")
+    if environment_passphrase:
+        passphrases.append(environment_passphrase)
+    return passphrases
+
+
 # FIXE move this OUT of cryptainer storage subcommand!!!!??? For symmetry
 @cryptainer_group.command("decrypt")
 @click.argument("cryptainer_name")
@@ -1098,15 +1125,32 @@ def delete_cryptainer(ctx, cryptainer_name):
     help="Output file for the decrypted content, or '-' for STDOUT (default: cryptainer name without its suffix)",
     type=click.Path(dir_okay=False, allow_dash=True, path_type=Path),
 )
+@click.option(
+    "--passphrase",
+    "passphrases",
+    multiple=True,
+    help="Passphrase to try on the private keys of local and imported trustees (may be repeated, and is visible "
+    "to other users of the machine: prefer the WA_PASSPHRASE environment variable, also used)",
+)
+@click.option(
+    "--allow-errors",
+    is_flag=True,
+    help="Write the decrypted content even if the decryption report has errors (e.g. a failed signature check)",
+)
+@click.option("--full-report", is_flag=True, help="Print all the entries of the decryption report, not only problems")
 @FORCE_OPTION
 @click.pass_context
-def decrypt(ctx, cryptainer_name, output_file, force):
+def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, full_report, force):
     """Turn a cryptainer back into the original media file
 
-    This command is for test purposes only, since it only works with INSECURE cryptoconfs
-    where private keys are locally available, and not protected by passphrases.
+    Only the private keys of the local keystore, and of the imported keystores of authenticators, are used, with
+    the passphrases given by --passphrase and the WA_PASSPHRASE environment variable; remote trustees are contacted
+    without these passphrases. For real world use cases, see the Witness Angel software suite (Authenticator,
+    Revelation Station...).
 
-    For real world use cases, see the Witness Angel software suite (Authenticator, Revelation Station...).
+    The decryption report lists the problems met (all its entries with --full-report). If it has errors, or a
+    failed signature or metadata check, the command fails without writing the decrypted content, unless
+    --allow-errors is used.
 
     An existing output file is not overwritten, unless --force is used.
     """
@@ -1127,32 +1171,47 @@ def decrypt(ctx, cryptainer_name, output_file, force):
     # Exclusive creation in case the file appeared in the meantime; "-" still means STDOUT
     output_file = LazyFile(output_file, "wb" if force else "xb")
 
-    # click.echo("In decrypt: %s" % str(locals()))
     keystore_pool = _get_keystore_pool(ctx)
+    # Common passphrases (None key) are tried on local and imported keys, and never sent to remote trustees
+    passphrase_mapper = {None: _get_decryption_passphrases(passphrases)}
 
     cryptainer_storage = _get_cryptainer_storage(ctx)
     operation_report = OperationReport()  # Starts with the findings of the loading of a flightbox file, if any
-    cryptainer = cryptainer_storage.load_cryptainer_from_storage(
-        cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
-    )
+    try:
+        cryptainer = cryptainer_storage.load_cryptainer_from_storage(
+            cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
+        )
+        medium_content, operation_report = decrypt_payload_from_cryptainer(
+            cryptainer, keystore_pool=keystore_pool, passphrase_mapper=passphrase_mapper, operation_report=operation_report
+        )
+    except OSError as exc:  # E.g. a missing cryptainer or payload file
+        raise click.ClickException("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
+    except (ValidationError, DecryptionError) + _DOCUMENT_LOADING_ERRORS as exc:  # Malformed or invalid cryptainer
+        raise click.ClickException("Couldn't decrypt cryptainer '%s': %s" % (cryptainer_name, exc))
 
-    medium_content, operation_report = decrypt_payload_from_cryptainer(
-        cryptainer, keystore_pool=keystore_pool, passphrase_mapper=None, operation_report=operation_report
-    )
-
-    if operation_report:
+    reported_entries = operation_report.get_all_entries() if full_report else operation_report.get_error_entries()
+    if reported_entries:
         logger.info("Decryption report:")
-        operation_report_text = operation_report.format_entries()
-        click.echo(operation_report_text)
+        click.echo(pformat(reported_entries))
     else:
-        logger.info("No decryption report was generated")
+        logger.info("Decryption report has no warnings nor errors")
 
     if medium_content is None:
-        raise DecryptionError("Content could not be decrypted")
-    if not medium_content:
-        raise DecryptionError("Decrypted content is empty")  # FIXME test this separately!
+        raise click.ClickException("Content could not be decrypted")
 
-    with output_file:
+    failure_entries = _get_decryption_report_failure_entries(operation_report)
+    if failure_entries:
+        if not allow_errors:
+            raise click.ClickException(
+                "Decryption report has %d error(s), so the decrypted content was not written (use --allow-errors to "
+                "write it anyway)" % len(failure_entries)
+            )
+        logger.warning(
+            "Decryption report has %d error(s), writing the decrypted content anyway (--allow-errors)",
+            len(failure_entries),
+        )
+
+    with output_file:  # An empty content gives an empty file
         output_file.write(medium_content)
 
     logger.info(

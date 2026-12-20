@@ -30,6 +30,7 @@ from wacryptolib.cryptainer import (
     DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     CryptainerStorage,
+    OperationReport,
     check_cryptoconf_sanity,
 )
 from wacryptolib import operations
@@ -49,6 +50,7 @@ from wacryptolib.utilities import (
     convert_to_extjson,
     DocumentFormat,
     convert_document_tree_to_bytes,
+    dump_to_json_str,
     dump_to_cbor_bytes,
     load_from_cbor_bytes,
     load_from_document_file,
@@ -612,7 +614,7 @@ def test_cli_encryption_and_decryption_with_default_cryptoconf(tmp_path):
         )
         assert result.exit_code == 1  # Decryption failed because keypair was regenerated
         assert "Decryption report:" in result.stderr
-        assert "Content could not be decrypted" in str(result.exc_info[1])
+        assert "Error: Content could not be decrypted" in result.stderr  # Not a traceback
         assert not os.path.exists("mystuffs.txt")
 
 
@@ -1370,6 +1372,131 @@ def test_cli_default_app_root_creation():
     assert os.path.exists(os.path.expanduser("~/.witnessangel/"))  # Auto-created on launch
 
 
+def test_cli_decrypt_reports_and_errors(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem():
+        # An empty payload is legal, and decrypts to an empty file
+        _encrypt_sample_file_for_overwrite_tests(runner, base_args, "empty.dat", b"", ["--bundle"])
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "empty.dat.crypt.json", "-o", "empty.out"])
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("empty.out").read_bytes() == b""
+
+        # Only problems are printed by default, the whole report with --full-report
+        assert "Decryption report has no warnings nor errors" in result.stderr
+        assert "INFORMATION" not in result.stdout
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "empty.dat.crypt.json", "-o", "-", "--full-report"]
+        )
+        assert result.exit_code == 0, result.stderr
+        assert "INFORMATION" in result.stdout
+
+        # Malformed or missing cryptainers give clean errors, not tracebacks
+        cryptainer_path = cryptainer_storage / "empty.dat.crypt.json"
+        cryptainer_bytes = cryptainer_path.read_bytes()
+        for corrupted_bytes, expected_message in [
+            (cryptainer_bytes[: len(cryptainer_bytes) // 2], "Couldn't decrypt cryptainer 'broken.crypt.json'"),
+            (b'{"cryptainer_uid": 1}', "Couldn't decrypt cryptainer 'broken.crypt.json'"),
+        ]:
+            (cryptainer_storage / "broken.crypt.json").write_bytes(corrupted_bytes)
+            result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "broken.crypt.json", "-o", "broken.out"])
+            assert result.exit_code == 1, result.stderr
+            assert expected_message in result.stderr
+            assert result.exc_info[0] is SystemExit  # Handled
+            assert not pathlib.Path("broken.out").exists()
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "missing.crypt.json", "-o", "missing.out"])
+        assert result.exit_code == 1, result.stderr
+        assert "Couldn't load cryptainer 'missing.crypt.json'" in result.stderr
+        assert result.exc_info[0] is SystemExit
+
+        # A tampered metadata (or a failed signature) makes decryption fail without output, unless --allow-errors
+        _encrypt_sample_file_for_overwrite_tests(runner, base_args, "video.mp4", b"some video", ["--bundle"])
+        cryptainer_path = cryptainer_storage / "video.mp4.crypt.json"
+        cryptainer = json.loads(cryptainer_path.read_bytes())
+        assert cryptainer["cryptainer_metadata"] is None
+        cryptainer["cryptainer_metadata"] = {"place": "forged"}
+        cryptainer_path.write_text(json.dumps(cryptainer))
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "video.mp4.crypt.json", "-o", "video.out"])
+        assert result.exit_code == 1, result.stderr
+        assert "METADATA_INTEGRITY_ERROR" in result.stdout
+        assert "so the decrypted content was not written (use --allow-errors to write it anyway)" in result.stderr
+        assert not pathlib.Path("video.out").exists()
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "video.mp4.crypt.json", "-o", "video.out", "--allow-errors"]
+        )
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("video.out").read_bytes() == b"some video"
+
+        # Passphrases are given, as common ones, from the options then from the WA_PASSPHRASE environment variable
+        with mock.patch(
+            "wacryptolib.cli.decrypt_payload_from_cryptainer", return_value=(b"abc", OperationReport())
+        ) as decryption_mock:
+            result = runner.invoke(
+                cli,
+                base_args
+                + ["cryptainer", "decrypt", "empty.dat.crypt.json", "-o", "-", "--passphrase", "a b", "--passphrase", "c"],
+                env=dict(WA_PASSPHRASE="from env"),
+            )
+        assert result.exit_code == 0, result.stderr
+        assert decryption_mock.call_args.kwargs["passphrase_mapper"] == {None: ["a b", "c", "from env"]}
+
+
+def test_cli_decrypt_with_passphrase_protected_authenticator_keys(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    authenticator_path = tmp_path / "authenticator"
+    keystore_metadata = initialize_authenticator(
+        authenticator_path, keystore_owner="Jane", keystore_passphrase_hint="somehint"
+    )
+    keychain_uid = UUID("06f4a7f5-7c33-4f52-a0a5-0d2b52f4e7b1")
+    generate_keypair_for_storage(
+        key_algo="RSA_OAEP", keystore=FilesystemKeystore(authenticator_path), keychain_uid=keychain_uid,
+        passphrase="secret passphrase",
+    )
+    cryptoconf = dict(
+        keychain_uid=keychain_uid,
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo="RSA_OAEP",
+                        key_cipher_trustee=dict(
+                            trustee_type="authenticator", keystore_uid=keystore_metadata["keystore_uid"]
+                        ),
+                    )
+                ],
+                payload_ciphertext_signatures=[],
+            )
+        ],
+    )
+
+    with runner.isolated_filesystem():
+        result = runner.invoke(
+            cli, base_args + ["foreign-keystore", "import", "--from-path", str(authenticator_path), "--include-private-keys"]
+        )
+        assert result.exit_code == 0, result.stderr
+        pathlib.Path("conf.json").write_text(dump_to_json_str(cryptoconf))
+        pathlib.Path("clip.dat").write_bytes(b"clip content")
+        result = runner.invoke(cli, base_args + ["encrypt", "clip.dat", "-c", "conf.json"])
+        assert result.exit_code == 0, result.stderr
+
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "clip.dat.crypt.json", "-o", "clip.out"])
+        assert result.exit_code == 1, result.stderr  # Missing passphrase
+        assert "Could not load private key" in result.stdout
+        assert not pathlib.Path("clip.out").exists()
+
+        result = runner.invoke(
+            cli,
+            base_args + ["cryptainer", "decrypt", "clip.dat.crypt.json", "-o", "clip.out"],
+            env=dict(WA_PASSPHRASE="secret passphrase"),
+        )
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("clip.out").read_bytes() == b"clip content"
+
+
 def _encrypt_sample_file_for_overwrite_tests(runner, base_args, data_file, data_sample, extra_args=()):
     with open(data_file, "wb") as f:
         f.write(data_sample)
@@ -1448,7 +1575,7 @@ def test_cli_decrypt_refuses_overwriting_existing_files(tmp_path):
         # If the target file appears after the early check, exclusive creation still refuses to overwrite it
         def _decrypt_and_create_target(*args, **kwargs):
             pathlib.Path("late.bin").write_bytes(b"late content")
-            return data_sample, None
+            return data_sample, OperationReport()
 
         with mock.patch("wacryptolib.cli.decrypt_payload_from_cryptainer", side_effect=_decrypt_and_create_target):
             result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", cryptainer_name, "-o", "late.bin"])
@@ -2561,8 +2688,16 @@ def test_cli_cryptainer_commands_with_flightbox_files(tmp_path):
 
         os.remove("video.mp4")
         result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "x.flightbox"], catch_exceptions=False)
+        assert result.exit_code == 1, result.stderr  # An error finding makes the decryption fail, without output
+        assert "FLIGHTBOX_FILE_ERROR" in result.stdout and "cryptainer_metadata" in result.stdout
+        assert "Decryption report has 1 error(s), so the decrypted content was not written" in result.stderr
+        assert not pathlib.Path("x").exists()
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "x.flightbox", "--allow-errors"], catch_exceptions=False
+        )
         assert result.exit_code == 0, result.stderr
         assert "FLIGHTBOX_FILE_ERROR" in result.stdout and "cryptainer_metadata" in result.stdout
+        assert "writing the decrypted content anyway (--allow-errors)" in result.stderr
         assert pathlib.Path("x").read_bytes() == data_sample
 
         # A damaged label is refused

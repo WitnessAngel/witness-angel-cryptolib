@@ -39,12 +39,17 @@
   - `wa_cryptainer_encryptor_create_offloaded(profile, metadata_or_null, options, payload_sink, out, error_location_buffer, size)`.
 
   Remove `ciphertext_location` and `payload_ciphertext_sink` from the options. Rename `encrypt_payload_chunk` to `wa_cryptainer_encryptor_encrypt_chunk` and `wa_cryptainer_encryptor_finalize` to `wa_cryptainer_encryptor_finalize_cryptainer`. Update the one-call helper, both tools, the fuzzers and the unit tests. Verified by `build_and_test_all_backends.sh` passing on both backends.
-- [ ] 4.2 Make both creation functions write the location of a faulty metadata item into the caller's buffer. Verified by unit tests for:
+  - _Note (2026-12-20): open until the full script runs on Linux._
+    - Run on Windows (MSYS2 UCRT64, GCC 16.2, Debug): CTest passed in four builds (Mbed TLS and wolfCrypt with both formats, Mbed TLS JSON-only and CBOR-only).
+    - The interop suite against both backends passed: 1236 passed, 20 skipped.
+    - The fuzzers were only compile-checked with GCC.
+    - Missing: `build_and_test_all_backends.sh` itself (Clang, ASan/UBSan, libFuzzer, the Cortex-M4 build), which needs Linux or WSL.
+- [x] 4.2 Make both creation functions write the location of a faulty metadata item into the caller's buffer. Verified by unit tests for:
   - an ill-formed text deep in metadata;
   - a too-deep metadata tree;
   - a NULL buffer.
-- [ ] 4.3 Add `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded`, `WA_OFFLOADED_PAYLOAD_SUFFIX`, `WA_FLIGHTBOX_VERSION` (from the CMake project version) and `wa_flightbox_get_build_information()`. Make the test driver's `build-info` print the common fields. Verified by unit tests, and by the interop suite parsing `build-info`.
-- [ ] 4.4 Update `ports/reimplementations/c-language/README.md` (API, examples, footprint table if the symbols change) and run `check_retired_api_names.py --tree c`. Verified by the README example compiling in the CMake example target, or by a test building it, and the check passing.
+- [x] 4.3 Add `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded`, `WA_OFFLOADED_PAYLOAD_SUFFIX`, `WA_FLIGHTBOX_VERSION` (from the CMake project version) and `wa_flightbox_get_build_information()`. Make the test driver's `build-info` print the common fields. Verified by unit tests, and by the interop suite parsing `build-info`.
+- [x] 4.4 Update `ports/reimplementations/c-language/README.md` (API, examples, footprint table if the symbols change) and run `check_retired_api_names.py --tree c`. Verified by the README example compiling in the CMake example target, or by a test building it, and the check passing.
 
 ## 5. Go library
 

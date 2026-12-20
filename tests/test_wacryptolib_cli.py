@@ -2630,6 +2630,21 @@ def test_cli_convert_format_unpacks_flightbox_files(tmp_path):
             assert set(targets) <= set(_list_filenames())
             assert pathlib.Path(targets[0]).read_bytes() == last_document_bytes
 
+        # A finished file under its temporary name (e.g. a crash before its rename): the "~" isn't kept in the targets
+        os.mkdir("temporary")
+        shutil.copyfile("x.flightbox", os.path.join("temporary", "clip.flightbox~"))
+        shutil.copyfile("x.flightbox", os.path.join("temporary", "recording~"))
+        for source, targets in [
+            ("clip.flightbox~", ["clip.crypt.cbor", "clip.crypt.cbor.payload"]),
+            ("recording~", ["recording.cbor", "recording.cbor.payload"]),
+        ]:
+            result = _invoke_convert_format(runner, [os.path.join("temporary", source)], catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+            assert set(targets) <= set(_list_filenames("temporary")), _list_filenames("temporary")
+            assert pathlib.Path("temporary", targets[0]).read_bytes() == last_document_bytes
+        assert len(_list_filenames("temporary")) == 6
+        shutil.rmtree("temporary")
+
         # Refused sources: inconsistent, unfinished (temporary or final name), with a damaged item
         shutil.copyfile("x.flightbox", "inconsistent.flightbox")
         _rewrite_flightbox_head(pathlib.Path("inconsistent.flightbox"), cryptainer_metadata=dict(a="forged"))

@@ -1,7 +1,23 @@
+## ADDED Requirements
+
+### Requirement: Default key ciphertext format
+The default `key_ciphertext_format` SHALL be `"json"`, except for `CryptainerStorage`, where it SHALL be the storage's cryptainer file format, `"cbor"` for a storage set to the flightbox format, whose documents are WA-CBOR.
+
+#### Scenario: Flightbox storage default
+- **WHEN** a `CryptainerStorage` with `cryptainer_file_format="flightbox"` and no `key_ciphertext_format` encrypts a file
+- **THEN** the `.flightbox` cryptainer has `key_ciphertext_format: "cbor"` on every payload layer and symmetric key layer
+
+### Requirement: Errors before encryption with a key ciphertext format
+An unknown `key_ciphertext_format` value SHALL raise an error before any key is generated. Metadata that the chosen format can't encode inside a key struct SHALL make encryption fail before anything is written.
+
+#### Scenario: Unknown key ciphertext format
+- **WHEN** a payload is encrypted with `key_ciphertext_format="yaml"`
+- **THEN** an error is raised before any key is generated
+
 ## MODIFIED Requirements
 
 ### Requirement: Encryption with a chosen key ciphertext format
-The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` and `CryptainerStorage` SHALL accept a `key_ciphertext_format` parameter, `"json"` or `"cbor"`. One format SHALL be used for a whole cryptainer. With `"cbor"`, every payload cipher layer and every symmetric key cipher layer SHALL get `key_ciphertext_format: "cbor"`. With `"json"`, no `key_ciphertext_format` field SHALL be written, so that the cryptainer has exactly the form produced before this change. The default SHALL be `"json"`, except for `CryptainerStorage`, where it SHALL be the storage's cryptainer file format, `"cbor"` for a storage set to the flightbox format, whose documents are WA-CBOR. An unknown value SHALL raise an error before any key is generated. Metadata that the chosen format can't encode inside a key struct SHALL make encryption fail before anything is written.
+The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` and `CryptainerStorage` SHALL accept a `key_ciphertext_format` parameter, `"json"` or `"cbor"`. One format SHALL be used for a whole cryptainer. With `"cbor"`, every payload cipher layer and every symmetric key cipher layer SHALL get `key_ciphertext_format: "cbor"`. With `"json"`, no `key_ciphertext_format` field SHALL be written, so that the cryptainer has exactly the form produced before this change.
 
 #### Scenario: JSON mode unchanged
 - **WHEN** a payload is encrypted with the default `key_ciphertext_format`
@@ -14,10 +30,6 @@ The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` 
 #### Scenario: Smaller key ciphertexts
 - **WHEN** the same payload is encrypted with a cryptoconf of one `AES_CBC` payload layer wrapped by one `RSA_OAEP` layer of a 2048-bit key, once per format
 - **THEN** the WA-CBOR `key_ciphertext` holds 2 RSA-OAEP chunks, and the Extended JSON one holds 6
-
-#### Scenario: Flightbox storage default
-- **WHEN** a `CryptainerStorage` with `cryptainer_file_format="flightbox"` and no `key_ciphertext_format` encrypts a file
-- **THEN** the `.flightbox` cryptainer has `key_ciphertext_format: "cbor"` on every payload layer and symmetric key layer
 
 ### Requirement: CLI key ciphertext format option
 `flightbox encrypt` SHALL accept a long-only `--key-ciphertext-format json|cbor` option, defaulting to the value of its `--format` option, and to `cbor` for `--format flightbox`. Its `--help` text SHALL state that it governs the encrypted key structures, while `--format` governs the cryptainer file. `convert-format` SHALL leave key ciphertexts and their `key_ciphertext_format` fields unchanged.

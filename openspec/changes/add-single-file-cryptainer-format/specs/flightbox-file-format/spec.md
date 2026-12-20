@@ -159,7 +159,7 @@ A reader SHALL refuse, with an error giving the offset and no partial result, a 
 - **THEN** loading fails with an error giving offset 12
 
 ### Requirement: Reading stops at the first invalid item
-After the head, a reader SHALL stop at the first item which is invalid, keep what precedes it, and report an error finding giving its offset. Invalid items are, whether complete or cut: an item which is neither a definite-length byte string nor a map, and a chunk after a later document, both known from the first byte of the item; a map which needs more than 16 MiB. Are also invalid: a complete map which is ill-formed, refused by the WA-CBOR decoding rules, or without the offloaded payload marker.
+After the head, a reader SHALL stop at the first item which is invalid, keep what precedes it, and report an error finding giving its offset. Invalid items are, whether complete or cut: an item which is neither a definite-length byte string nor a map, and a chunk after a later document, both known from the first byte of the item; a map which needs more than 16 MiB.
 
 #### Scenario: Garbage after the chunks of an interrupted recording
 - **WHEN** a flightbox file without tail holds, after its third chunk, bytes that form a CBOR array
@@ -168,6 +168,9 @@ After the head, a reader SHALL stop at the first item which is invalid, keep wha
 #### Scenario: Chunk after the tail
 - **WHEN** a chunk is appended to a finished flightbox file, which is then loaded
 - **THEN** it loads as the `FINISHED` cryptainer of the tail, with the ciphertext before the tail, and an error finding gives the offset of the extra chunk
+
+### Requirement: Invalid complete maps
+After the head, a complete map which is ill-formed, refused by the WA-CBOR decoding rules, or without the offloaded payload marker SHALL also be an invalid item, at which a reader stops.
 
 #### Scenario: Inline ciphertext in an amendment
 - **WHEN** a flightbox file holds an amendment whose `payload_ciphertext_struct` is inline

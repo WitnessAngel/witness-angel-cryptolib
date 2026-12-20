@@ -71,7 +71,7 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
         encryptor.abort()  # E.g. on a read error of the payload, else open and orphan payload file
         raise
 
-    encryptor.finalize()  # Handles the dumping to disk
+    encryptor.finalize_cryptainer()  # Handles the dumping to disk
 
 
 def encrypt_payload_into_cryptainer(

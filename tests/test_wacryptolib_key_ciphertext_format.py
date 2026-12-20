@@ -422,7 +422,7 @@ def test_encryption_api_defaults_and_cbor_mode(tmp_path):
         keystore_pool=keystore_pool,
     )
     pipeline.encrypt_chunk(payload)
-    pipeline.finalize()
+    pipeline.finalize_cryptainer()
     _check_key_ciphertext_formats(load_cryptainer_from_filesystem(tmp_path / "pipeline.crypt.cbor"), "json")
 
 
@@ -495,7 +495,7 @@ def test_cryptainer_storage_key_ciphertext_format(
         "stream.mp4", cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=False
     )
     stream.encrypt_chunk(b"streamed video")
-    stream.finalize()
+    stream.finalize_cryptainer()
     _check_key_ciphertext_formats(
         storage.load_cryptainer_from_storage("stream.mp4.crypt." + cryptainer_file_format), expected_format
     )
@@ -526,7 +526,7 @@ def test_flightbox_storage_key_ciphertext_format(tmp_path, key_ciphertext_format
         "stream.mp4", cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=False
     )
     stream.encrypt_chunk(b"streamed video")
-    stream.finalize()
+    stream.finalize_cryptainer()
     _check_key_ciphertext_formats(storage.load_cryptainer_from_storage("stream.mp4.flightbox"), expected_format)
 
 
@@ -563,7 +563,7 @@ def test_cryptainer_storage_with_stream_class_unaware_of_key_ciphertext_format(t
         if key_ciphertext_format == "json":  # The default format, which such a stream class writes
             stream = create_stream()
             stream.encrypt_chunk(b"streamed video")
-            stream.finalize()
+            stream.finalize_cryptainer()
             _check_key_ciphertext_formats(storage.load_cryptainer_from_storage("stream.mp4.crypt.json"), "json")
         else:  # Not silently written in the wrong format
             with pytest.raises(TypeError, match="key_ciphertext_format"):

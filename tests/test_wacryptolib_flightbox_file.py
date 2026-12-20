@@ -1331,7 +1331,7 @@ def test_pipeline_flightbox_append_only_and_finalized(tmp_path):
     for chunk in chunks:
         pipeline.encrypt_chunk(chunk)
         contents.append(temporary_path.read_bytes())
-    pipeline.finalize()
+    pipeline.finalize_cryptainer()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]  # No temporary file, no payload file
     contents.append(path.read_bytes())
     for previous, following in zip(contents, contents[1:]):
@@ -1354,7 +1354,7 @@ def test_pipeline_flightbox_same_documents_as_one_call_dump(tmp_path):
     pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
     for _ in range(3):
         pipeline.encrypt_chunk(b"x" * 1000)
-    pipeline.finalize()
+    pipeline.finalize_cryptainer()
 
     other_path = tmp_path / "dumped.flightbox"
     dump_cryptainer_to_filesystem(other_path, load_cryptainer_from_filesystem(path))
@@ -1378,7 +1378,7 @@ def test_pipeline_flightbox_existing_file_kept_until_finalization(tmp_path):
 
     pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
     pipeline.encrypt_chunk(b"a" * 100)
-    pipeline.finalize()  # Only the rename replaces it
+    pipeline.finalize_cryptainer()  # Only the rename replaces it
     assert read_flightbox_file(path).cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED
 
 
@@ -1395,7 +1395,7 @@ def test_pipeline_flightbox_failure_with_recovery(tmp_path):
         with pytest.raises(OSError, match="Disk full"):
             pipeline.encrypt_chunk(b"b" * 1000)
     with pytest.raises(EncryptionError, match="has failed"):
-        pipeline.finalize()
+        pipeline.finalize_cryptainer()
     assert pipeline._output_data_stream.closed
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox~"]
@@ -1418,7 +1418,7 @@ def test_pipeline_flightbox_failure_with_recovery(tmp_path):
         CryptainerEncryptor, "add_authentication_data_to_cryptainer", side_effect=RuntimeError("No signer")
     ):
         with pytest.raises(RuntimeError, match="No signer"):
-            pipeline.finalize()
+            pipeline.finalize_cryptainer()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox~"]
     assert load_cryptainer_from_filesystem(temporary_path)["cryptainer_state"] == CRYPTAINER_STATES.STARTED
 
@@ -1437,11 +1437,11 @@ def test_pipeline_flightbox_failure_without_recovery(tmp_path, failure):
     elif failure == "finalization":
         with mock.patch.object(pipeline._output_data_stream, "finish", side_effect=OSError(28, "Disk full")):
             with pytest.raises(OSError, match="Disk full"):
-                pipeline.finalize()
+                pipeline.finalize_cryptainer()
     elif failure == "rename":
         with mock.patch.object(_encryption_pipeline.os, "replace", side_effect=OSError("rename failed")):
             with pytest.raises(OSError, match="rename failed"):
-                pipeline.finalize()
+                pipeline.finalize_cryptainer()
     else:
         pipeline.abort()
     assert pipeline._output_data_stream.closed
@@ -1517,7 +1517,7 @@ def test_pipeline_flightbox_commits_head_and_tail(tmp_path):
         pipeline.encrypt_chunk(b"a" * 1000)
         pipeline.encrypt_chunk(b"b" * 1000)
         assert len(events) == 1  # No commit per chunk
-        pipeline.finalize()
+        pipeline.finalize_cryptainer()
 
     final_size = path.stat().st_size
     assert events == [("fsync", head_size), ("fsync", final_size), ("replace", final_size)]
@@ -1681,7 +1681,7 @@ def test_flightbox_storage_recording_stream(tmp_path):
     chunks = [b"frame%d" % i * 100 for i in range(10)]
     for chunk in chunks:
         stream.encrypt_chunk(chunk)
-    stream.finalize()
+    stream.finalize_cryptainer()
 
     assert storage.list_cryptainer_names(finished=None) == [pathlib.Path("rec.mp4.flightbox")]
     assert _sorted_names(tmp_path) == ["rec.mp4.flightbox"]
@@ -1931,7 +1931,7 @@ def test_pipeline_flightbox_streams_200_mib_in_bounded_memory(tmp_path):
         )
         for _ in range(chunk_count):
             pipeline.encrypt_chunk(chunk)
-        pipeline.finalize()
+        pipeline.finalize_cryptainer()
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

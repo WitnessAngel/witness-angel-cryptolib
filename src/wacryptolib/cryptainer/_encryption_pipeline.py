@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import warnings
 from contextlib import suppress
 import os
 from pathlib import Path
@@ -170,10 +171,12 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
             self._abort()
             raise
 
-    def finalize(self):
+    def finalize_cryptainer(self):
+        """Finish the encryption: flush the offloaded payload ciphertext, add the integrity tags to the cryptainer,
+        and write it to its final path. The pipeline then refuses further calls."""
         self._ensure_still_open()
         try:
-            self._encryption_pipeline.finalize()
+            self._encryption_pipeline.finalize()  # The payload pipeline keeps its name, it makes no cryptainer
             if not self._is_flightbox_file:  # A flightbox file gets its tail before being closed
                 self._output_data_stream.close()  # Important
 
@@ -190,6 +193,15 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
             self._abort()
             raise
         self._is_finalized = True
+
+    def finalize(self):
+        """Deprecated alias of :meth:`finalize_cryptainer`, the name shared by the flightbox implementations."""
+        warnings.warn(
+            "CryptainerEncryptionPipeline.finalize() is deprecated, call finalize_cryptainer() instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.finalize_cryptainer()
 
     def abort(self):
         """Give up an encryption which can't be completed (e.g. its payload source is broken), as if a chunk

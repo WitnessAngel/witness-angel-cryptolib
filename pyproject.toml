@@ -115,6 +115,10 @@ testpaths = ["tests"]
 timeout = 600
 norecursedirs = "*.egg .eggs dist build docs .tox .git __pycache__ scripts static media selenium src"
 addopts = "-vl -p no:logging --disable-warnings --strict --tb=long --doctest-modules -p no:faulthandler --cov-report=html --disable-socket --allow-unix-socket"
+filterwarnings = [
+    # The deprecated API of wacryptolib is an error everywhere, except under pytest.warns (the test of the alias)
+    "error:CryptainerEncryptionPipeline\\.finalize\\(\\) is deprecated:DeprecationWarning",
+]
 markers = [
     "requires_pycryptodome: test needing the native pycryptodome (deselected in the pure-python fallback tox env)",
 ]

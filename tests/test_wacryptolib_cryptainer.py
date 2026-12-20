@@ -845,7 +845,7 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filenam
     assert not pipeline._output_data_stream.closed
     pipeline.encrypt_chunk(b"abc")
     pipeline.encrypt_chunk(b"123")
-    pipeline.finalize()
+    pipeline.finalize_cryptainer()
     assert pipeline._output_data_stream.closed
 
     pipeline2 = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL,
@@ -858,6 +858,41 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filenam
     assert not output_data_stream2.closed
     del pipeline2
     assert output_data_stream2.closed  # Autoclosed in __del__()
+
+
+def test_cryptainer_encryption_pipeline_deprecated_finalize_alias(tmp_path):
+    payload = b"recorded" * 50
+    cryptainers = {}
+    for method_name in ("finalize_cryptainer", "finalize"):
+        cryptainer_filepath = tmp_path.joinpath(method_name + ".crypt.json")
+        pipeline = CryptainerEncryptionPipeline(
+            cryptainer_filepath=cryptainer_filepath,
+            cryptoconf=SIMPLE_CRYPTOCONF,
+            cryptainer_metadata={"recorder": "front"},
+            signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
+        )
+        pipeline.encrypt_chunk(payload[:7])
+        pipeline.encrypt_chunk(payload[7:])
+        if method_name == "finalize":
+            with pytest.warns(DeprecationWarning, match=r"finalize\(\) is deprecated, call finalize_cryptainer\(\)") as records:
+                pipeline.finalize()
+            assert len(records) == 1
+            assert records[0].filename == __file__  # Attributed to the caller
+        else:
+            pipeline.finalize_cryptainer()
+        assert pipeline._output_data_stream.closed
+        with pytest.raises(EncryptionError, match="already finalized"):
+            pipeline.finalize_cryptainer()
+        cryptainers[method_name] = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+
+    # The same cryptainer, apart from its random keys, IVs and uids
+    def _skeleton(cryptainer):
+        return {key: value for key, value in cryptainer.items() if key in ("cryptainer_format", "cryptainer_metadata")}
+
+    assert _skeleton(cryptainers["finalize"]) == _skeleton(cryptainers["finalize_cryptainer"])
+    for cryptainer in cryptainers.values():
+        result_payload, _operation_report = decrypt_payload_from_cryptainer(cryptainer=cryptainer)
+        assert result_payload == payload
 
 def _create_streamed_cryptainer_with_savegame(cryptainer_filepath):
     """Returns the paths and contents of an existing offloaded cryptainer, and of an unrelated leftover savegame"""
@@ -1115,7 +1150,7 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
             with pytest.raises(EncryptionError, match="has failed"):
                 pipeline.encrypt_chunk(b"abc")
             with pytest.raises(EncryptionError, match="has failed"):
-                pipeline.finalize()
+                pipeline.finalize_cryptainer()
             pipeline.abort()  # No-op
         assert pipeline._output_data_stream.closed
         assert not cryptainer_filepath.exists()
@@ -1149,7 +1184,7 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
         CryptainerEncryptor, "add_authentication_data_to_cryptainer", side_effect=SignatureCreationError("No signer")
     ):
         with pytest.raises(SignatureCreationError, match="No signer"):
-            pipeline.finalize()
+            pipeline.finalize_cryptainer()
     _check_failed_pipeline(pipeline)
 
     # Failure of the dump of the final cryptainer
@@ -1157,7 +1192,7 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
     pipeline = _build_pipeline()
     cryptainer_filepath.mkdir()
     with pytest.raises(OSError):
-        pipeline.finalize()
+        pipeline.finalize_cryptainer()
     cryptainer_filepath.rmdir()
     # A flightbox file only fails at its rename, once complete under its temporary name
     _check_failed_pipeline(
@@ -1196,14 +1231,14 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
 
     pipeline = _build_pipeline()
     pipeline.encrypt_chunk(b"a" * 100)
-    pipeline.finalize()
+    pipeline.finalize_cryptainer()
     file_contents = {filepath: filepath.read_bytes() for filepath in tmp_path.iterdir()}
     assert sorted(file_contents) == ([cryptainer_filepath] if is_flightbox_file else [cryptainer_filepath, payload_filepath])
     for _ in range(2):
         with pytest.raises(EncryptionError, match="already finalized"):
             pipeline.encrypt_chunk(b"b" * 100)
         with pytest.raises(EncryptionError, match="already finalized"):
-            pipeline.finalize()
+            pipeline.finalize_cryptainer()
         pipeline.abort()  # No-op
     assert {filepath: filepath.read_bytes() for filepath in tmp_path.iterdir()} == file_contents
     cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath)
@@ -3690,7 +3725,7 @@ def test_create_cryptainer_encryption_stream(tmp_path):
 
     cryptainer_encryption_stream.encrypt_chunk(b"bonjour")
     cryptainer_encryption_stream.encrypt_chunk(b"everyone")
-    cryptainer_encryption_stream.finalize()
+    cryptainer_encryption_stream.finalize_cryptainer()
 
     StorageClass = _get_random_cryptainer_storage_class()  # Test READONLY mode too!
     storage = StorageClass(cryptainer_dir)
@@ -5199,7 +5234,7 @@ def test_cryptainer_storage_format_setting(tmp_path, cryptainer_file_format):
     assert _get_cryptainer_file_format(tmp_path / temporary_name) == expected_format
     assert storage.load_cryptainer_from_storage(temporary_name)["cryptainer_state"] == "STARTED"
     cryptainer_encryption_stream.encrypt_chunk(b"ghi")
-    cryptainer_encryption_stream.finalize()
+    cryptainer_encryption_stream.finalize_cryptainer()
     assert storage.list_cryptainer_names(finished=False) == []
 
     # Non-streamed encryption, with an inline payload ciphertext
@@ -5416,7 +5451,7 @@ def test_cryptainer_storage_warning_on_same_basename_in_another_format(tmp_path,
         "video.mp4", cryptainer_metadata=None, signature_policy=None, cryptoconf=SIMPLE_CRYPTOCONF
     )
     cryptainer_encryption_stream.encrypt_chunk(b"newest")
-    cryptainer_encryption_stream.finalize()
+    cryptainer_encryption_stream.finalize_cryptainer()
     warnings = _get_same_basename_warnings(caplog)
     assert len(warnings) == 2
     assert any("existing cryptainer video.mp4.crypt," in warning for warning in warnings)

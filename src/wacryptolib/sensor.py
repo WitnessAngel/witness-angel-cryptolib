@@ -476,7 +476,7 @@ class PeriodicSubprocessStreamRecorder(PeriodicEncryptionStreamMixin, PeriodicSe
         except OSError as exc:  # E.g. program binary not found
             logger.error("Failure when calling {} sensor subprocess command: {!r}".format(self.sensor_name, exc))
             # FIXME here add deletion of empty self._cryptainer_encryption_stream instead of finalizing it?
-            cryptainer_encryption_stream.finalize()
+            cryptainer_encryption_stream.finalize_cryptainer()
             return  # Skip the setup of threads below, and let self._subprocess be None
 
         # Do some cleanup to save memory
@@ -511,7 +511,7 @@ class PeriodicSubprocessStreamRecorder(PeriodicEncryptionStreamMixin, PeriodicSe
             logger.debug(
                 "Finalizing %s cryptainer encryption stream", cryptainer_encryption_stream._cryptainer_filepath.name
             )
-            cryptainer_encryption_stream.finalize()
+            cryptainer_encryption_stream.finalize_cryptainer()
             fh.close()
             logger.debug(
                 "Finished finalizing %s cryptainer encryption stream",

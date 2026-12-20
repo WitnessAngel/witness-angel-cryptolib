@@ -503,9 +503,9 @@ class TestStreamRecorderForTestingWithCustomEncryptionStream(TestStreamRecorderF
             assert finalization_callback is not None
             self._finalization_callback = finalization_callback
 
-        def finalize(self):
+        def finalize_cryptainer(self):
             self._finalization_callback()
-            return super().finalize()
+            return super().finalize_cryptainer()
 
     def __init__(self, *args, finalization_callback, **kwargs):
         super().__init__(*args, **kwargs)
@@ -996,7 +996,7 @@ def test_periodic_subprocess_stream_recorder_lowercases_extensions(tmp_path):
     recorder._current_start_time = datetime(year=2017, month=10, day=11, tzinfo=timezone.utc)
     cryptainer_encryption_stream = recorder._build_cryptainer_encryption_stream()
     cryptainer_encryption_stream.encrypt_chunk(b"some video data")
-    cryptainer_encryption_stream.finalize()
+    cryptainer_encryption_stream.finalize_cryptainer()
 
     assert [str(name) for name in cryptainer_storage.list_cryptainer_names()] == [
         "20171011_000000_FrontCam_cryptainer.mp4.crypt.json"  # Sensor name kept as configured

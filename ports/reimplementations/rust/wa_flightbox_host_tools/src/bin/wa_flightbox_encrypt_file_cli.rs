@@ -277,7 +277,7 @@ impl CliOutput {
     /// Keep a complete output: move its temporary file to its final path (already there without `--force`).
     fn commit(&mut self) -> bool {
         if let Some(temporary_path) = self.temporary_path.take() {
-            if replace_file(&temporary_path, &self.final_path).is_err() {
+            if replace_file_of_commit(&temporary_path, &self.final_path).is_err() {
                 eprintln!("Error: cannot replace {}", self.final_path);
                 self.temporary_path = Some(temporary_path);
                 return false;
@@ -374,6 +374,20 @@ fn encrypt_payload<S: OutputSink>(
     }
 }
 
+/// `replace_file`, for the commit of the outputs, which the unit tests make fail.
+fn replace_file_of_commit(source_path: &str, destination_path: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::fail_if_injected(&["replace", source_path, destination_path])?;
+    replace_file(source_path, destination_path)
+}
+
+/// `std::fs::remove_file`, for the commit of the outputs, which the unit tests make fail.
+fn remove_file_of_commit(path: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::fail_if_injected(&["remove", path])?;
+    std::fs::remove_file(path)
+}
+
 /// The input, and a buffer of a chunk; `None` after an error, already reported.
 fn open_input(arguments: &CliArguments) -> Option<(Box<dyn Read>, Vec<u8>)> {
     let input: Box<dyn Read> = if arguments.input_path == "-" {
@@ -426,7 +440,7 @@ fn commit_outputs(
 
     if is_committed {
         if let Some(backup_path) = backup_path {
-            if std::fs::remove_file(&backup_path).is_err() {
+            if remove_file_of_commit(&backup_path).is_err() {
                 eprintln!("Warning: cannot delete {backup_path}, the previous version of {payload_path}");
             }
         }
@@ -445,8 +459,8 @@ fn commit_outputs(
     }
     // Back to the existing files: the previous payload file, or none
     let is_restored = match &backup_path {
-        Some(backup_path) => replace_file(backup_path, payload_path).is_ok(),
-        None => !is_payload_committed || std::fs::remove_file(payload_path).is_ok(),
+        Some(backup_path) => replace_file_of_commit(backup_path, payload_path).is_ok(),
+        None => !is_payload_committed || remove_file_of_commit(payload_path).is_ok(),
     };
     if !is_restored {
         eprintln!("Error: cannot restore the previous state of {payload_path}; nothing was deleted:");
@@ -893,5 +907,165 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_FAILURE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    thread_local! {
+        /// The file operations which fail: "replace SOURCE DESTINATION" or "remove FILE", by file names
+        static FAILING_OPERATIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Fail when the operation (its name, then its paths) is one of `FAILING_OPERATIONS`.
+    pub(super) fn fail_if_injected(operation_and_paths: &[&str]) -> std::io::Result<()> {
+        let mut operation = operation_and_paths[0].to_owned();
+        for path in &operation_and_paths[1..] {
+            operation.push(' ');
+            operation.push_str(&Path::new(path).file_name().unwrap().to_string_lossy());
+        }
+        if FAILING_OPERATIONS.with_borrow(|operations| operations.contains(&operation)) {
+            return Err(std::io::Error::other("injected failure"));
+        }
+        Ok(())
+    }
+
+    /// A new empty directory, with a previous cryptainer file: (its path, the cryptainer path, the payload path).
+    fn prepare_directory(name: &str) -> (String, String, String) {
+        let directory = std::env::temp_dir().join(format!("wa_flightbox_cli_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let directory = directory.to_str().unwrap().to_owned();
+        let cryptainer_path = format!("{directory}/out.crypt.json");
+        std::fs::write(&cryptainer_path, b"previous cryptainer").unwrap();
+        let payload_path = build_payload_path(&cryptainer_path);
+        (directory, cryptainer_path, payload_path)
+    }
+
+    /// A complete output of a forced run, in its temporary file.
+    fn write_forced_output(final_path: &str, content: &[u8]) -> CliOutput {
+        let mut output = CliOutput::new(final_path.to_owned());
+        assert!(output.open(true));
+        output.sink.as_mut().unwrap().write(content).unwrap();
+        assert!(output.close());
+        output
+    }
+
+    /// Commit both outputs of a forced run with some failing file operations, then discard them as `main` does
+    /// after a failure: whether the commit succeeded.
+    fn commit_with_failures(
+        cryptainer_output: &mut CliOutput,
+        payload_output: &mut CliOutput,
+        failing_operations: &[&str],
+    ) -> bool {
+        let arguments = CliArguments {
+            input_path: "input.bin".to_owned(),
+            profile_path: "profile.cbor".to_owned(),
+            metadata_path: None,
+            output_basename: None,
+            document_format: DocumentFormat::BuildDefault,
+            is_flightbox_file: false,
+            is_bundle: false,
+            is_forced: true,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+        };
+        let payload_path = payload_output.final_path.clone();
+        FAILING_OPERATIONS.set(
+            failing_operations
+                .iter()
+                .map(|operation| (*operation).to_owned())
+                .collect(),
+        );
+        let is_committed = commit_outputs(&arguments, cryptainer_output, Some(&mut *payload_output), &payload_path);
+        FAILING_OPERATIONS.set(Vec::new());
+        cryptainer_output.discard();
+        payload_output.discard();
+        is_committed
+    }
+
+    fn list_files(directory: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn read(directory: &str, name: &str) -> Vec<u8> {
+        std::fs::read(format!("{directory}/{name}")).unwrap()
+    }
+
+    #[test]
+    fn a_failed_commit_puts_the_previous_payload_file_back() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("rollback_restored");
+        std::fs::write(&payload_path, b"previous payload").unwrap();
+        let mut payload_output = write_forced_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_forced_output(&cryptainer_path, b"new cryptainer");
+        assert!(!commit_with_failures(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &["replace out.crypt.json.tmp-000 out.crypt.json"],
+        ));
+        assert_eq!(list_files(&directory), ["out.crypt.json", "out.crypt.json.payload"]);
+        assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
+        assert_eq!(read(&directory, "out.crypt.json.payload"), b"previous payload");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_rollback_that_cannot_put_the_previous_payload_file_back_deletes_nothing() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("rollback_unrestored");
+        std::fs::write(&payload_path, b"previous payload").unwrap();
+        let mut payload_output = write_forced_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_forced_output(&cryptainer_path, b"new cryptainer");
+        assert!(!commit_with_failures(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &[
+                "replace out.crypt.json.tmp-000 out.crypt.json",
+                "replace out.crypt.json.payload.old-000 out.crypt.json.payload",
+            ],
+        ));
+        assert_eq!(
+            list_files(&directory),
+            [
+                "out.crypt.json",
+                "out.crypt.json.payload",
+                "out.crypt.json.payload.old-000",
+                "out.crypt.json.tmp-000"
+            ]
+        );
+        assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
+        assert_eq!(read(&directory, "out.crypt.json.payload.old-000"), b"previous payload");
+        assert_eq!(read(&directory, "out.crypt.json.payload"), b"new payload");
+        assert_eq!(read(&directory, "out.crypt.json.tmp-000"), b"new cryptainer");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_rollback_that_cannot_delete_the_new_payload_file_deletes_nothing() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("rollback_undeleted");
+        let mut payload_output = write_forced_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_forced_output(&cryptainer_path, b"new cryptainer");
+        assert!(!commit_with_failures(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &[
+                "replace out.crypt.json.tmp-000 out.crypt.json",
+                "remove out.crypt.json.payload"
+            ],
+        ));
+        assert_eq!(
+            list_files(&directory),
+            ["out.crypt.json", "out.crypt.json.payload", "out.crypt.json.tmp-000"]
+        );
+        assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
+        assert_eq!(read(&directory, "out.crypt.json.payload"), b"new payload");
+        assert_eq!(read(&directory, "out.crypt.json.tmp-000"), b"new cryptainer");
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

@@ -286,6 +286,9 @@ Development
   whitespace), and for a passphrase given with `serialize=False`, instead of an `AssertionError`, which under
   `python -O` let the private key be exported unencrypted; `flightbox authenticator create` refuses such a passphrase
   (from `WA_PASSPHRASE` or the prompt) with a usage error, instead of an `AssertionError` printing it
+* The MicroPython flightbox refuses RSA public keys with an even exponent (e.g. 4 or 65538), like wacryptolib, C and
+  Rust: being coprime with the odd modulus, they passed its checks, although no private key matches them, so the
+  cryptainers were undecryptable; the encryptor specification lists "`e` odd" among the RSA key constraints (Â§11.2)
 
 
 Version 0.12

@@ -115,7 +115,7 @@ MAX_RSA_KEY_LENGTH_BITS = 4096
 
 
 def _check_rsa_public_numbers(n, e):
-    """Check an RSA public key like both backends of wacryptolib do on import, else e.g. e=1 would leave OAEP
+    """Check an RSA public key like wacryptolib does before encrypting with it, else e.g. e=1 would leave OAEP
     "ciphertexts" readable by anyone."""
     if type(n) is not int or type(e) is not int:  # Booleans are no integers here
         raise KeyConstraintError("RSA public key components must be integers")
@@ -124,7 +124,7 @@ def _check_rsa_public_numbers(n, e):
     a, b = n, e if e > 0 else 0
     while b:  # Greatest common divisor (not provided by the math module of MicroPython)
         a, b = b, a % b
-    if not n & 1 or not 3 <= e < n or a != 1:
+    if not n & 1 or not e & 1 or not 3 <= e < n or a != 1:  # An even exponent has no private key
         raise KeyConstraintError("Invalid RSA public key components")
 
 

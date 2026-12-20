@@ -534,6 +534,8 @@ def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_dra
     invalid_rsa_numbers = [
         (n, 1),  # Leaves the OAEP encoding readable by anyone
         (n, 2),
+        (n, 4),  # Even exponents, coprime with the odd modulus, but no private key can match them
+        (n, 65538),
         (n, 0),
         (n, -65537),
         (n, n),

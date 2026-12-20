@@ -14,6 +14,7 @@ See docs/specifications/flightbox_file_format.md for the normative specification
 
 from collections import namedtuple
 from contextlib import suppress
+import errno
 import os
 from pathlib import Path
 import struct
@@ -514,10 +515,11 @@ class FlightboxFileStreamWriter:
     It is usable as the output stream of a payload encryption pipeline. It never seeks back.
 
     If the label and the head can't be written and committed, the file is closed and deleted, since it holds no
-    loadable cryptainer; a file which couldn't even be opened is left untouched."""
+    loadable cryptainer; a file which couldn't even be opened is left untouched. With `exclusive`, an existing file
+    is refused with FileExistsError instead of being truncated."""
 
-    def __init__(self, filepath, head_bytes: bytes):
-        self._stream = open(filepath, "wb")
+    def __init__(self, filepath, head_bytes: bytes, exclusive: bool = False):
+        self._stream = open(filepath, "xb" if exclusive else "wb")
         try:
             self._stream.write(FLIGHTBOX_FILE_LABEL + head_bytes)
             _commit_to_storage_device(self._stream)
@@ -601,8 +603,34 @@ def write_flightbox_file_to_stream(
     output_stream.write(tail_bytes)
 
 
+def _rename_without_replacing(source, target):
+    """Rename a file, refusing with FileExistsError (naming the target) a target which exists, atomically except on
+    POSIX filesystems without hard links."""
+    try:
+        if os.name == "nt":
+            os.rename(source, target)  # Refuses an existing target on Windows
+            return
+        try:
+            os.link(source, target)  # Refuses an existing target
+        except FileExistsError:
+            raise
+        except OSError:  # E.g. filesystems without hard links
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target))
+            os.rename(source, target)
+            return
+    except FileExistsError:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target)) from None
+    with suppress(OSError):  # The target is complete anyway
+        os.unlink(source)
+
+
 def write_flightbox_file(
-    filepath, cryptainer: dict, payload_ciphertext: Optional[bytes] = None, ciphertext_blocks: Iterable = None
+    filepath,
+    cryptainer: dict,
+    payload_ciphertext: Optional[bytes] = None,
+    ciphertext_blocks: Iterable = None,
+    overwrite: bool = True,
 ) -> None:
     """Write a FINISHED cryptainer as a flightbox file, in one call: label, head, ciphertext in chunks of 1 MiB
     (`DEFAULT_DATA_CHUNK_SIZE`, the last one shorter), tail.
@@ -610,19 +638,25 @@ def write_flightbox_file(
     The ciphertext is given either as bytes, or as an iterable of blocks of `DEFAULT_DATA_CHUNK_SIZE` bytes (the
     last one shorter), so that the output only depends on the cryptainer. The file is written under the final
     name followed by "~", then renamed; on failure, this temporary file is deleted, and an existing file of the
-    final name is left untouched."""
+    final name is left untouched.
+
+    Without `overwrite`, an existing file of the final name, or of the temporary name, is refused with
+    FileExistsError (naming it) and left untouched, even if it appears during the writing."""
     filepath = Path(filepath)
     head_bytes, ciphertext_blocks, tail_bytes = _prepare_one_call_flightbox_file(
         cryptainer, payload_ciphertext=payload_ciphertext, ciphertext_blocks=ciphertext_blocks
     )
 
     temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
-    writer = FlightboxFileStreamWriter(temporary_filepath, head_bytes=head_bytes)
+    writer = FlightboxFileStreamWriter(temporary_filepath, head_bytes=head_bytes, exclusive=not overwrite)
     try:
         for block in ciphertext_blocks:
             writer.write(block)
         writer.finish(tail_bytes)
-        os.replace(temporary_filepath, filepath)
+        if overwrite:
+            os.replace(temporary_filepath, filepath)
+        else:
+            _rename_without_replacing(temporary_filepath, filepath)
     except BaseException:
         writer.close()
         with suppress(OSError):  # A cleanup failure must not replace the original error

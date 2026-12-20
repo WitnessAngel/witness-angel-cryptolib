@@ -20,11 +20,15 @@ When its source is a flightbox file, `convert-format` SHALL write the cryptainer
 - **THEN** the command fails with an error stating that the cryptainer is unfinished, and no file is written
 
 ### Requirement: Cryptainer packed into a flightbox file
-When its target extension is `.flightbox`, `convert-format` SHALL require a source which is a valid `FINISHED` cryptainer document, with its ciphertext inline or in its payload file. It SHALL write the same bytes as the library's one-call writer for this cryptainer, without holding the ciphertext in memory. Any other source, including a flightbox file, SHALL be refused, and nothing SHALL be written.
+When its target extension is `.flightbox`, `convert-format` SHALL require a source which is a valid `FINISHED` cryptainer document, with its ciphertext inline or in its payload file. It SHALL write the same bytes as the library's one-call writer for this cryptainer, the same way, without holding the ciphertext in memory. Any other source, including a flightbox file, SHALL be refused, and nothing SHALL be written.
 
 #### Scenario: Packing an offloaded cryptainer
 - **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run on a cryptainer whose payload is offloaded in `x.crypt.cbor.payload`
 - **THEN** `x.flightbox` is written, no `x.flightbox.payload` is written, both source files are unchanged, and the flightbox file decrypts to the same payload as the source
+
+#### Scenario: Packing through a temporary file
+- **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run, and `x.flightbox` appears while the file is written
+- **THEN** the file is written as `x.flightbox~`, which is then renamed to `x.flightbox`, except that without `--force` this rename fails with an error naming `x.flightbox`, which is unchanged, and `x.flightbox~` is deleted
 
 #### Scenario: Packing an inline JSON cryptainer
 - **WHEN** `flightbox convert-format x.crypt.json -o x.flightbox` is run on a cryptainer with an inline ciphertext

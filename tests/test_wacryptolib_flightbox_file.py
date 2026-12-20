@@ -741,6 +741,45 @@ def test_one_call_failed_write(tmp_path):
     assert not (tmp_path / "x.flightbox~").exists()
 
 
+def test_one_call_write_without_overwriting(tmp_path):
+    cryptainer = _encrypt_cryptainer(b"x")
+    path = tmp_path / "x.flightbox"
+    write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=False)
+    expected_bytes = path.read_bytes()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]
+
+    for existing_name in ("x.flightbox", "x.flightbox~"):
+        (tmp_path / existing_name).write_bytes(b"existing")
+        with pytest.raises(FileExistsError) as exc_info:
+            write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=False)
+        assert exc_info.value.filename == str(tmp_path / existing_name)
+        assert (tmp_path / existing_name).read_bytes() == b"existing"
+        (tmp_path / existing_name).unlink()
+        assert list(tmp_path.iterdir()) == []  # Nothing else left
+
+    write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=False)
+    assert path.read_bytes() == expected_bytes
+
+
+@pytest.mark.parametrize("os_name", ["nt", "posix", "posix_without_hard_links"])
+def test_rename_without_replacing(tmp_path, os_name):
+    source, target = tmp_path / "source", tmp_path / "target"
+    with mock.patch.object(_flightbox_file.os, "name", os_name.split("_")[0]), mock.patch.object(
+        _flightbox_file.os, "link", side_effect=PermissionError("no hard links") if "without" in os_name else os.link
+    ):
+        source.write_bytes(b"source")
+        target.write_bytes(b"target")
+        with pytest.raises(FileExistsError) as exc_info:
+            _flightbox_file._rename_without_replacing(source, target)
+        assert exc_info.value.filename == str(target)
+        assert source.read_bytes() == b"source" and target.read_bytes() == b"target"
+
+        target.unlink()
+        _flightbox_file._rename_without_replacing(source, target)
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["target"]
+        assert target.read_bytes() == b"source"
+
+
 class _StreamWithFailingWrite:
     def __init__(self, stream):
         self._stream = stream

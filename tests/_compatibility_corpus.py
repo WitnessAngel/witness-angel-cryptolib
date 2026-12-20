@@ -711,7 +711,10 @@ def check_cryptoconf_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
         keystore_pool=keystore_pool,
         passphrase_mapper=parse_passphrase_mapper(sidecar["passphrase_mapper"]),
     )
-    assert not operation_report.has_errors(), operation_report.format_entries()
+    error_entries = _check_and_strip_unauthenticated_payload_entry(
+        cryptainer, operation_report, has_verified_signature=bool(count_cryptainer_signatures(cryptainer))
+    )
+    assert not error_entries, operation_report.format_entries()
     assert result == payload
     assert snapshot_directory(pool_dir) == pool_snapshot, "Decryption modified the keystore pool"
 
@@ -748,16 +751,50 @@ def run_cryptainer_decryption_scenario(cryptainer_path: Path, keystore_pool, sce
     from wacryptolib.cryptainer import decrypt_payload_from_cryptainer, load_cryptainer_from_filesystem
 
     cryptainer = load_cryptainer_from_filesystem(cryptainer_path)
+    verified_signature_count = 0
+
+    def _verify_message_signature(**kwargs):
+        nonlocal verified_signature_count
+        result = original_verify_message_signature(**kwargs)  # Raises on failure
+        verified_signature_count += 1
+        return result
+
+    original_verify_message_signature = decryptor_module.verify_message_signature
     with mock.patch.object(
-        decryptor_module, "verify_message_signature", wraps=decryptor_module.verify_message_signature
+        decryptor_module, "verify_message_signature", side_effect=_verify_message_signature
     ) as verify_message_signature_spy:
         payload, operation_report = decrypt_payload_from_cryptainer(
             cryptainer,
             keystore_pool=keystore_pool,
             passphrase_mapper=parse_passphrase_mapper(scenario["passphrase_mapper"]),
         )
-    error_types = sorted({entry["entry_type"] for entry in operation_report.get_error_entries()})
+    error_entries = operation_report.get_error_entries()
+    if payload is not None:
+        error_entries = _check_and_strip_unauthenticated_payload_entry(
+            cryptainer, operation_report, has_verified_signature=bool(verified_signature_count)
+        )
+    error_types = sorted({entry["entry_type"] for entry in error_entries})
     return payload, error_types, verify_message_signature_spy.call_count
+
+
+def _check_and_strip_unauthenticated_payload_entry(cryptainer, operation_report, has_verified_signature: bool) -> list:
+    """Check that the decryption report of a decrypted payload warns that it is unauthenticated if and only if no
+    layer is AEAD and no signature was verified (e.g. old AES_CBC-only and unsigned cryptainers), and return the
+    other error entries."""
+    from wacryptolib.cipher import AUTHENTICATED_CIPHER_ALGOS
+    from wacryptolib.cryptainer import UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+
+    is_authenticated = has_verified_signature or any(
+        layer["payload_cipher_algo"] in AUTHENTICATED_CIPHER_ALGOS for layer in cryptainer["payload_cipher_layers"]
+    )
+    error_entries = operation_report.get_error_entries()
+    other_error_entries = [
+        entry for entry in error_entries if entry["entry_message"] != UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+    ]
+    assert len(error_entries) - len(other_error_entries) == (0 if is_authenticated else 1), (
+        operation_report.format_entries()
+    )
+    return other_error_entries
 
 
 def _check_cryptainer_analysis(asset_path: Path, pool_sidecar: dict):

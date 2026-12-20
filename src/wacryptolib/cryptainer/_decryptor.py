@@ -11,7 +11,8 @@ import uuid
 from jsonrpc_requests import JSONRPCError
 from schema import Schema, Or, And
 
-from wacryptolib.cipher import decrypt_bytestring, SUPPORTED_CIPHER_ALGOS, _decrypt_unfinished_payload_ciphertext
+from wacryptolib.cipher import decrypt_bytestring, SUPPORTED_CIPHER_ALGOS, _decrypt_unfinished_payload_ciphertext, \
+    AUTHENTICATED_CIPHER_ALGOS
 from wacryptolib.cryptainer import CryptainerBase, CRYPTAINER_STATES, CRYPTAINER_TRUSTEE_TYPES, logger, SHARED_SECRET_ALGO_MARKER, get_trustee_id, \
     get_trustee_proxy, _validate_data_tree, _get_cryptainer_inline_ciphertext_value, get_payload_ciphertext_signatures, \
     ensure_validated_cryptainer, check_key_cipherdict_sanity, get_key_ciphertext_format, load_key_structure_bytes, \
@@ -147,6 +148,13 @@ UNFINISHED_CRYPTAINER_ENTRY_MESSAGE = (
     "Cryptainer is unfinished (state STARTED, e.g. an interrupted recording): the decrypted payload is NOT "
     "authenticated (no MAC tags, digests nor signatures, so its alteration can't be detected), and its end may be "
     "missing or damaged"
+)
+
+# Message of the WARNING entry added when a decrypted payload went through no authenticated (AEAD) payload cipher
+# layer and no signature was verified, e.g. for an AES_CBC-only cryptainer without signatures
+UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE = (
+    "Decrypted payload is NOT authenticated: no payload cipher layer has an authentication tag (AES_EAX or "
+    "CHACHA20_POLY1305) and no signature was verified, so its alteration can't be detected"
 )
 
 
@@ -444,6 +452,7 @@ class CryptainerDecryptor(CryptainerBase):
         revelation_requestor_uid: Optional[uuid.UUID] = None,
         operation_report: Optional[OperationReport] = None,
         allow_unfinished: bool = False,
+        expected_signers: Optional[list] = None,
     ) -> tuple:
         """
         Loop through cryptainer layers, to decipher payload with the right algorithms.
@@ -459,6 +468,15 @@ class CryptainerDecryptor(CryptainerBase):
             integrity check (AES_CBC ones on whole blocks, without unpadding), signatures are not checked since they
             don't exist yet, and the report starts with an ERROR entry (UNFINISHED_CRYPTAINER_ENTRY_MESSAGE), since
             the payload is unauthenticated and possibly truncated. Else such a cryptainer is refused.
+        :param expected_signers: optional list of trustee dicts (e.g. `{"trustee_type": "authenticator",
+            "keystore_uid": ...}`, or LOCAL_KEYFACTORY_TRUSTEE_MARKER), whose signatures (over the plaintext or a
+            ciphertext) are required: since the signature confs come from the unauthenticated cryptainer, anyone can
+            strip them or sign with their own key. An expected signer without any verified signature gives an ERROR
+            entry, and a signature by another trustee a WARNING entry. Not checked for unfinished cryptainers.
+
+        Failed signature checks give ERROR entries; a decrypted payload which went through no AEAD payload cipher
+        layer (with MAC tags verified) and has no verified signature gives a WARNING entry
+        (UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE).
 
         :return: deciphered plaintext and operation report
         :raises SchemaValidationError: if the cryptainer structure is invalid (e.g. empty cipher layers)
@@ -482,6 +500,10 @@ class CryptainerDecryptor(CryptainerBase):
             )
         cryptainer = ensure_validated_cryptainer(cryptainer, allow_unfinished=allow_unfinished)
         is_unfinished = allow_unfinished and cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
+        expected_signer_ids = None
+        if expected_signers is not None:
+            expected_signer_ids = {get_trustee_id(trustee_conf) for trustee_conf in expected_signers}
+        signature_results = []  # Pairs (signer trustee id, whether its signature was verified)
 
         predecrypted_symkey_mapper = None
         if operation_report is None:
@@ -544,6 +566,7 @@ class CryptainerDecryptor(CryptainerBase):
                     operation_report=operation_report,
                     predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                     is_unfinished=is_unfinished,
+                    signature_results=signature_results,
                 )
                 if payload_current is None:
                     """TODO PUT BACK LATER
@@ -562,9 +585,54 @@ class CryptainerDecryptor(CryptainerBase):
                     payload=payload_current,
                     cryptoconf=signature_conf,
                     operation_report=operation_report,
+                    signature_results=signature_results,
                 )
+            self._report_payload_authenticity(
+                cryptainer,
+                verify_integrity_tags=verify_integrity_tags,
+                signature_results=signature_results,
+                expected_signer_ids=expected_signer_ids,
+                operation_report=operation_report,
+            )
 
         return payload_current, operation_report
+
+    @staticmethod
+    def _report_payload_authenticity(
+        cryptainer: dict,
+        verify_integrity_tags: bool,
+        signature_results: list,
+        expected_signer_ids: Optional[set],
+        operation_report: OperationReport,
+    ):
+        """Report a successfully decrypted payload that nothing authenticates, and missing or unexpected signers."""
+        verified_signer_ids = {signer_id for (signer_id, is_verified) in signature_results if is_verified}
+        has_authenticated_layer = verify_integrity_tags and any(
+            payload_cipher_layer["payload_cipher_algo"] in AUTHENTICATED_CIPHER_ALGOS
+            for payload_cipher_layer in cryptainer["payload_cipher_layers"]
+        )
+        if not has_authenticated_layer and not verified_signer_ids:
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.WARNING,
+                entry_message=UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE,
+            )
+
+        if expected_signer_ids is None:
+            return
+        for signer_id in sorted(expected_signer_ids - verified_signer_ids):
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
+                entry_message="No verified signature by expected signer %s" % signer_id,
+            )
+        unexpected_signer_ids = {signer_id for (signer_id, _is_verified) in signature_results} - expected_signer_ids
+        for signer_id in sorted(unexpected_signer_ids):
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.WARNING,
+                entry_message="Signature by unexpected signer %s, not taken into account" % signer_id,
+            )
 
     def _decrypt_single_payload_cipher_layer(
         self,
@@ -576,6 +644,7 @@ class CryptainerDecryptor(CryptainerBase):
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict],
         is_unfinished: bool = False,
+        signature_results: Optional[list] = None,
     ) -> Optional[bytes]:
         assert isinstance(payload_ciphertext, bytes), type(payload_ciphertext)
         payload_cipher_algo = payload_cipher_layer["payload_cipher_algo"]
@@ -587,6 +656,7 @@ class CryptainerDecryptor(CryptainerBase):
                 payload=payload_ciphertext,
                 cryptoconf=signature_conf,
                 operation_report=operation_report,
+                signature_results=signature_results,
             )
 
         key_cipher_layers = payload_cipher_layer["key_cipher_layers"]
@@ -1146,17 +1216,40 @@ class CryptainerDecryptor(CryptainerBase):
         return key_bytes
 
     def _verify_payload_signature(
-        self, default_keychain_uid: uuid.UUID, payload: bytes, cryptoconf: dict, operation_report: OperationReport
-    ):
+        self,
+        default_keychain_uid: uuid.UUID,
+        payload: bytes,
+        cryptoconf: dict,
+        operation_report: OperationReport,
+        signature_results: Optional[list] = None,
+    ) -> bool:
         r"""
         Verify a signature for a specific message.
 
-        DOES NOT raise for now, just reports troubels in operation_report.
+        DOES NOT raise for now, just reports troubles in operation_report, as SIGNATURE_ERROR entries of ERROR
+        criticity, since the payload may then not be the genuine one.
 
         :param default_keychain_uid: default uuid for the set of encryption keys used
         :param payload: payload on which to verify signature (after digest)
         :param cryptoconf: configuration tree inside payload_\*_signatures
+        :param signature_results: optional list, to which the pair (signer trustee id, whether the signature was
+            verified) is appended
+
+        :return: whether the signature was verified
         """
+        is_verified = self._do_verify_payload_signature(
+            default_keychain_uid=default_keychain_uid,
+            payload=payload,
+            cryptoconf=cryptoconf,
+            operation_report=operation_report,
+        )
+        if signature_results is not None:
+            signature_results.append((get_trustee_id(cryptoconf["payload_signature_trustee"]), is_verified))
+        return is_verified
+
+    def _do_verify_payload_signature(
+        self, default_keychain_uid: uuid.UUID, payload: bytes, cryptoconf: dict, operation_report: OperationReport
+    ) -> bool:
 
         payload_hash_algo = cryptoconf["payload_digest_algo"]
         payload_signature_algo = cryptoconf["payload_signature_algo"]
@@ -1171,20 +1264,22 @@ class CryptainerDecryptor(CryptainerBase):
             message = "Public signature key %s/%s not found" % (payload_signature_algo, keychain_uid)
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_message=message,
                 entry_exception=exc,
             )
-            return
+            return False
         except _get_trustee_failure_errors(trustee) as exc:  # E.g. a missing keystore or an unreachable server
             message = "Public signature key %s/%s not obtained from trustee %s" % (
                 payload_signature_algo, keychain_uid, get_trustee_id(trustee)
             )
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_message=message,
                 entry_exception=exc,
             )
-            return
+            return False
 
         try:
             public_key = load_asymmetric_key_from_pem_bytestring(
@@ -1194,10 +1289,11 @@ class CryptainerDecryptor(CryptainerBase):
             message = "Failed loading signature key from pem bytestring (%s)" % payload_signature_algo
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_message=message,
                 entry_exception=exc,
             )
-            return
+            return False
 
         payload_digest = hash_message(payload, hash_algo=payload_hash_algo)
 
@@ -1206,20 +1302,22 @@ class CryptainerDecryptor(CryptainerBase):
             message = "Mismatch between actual and expected payload digests during signature verification"
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_message=message,
                 entry_exception=None,
             )
-            return
+            return False
 
         payload_signature_struct = cryptoconf.get("payload_signature_struct")
         if not payload_signature_struct:
             message = "Missing signature structure"
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_message=message,
                 entry_exception=None,
             )
-            return
+            return False
 
         else:
             try:
@@ -1233,7 +1331,10 @@ class CryptainerDecryptor(CryptainerBase):
             except SignatureVerificationError as exc:
                 operation_report.add_entry(
                     entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                    entry_criticity=DecryptionErrorCriticity.ERROR,
                     entry_message="Failed signature verification %s (%s)" % (payload_signature_algo, exc),
                     entry_exception=exc,
                 )
-                return
+                return False
+
+        return True

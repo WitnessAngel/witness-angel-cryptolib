@@ -280,4 +280,6 @@ def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, 
         check_cryptainer_sanity(cryptainer)
         decrypted, error_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
         assert decrypted == result["payload"], (result["name"], error_report)
-        assert not error_report.get_error_entries()
+        from conftest import get_error_entries_besides_unauthenticated_payload
+
+        assert not get_error_entries_besides_unauthenticated_payload(error_report)  # Some are AES_CBC, unsigned

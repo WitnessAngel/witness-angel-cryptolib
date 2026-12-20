@@ -45,6 +45,18 @@ def check_compatibility_corpus_untouched():
     assert not changed_paths, "Tests modified the compatibility corpus: %s" % sorted({path for path, _ in changed_paths})
 
 
+def get_error_entries_besides_unauthenticated_payload(operation_report) -> list:
+    """Return the error entries of a decryption report, except the warning about a payload which nothing
+    authenticates (e.g. an AES_CBC-only and unsigned cryptainer), checked by dedicated tests."""
+    from wacryptolib.cryptainer import UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+
+    return [
+        entry
+        for entry in operation_report.get_error_entries()
+        if entry["entry_message"] != UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+    ]
+
+
 def import_crypto_backend(name):
     """Import a crypto backend module directly (bypassing the backend selector), or skip the test."""
     import importlib

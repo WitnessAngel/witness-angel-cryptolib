@@ -20,7 +20,7 @@ from click.utils import LazyFile
 from prettytable import PrettyTable
 
 from wacryptolib import operations
-from wacryptolib.cipher import SUPPORTED_ASYMMETRIC_CIPHER_ALGOS, SUPPORTED_SYMMETRIC_CIPHER_ALGOS
+from wacryptolib.cipher import SUPPORTED_ASYMMETRIC_CIPHER_ALGOS, SUPPORTED_SYMMETRIC_CIPHER_ALGOS, AUTHENTICATED_CIPHER_ALGOS
 from wacryptolib.cryptainer import (
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     decrypt_payload_from_cryptainer,
@@ -119,11 +119,11 @@ CRYPTAINER_FILE_FORMAT_CHOICE = click.Choice(CRYPTAINER_FILE_FORMATS, case_sensi
 FORCE_OPTION = click.option("--force", is_flag=True, help="Overwrite existing target files")
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
 
-# Used as fallback when no proper cryptoconf is provided
+# Used as fallback when no proper cryptoconf is provided (with an authenticated payload cipher, unlike AES_CBC)
 SIMPLE_EXAMPLE_CRYPTOCONF = dict(
     payload_cipher_layers=[
         dict(
-            payload_cipher_algo="AES_CBC",
+            payload_cipher_algo="CHACHA20_POLY1305",
             key_cipher_layers=[
                 dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER),
                 dict(
@@ -153,6 +153,27 @@ SIMPLE_EXAMPLE_CRYPTOCONF = dict(
         )
     ]
 )
+
+
+def _get_cryptoconf_authenticity_warning(cryptoconf):
+    """Return a warning message if no payload cipher layer of this cryptoconf has an authentication tag (e.g. an
+    AES_CBC-only cryptoconf), else None."""
+    payload_cipher_layers = cryptoconf.get("payload_cipher_layers") or ()
+    if any(layer.get("payload_cipher_algo") in AUTHENTICATED_CIPHER_ALGOS for layer in payload_cipher_layers):
+        return None
+    has_signatures = bool(cryptoconf.get("payload_plaintext_signatures")) or any(
+        layer.get("payload_ciphertext_signatures") or layer.get("payload_signatures")  # Legacy field name
+        for layer in payload_cipher_layers
+    )
+    return (
+        "no payload cipher layer has an authentication tag (AES_EAX or CHACHA20_POLY1305), so the alteration of "
+        "its payloads can only be detected by %s"
+        % (
+            "its signatures, if their signers are checked on decryption"
+            if has_signatures
+            else "nothing, since it has no signatures either"
+        )
+    )
 
 
 def _ensure_paths_not_existing(paths, force):
@@ -845,6 +866,9 @@ def validate_cryptoconf(ctx, cryptoconf_file):
         logger.info("Cryptoconf file '%s' is valid" % cryptoconf_file_name)
     except ValidationError as exc:
         raise click.UsageError("Cryptoconf file '%s' is invalid: %r" % (cryptoconf_file_name, exc))
+    authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf)
+    if authenticity_warning:
+        logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, authenticity_warning)
 
 
 @cryptoconf_group.command("summarize")
@@ -858,6 +882,9 @@ def summarize_cryptoconf(ctx, cryptoconf_file):
     cryptoconf = _load_document_from_click_file(cryptoconf_file)
     text_summary = get_cryptoconf_summary(cryptoconf)
     click.echo("\n" + text_summary, nl=False)
+    authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf) if isinstance(cryptoconf, dict) else None
+    if authenticity_warning:
+        logger.warning("Cryptoconf file '%s': %s", _get_click_file_name(cryptoconf_file) or "-", authenticity_warning)
 
 
 @wacryptolib_cli.group("foreign-keystore")
@@ -1094,8 +1121,10 @@ def delete_cryptainer(ctx, cryptainer_name):
 
 
 # Report entries which make "cryptainer decrypt" fail (unless --allow-errors), besides those of ERROR or CRITICAL
-# criticity: a failed signature or a tampered metadata means the decrypted content may not be the genuine one
-_DECRYPTION_REPORT_FAILURE_ENTRY_TYPES = (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorType.METADATA_INTEGRITY_ERROR)
+# criticity (which failed signature checks have): a tampered metadata means the decrypted content may not be the
+# genuine one. WARNING entries, e.g. about a payload which nothing authenticates (AES_CBC-only without signatures),
+# are only displayed
+_DECRYPTION_REPORT_FAILURE_ENTRY_TYPES = (DecryptionErrorType.METADATA_INTEGRITY_ERROR,)
 _DECRYPTION_REPORT_FAILURE_CRITICITIES = (DecryptionErrorCriticity.ERROR, DecryptionErrorCriticity.CRITICAL)
 
 

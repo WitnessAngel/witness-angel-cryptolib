@@ -256,7 +256,10 @@ def _finish_and_decrypt_cryptainer(cryptainer, secrets, keystore_pool):
     cryptainer = load_from_json_bytes(dump_to_json_bytes(cryptainer))  # As read back from a file
     check_cryptainer_sanity(cryptainer)
     decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-    assert operation_report.get_error_count() == 0, operation_report.get_error_entries()
+    from conftest import get_error_entries_besides_unauthenticated_payload
+
+    # The port's cryptoconfs are AES_CBC-only, and unsigned (the port doesn't sign)
+    assert not get_error_entries_besides_unauthenticated_payload(operation_report), operation_report.get_error_entries()
     assert decrypted_payload == payload
 
 

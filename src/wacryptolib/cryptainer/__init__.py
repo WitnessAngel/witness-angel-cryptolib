@@ -42,7 +42,7 @@ from ._filesystem import _get_offloaded_file_path, dump_cryptainer_to_filesystem
     delete_cryptainer_from_filesystem, get_cryptainer_size_on_filesystem
 
 from ._decryptor import DecryptionErrorType, DecryptionErrorCriticity, OperationReport, CryptainerDecryptor, \
-    UNFINISHED_CRYPTAINER_ENTRY_MESSAGE
+    UNFINISHED_CRYPTAINER_ENTRY_MESSAGE, UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
 
 from ._encryptor import CryptainerEncryptor
 from ._encryption_pipeline import CryptainerEncryptionPipeline

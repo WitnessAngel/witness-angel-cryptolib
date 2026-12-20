@@ -113,6 +113,15 @@ What a finished cryptainer at rest gives, against someone who can read and rewri
   unless the cryptainer is signed and its signatures are verified as above. (As symmetric key cipher,
   `AES_CBC` is less exposed: tampering with key ciphertexts gives unparseable structures or wrong keys,
   which an AEAD payload layer then detects.)
+- **What readers report**: wacryptolib reports, as `SIGNATURE_ERROR` entries of its operation report, every
+  failed signature check (`ERROR` criticity), and a payload which went through no AEAD layer (or whose tags
+  were not verified) and has no verified signature (`WARNING` criticity), such as that of an `AES_CBC`-only
+  unsigned cryptainer; the payload is still returned in both cases. Since the signature descriptions come
+  from the cryptainer, a stripped or replaced signature only shows up against signers known out of band:
+  its decryptor takes them as an optional `expected_signers` list of trustees, an expected signer without a
+  verified signature being an `ERROR`, and a signature by another trustee a `WARNING`. Its CLI encrypts with
+  `CHACHA20_POLY1305` by default, and warns when a cryptoconf it validates or summarizes has no AEAD
+  payload layer; existing `AES_CBC`-only cryptainers stay readable.
 - **Cleartext fields are not authenticated**: `cryptainer_metadata`, `cryptainer_uid`, `keychain_uid` and
   the cipher layer descriptions can be rewritten, and key ciphertexts can be moved to another cryptainer.
   Each asymmetric key struct holds the metadata given at encryption time (§6.5): with `ECIES_X25519` and

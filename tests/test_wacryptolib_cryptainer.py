@@ -33,6 +33,7 @@ from wacryptolib._crypto_backend import get_random_bytes
 from wacryptolib.cipher import SUPPORTED_CIPHER_ALGOS, encrypt_bytestring
 from wacryptolib.cryptainer import (
     UNFINISHED_CRYPTAINER_ENTRY_MESSAGE,
+    UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE,
     ensure_validated_cryptainer,
     DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
@@ -1435,9 +1436,21 @@ def test_standard_cryptainer_encryption_and_decryption(tmp_path, cryptoconf, tru
     result_payload, operation_report = decrypt_payload_from_cryptainer(
         cryptainer=cryptainer, keystore_pool=keystore_pool, verify_integrity_tags=verify_integrity_tags
     )
-    assert not operation_report.get_error_entries()
-    assert not operation_report.get_error_count()
-    assert not operation_report.has_errors()
+    is_payload_authenticated = (
+        verify_integrity_tags
+        and any(layer["payload_cipher_algo"] != "AES_CBC" for layer in cryptoconf["payload_cipher_layers"])
+    ) or bool(
+        cryptoconf.get("payload_plaintext_signatures")
+        or any(get_payload_ciphertext_signatures(layer) for layer in cryptoconf["payload_cipher_layers"])
+    )
+    if is_payload_authenticated:
+        assert not operation_report.get_error_entries()
+        assert not operation_report.get_error_count()
+        assert not operation_report.has_errors()
+    else:
+        assert [entry["entry_message"] for entry in operation_report.get_error_entries()] == [
+            UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+        ]
     # pprint.pprint(result, width=120)
     assert result_payload == payload
 
@@ -1895,6 +1908,139 @@ def test_cryptainer_decryption_with_unavailable_key_trustees():
         )
 
 
+def test_payload_authenticity_reporting_and_expected_signers():
+    """Payloads that nothing authenticates are reported, failed signatures are errors, and signers can be pinned."""
+    keystore_pool = InMemoryKeystorePool()
+    payload = b"some payload"
+    rsa_layer = dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+    signature_conf = dict(
+        payload_digest_algo="SHA256", payload_signature_algo="ECC_DSS", payload_signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER
+    )
+
+    def _encrypt(payload_cipher_algos, ciphertext_signatures=(), plaintext_signatures=()):
+        cryptoconf = dict(
+            payload_cipher_layers=[
+                dict(
+                    payload_cipher_algo=payload_cipher_algo,
+                    key_cipher_layers=[rsa_layer],
+                    payload_ciphertext_signatures=list(ciphertext_signatures),
+                )
+                for payload_cipher_algo in payload_cipher_algos
+            ],
+        )
+        if plaintext_signatures:
+            cryptoconf["payload_plaintext_signatures"] = list(plaintext_signatures)
+        return copy.deepcopy(  # Plain dict, validated tokens must not be mutated
+            encrypt_payload_into_cryptainer(
+                payload, cryptoconf=cryptoconf, cryptainer_metadata=None, keystore_pool=keystore_pool
+            )
+        )
+
+    def _get_error_entry_summaries(cryptainer, **kwargs):
+        result_payload, operation_report = decrypt_payload_from_cryptainer(
+            cryptainer, keystore_pool=keystore_pool, **kwargs
+        )
+        assert result_payload == payload  # Reported problems are never fatal
+        return [
+            (entry["entry_type"], entry["entry_criticity"], entry["entry_message"])
+            for entry in operation_report.get_error_entries()
+        ]
+
+    unauthenticated_entry = (
+        DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorCriticity.WARNING, UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+    )
+
+    # Without AEAD layer nor verified signature, the payload is reported as unauthenticated
+    aes_cbc_cryptainer = _encrypt(["AES_CBC"])
+    assert _get_error_entry_summaries(aes_cbc_cryptainer) == [unauthenticated_entry]
+    chacha_cryptainer = _encrypt(["CHACHA20_POLY1305"])
+    assert _get_error_entry_summaries(chacha_cryptainer) == []
+    assert _get_error_entry_summaries(chacha_cryptainer, verify_integrity_tags=False) == [unauthenticated_entry]
+    assert _get_error_entry_summaries(_encrypt(["AES_CBC", "AES_EAX"])) == []
+
+    # A verified signature authenticates an AES_CBC payload, a failed one is an ERROR
+    for signature_kwargs in (dict(ciphertext_signatures=[signature_conf]), dict(plaintext_signatures=[signature_conf])):
+        signed_cryptainer = _encrypt(["AES_CBC"], **signature_kwargs)
+        assert _get_error_entry_summaries(signed_cryptainer) == []
+        if "payload_plaintext_signatures" in signed_cryptainer:
+            signature_struct = signed_cryptainer["payload_plaintext_signatures"][0]["payload_signature_struct"]
+        else:
+            signature_struct = signed_cryptainer["payload_cipher_layers"][0]["payload_ciphertext_signatures"][0][
+                "payload_signature_struct"
+            ]
+        signature_value = signature_struct["signature_value"]
+        signature_struct["signature_value"] = bytes([signature_value[0] ^ 1]) + signature_value[1:]
+        error_entry_summaries = _get_error_entry_summaries(signed_cryptainer)
+        assert len(error_entry_summaries) == 2, error_entry_summaries
+        assert error_entry_summaries[0][:2] == (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorCriticity.ERROR)
+        assert "Failed signature verification ECC_DSS" in error_entry_summaries[0][2]
+        assert error_entry_summaries[1] == unauthenticated_entry
+
+    # Expected signers: missing ones are errors, others are warnings, whatever the payload cipher
+    other_signer = dict(trustee_type=CRYPTAINER_TRUSTEE_TYPES.AUTHENTICATOR_TRUSTEE, keystore_uid=generate_uuid0())
+    other_signer_id = get_trustee_id(other_signer)
+    missing_signer_entry = (
+        DecryptionErrorType.SIGNATURE_ERROR,
+        DecryptionErrorCriticity.ERROR,
+        "No verified signature by expected signer %s" % other_signer_id,
+    )
+    unexpected_signer_entry = (
+        DecryptionErrorType.SIGNATURE_ERROR,
+        DecryptionErrorCriticity.WARNING,
+        "Signature by unexpected signer local_keyfactory, not taken into account",
+    )
+    signed_chacha_cryptainer = _encrypt(
+        ["CHACHA20_POLY1305"], ciphertext_signatures=[signature_conf], plaintext_signatures=[signature_conf]
+    )
+    assert _get_error_entry_summaries(signed_chacha_cryptainer, expected_signers=[LOCAL_KEYFACTORY_TRUSTEE_MARKER]) == []
+    assert _get_error_entry_summaries(signed_chacha_cryptainer, expected_signers=[other_signer]) == [
+        missing_signer_entry,
+        unexpected_signer_entry,
+    ]
+    assert _get_error_entry_summaries(signed_chacha_cryptainer, expected_signers=[]) == [unexpected_signer_entry]
+    assert _get_error_entry_summaries(
+        signed_chacha_cryptainer, expected_signers=[LOCAL_KEYFACTORY_TRUSTEE_MARKER, other_signer]
+    ) == [missing_signer_entry]
+    assert _get_error_entry_summaries(chacha_cryptainer, expected_signers=[LOCAL_KEYFACTORY_TRUSTEE_MARKER]) == [
+        (
+            DecryptionErrorType.SIGNATURE_ERROR,
+            DecryptionErrorCriticity.ERROR,
+            "No verified signature by expected signer local_keyfactory",
+        )
+    ]
+
+    # A stripped signature conf, or a failed signature, leaves the expected signer missing
+    stripped_cryptainer = copy.deepcopy(signed_chacha_cryptainer)
+    del stripped_cryptainer["payload_plaintext_signatures"]
+    stripped_cryptainer["payload_cipher_layers"][0]["payload_ciphertext_signatures"] = []
+    assert _get_error_entry_summaries(stripped_cryptainer, expected_signers=[LOCAL_KEYFACTORY_TRUSTEE_MARKER]) == [
+        (
+            DecryptionErrorType.SIGNATURE_ERROR,
+            DecryptionErrorCriticity.ERROR,
+            "No verified signature by expected signer local_keyfactory",
+        )
+    ]
+    signed_aes_cbc_cryptainer = _encrypt(["AES_CBC"], ciphertext_signatures=[signature_conf])
+    signature_struct = signed_aes_cbc_cryptainer["payload_cipher_layers"][0]["payload_ciphertext_signatures"][0][
+        "payload_signature_struct"
+    ]
+    signature_struct["signature_value"] = signature_struct["signature_value"][::-1]
+    error_entry_summaries = _get_error_entry_summaries(
+        signed_aes_cbc_cryptainer, expected_signers=[LOCAL_KEYFACTORY_TRUSTEE_MARKER]
+    )
+    assert [summary[:2] for summary in error_entry_summaries] == [
+        (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorCriticity.ERROR),  # Failed verification
+        (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorCriticity.WARNING),  # Unauthenticated payload
+        (DecryptionErrorType.SIGNATURE_ERROR, DecryptionErrorCriticity.ERROR),  # Missing expected signer
+    ], error_entry_summaries
+
+    # Also available through the decryptor
+    decryptor = CryptainerDecryptor(keystore_pool=keystore_pool)
+    result_payload, operation_report = decryptor.decrypt_payload(signed_chacha_cryptainer, expected_signers=[other_signer])
+    assert result_payload == payload
+    assert operation_report.get_error_count() == 2
+
+
 def test_cryptainer_decryption_with_unavailable_signature_trustees():
     payload = b"some secret payload"
     cryptainer = encrypt_payload_into_cryptainer(
@@ -1921,7 +2067,7 @@ def test_cryptainer_decryption_with_unavailable_signature_trustees():
         _check_operation_report_entry(
             operation_report=operation_report,
             entry_type=DecryptionErrorType.SIGNATURE_ERROR,
-            entry_criticity=DecryptionErrorCriticity.WARNING,
+            entry_criticity=DecryptionErrorCriticity.ERROR,
             entry_msg_match="Public signature key DSA_DSS/%s not obtained from trustee" % cryptainer["keychain_uid"],
             exception_class=expected_exception_class,
         )
@@ -2517,7 +2663,10 @@ def test_cryptainer_encryption_with_aliased_cryptoconf_layers():
 
     result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer)
     assert result_payload == payload
-    assert not operation_report.get_error_entries()
+    # AES_CBC payload cipher layers, without signatures
+    assert [entry["entry_message"] for entry in operation_report.get_error_entries()] == [
+        UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE
+    ]
 
 
 def test_cryptainer_validation_of_readable_key_cipherdicts():
@@ -2806,7 +2955,7 @@ def test_cryptainer_decryption_with_passphrases_and_mock_authenticator_from_simp
     cryptoconf = dict(
         payload_cipher_layers=[
             dict(
-                payload_cipher_algo="AES_CBC",
+                payload_cipher_algo="CHACHA20_POLY1305",  # Authenticated, so that reports only list trustee problems
                 key_cipher_layers=[
                     dict(
                         key_cipher_algo="RSA_OAEP",
@@ -4860,6 +5009,7 @@ def test_retrocompatibility_for_payload_ciphertext_signatures_field(cryptoconf, 
     signature_errors = [
         entry for entry in error_report.get_error_entries()
         if entry["entry_type"] == DecryptionErrorType.SIGNATURE_ERROR
+        and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
     ]
     assert len(signature_errors) == corrupted_signature_count
 
@@ -5118,7 +5268,7 @@ def test_pq_hybrid_cryptainer_with_corrupted_ml_dsa_signature():
     _check_operation_report_entry(
         operation_report=operation_report,
         entry_type=DecryptionErrorType.SIGNATURE_ERROR,
-        entry_criticity=DecryptionErrorCriticity.WARNING,  # Signature failures are non-fatal
+        entry_criticity=DecryptionErrorCriticity.ERROR,  # Signature failures are errors, but non-fatal
         entry_msg_match="Failed signature verification ML_DSA_65",
         exception_class=SignatureVerificationError,
     )

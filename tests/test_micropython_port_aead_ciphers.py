@@ -244,7 +244,10 @@ def test_micropython_payload_encryptor_streams_like_wacryptolib(port, trustee_ke
         cryptainer["cryptainer_state"] = "FINISHED"
         cryptainer = load_from_json_bytes(dump_to_json_bytes(cryptainer))
         decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-        assert operation_report.get_error_count() == 0, operation_report.get_error_entries()
+        from conftest import get_error_entries_besides_unauthenticated_payload
+
+        # Some layer chains are AES_CBC-only, and unsigned
+        assert not get_error_entries_besides_unauthenticated_payload(operation_report), operation_report.get_error_entries()
         assert decrypted_payload == payload
 
         # Chunks and finalization are refused once finalized

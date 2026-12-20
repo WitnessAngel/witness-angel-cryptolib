@@ -323,4 +323,6 @@ def test_micropython_well_formed_non_ascii_text_decrypts_with_wacryptolib(port, 
 
     decrypted, report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
     assert decrypted == payload
-    assert not report.get_error_entries()
+    from conftest import get_error_entries_besides_unauthenticated_payload
+
+    assert not get_error_entries_besides_unauthenticated_payload(report)  # AES_CBC, unsigned

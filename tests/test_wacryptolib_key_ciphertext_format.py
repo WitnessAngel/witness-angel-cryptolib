@@ -886,7 +886,9 @@ def test_remote_decryption_round_trip_with_cbor_key_ciphertexts():
             revelation_requestor_uid=revelation_requestor_uid,
         )
     assert result == payload, operation_report.format_entries()
-    assert not operation_report.has_errors()
+    from conftest import get_error_entries_besides_unauthenticated_payload
+
+    assert not get_error_entries_besides_unauthenticated_payload(operation_report)  # AES_CBC, unsigned
     assert any(
         "Predecrypted symmetric key found" in entry["entry_message"] for entry in operation_report.get_all_entries()
     )

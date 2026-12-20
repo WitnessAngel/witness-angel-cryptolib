@@ -23,7 +23,7 @@ from click.testing import CliRunner
 
 import wacryptolib
 from _test_mockups import oneshot_command_line, random_bool, get_longrun_command_line
-from test_wacryptolib_cryptainer import SIMPLE_CRYPTOCONF
+from test_wacryptolib_cryptainer import SIMPLE_CRYPTOCONF, SIMPLE_CRYPTOCONF_NO_SIGNING
 from wacryptolib.authenticator import initialize_authenticator
 from wacryptolib.cli import wacryptolib_cli as cli, _short_format_datetime, _ensure_paths_not_existing
 from wacryptolib.cryptainer import (
@@ -31,7 +31,10 @@ from wacryptolib.cryptainer import (
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     CryptainerEncryptionPipeline,
     CryptainerStorage,
+    DecryptionErrorCriticity,
+    DecryptionErrorType,
     OperationReport,
+    UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE,
     check_cryptoconf_sanity,
 )
 from wacryptolib import operations
@@ -557,8 +560,8 @@ def test_cli_encryption_and_decryption_with_default_cryptoconf(tmp_path):
 
         with open(cryptainer_storage.joinpath("stuff.dat.crypt.json"), "r") as input_file:
             data = input_file.read()
-            assert "AES_CBC" in data
-            assert "CHACHA20_POLY1305" not in data  # Not in default cryptoconf
+            assert "CHACHA20_POLY1305" in data  # Authenticated payload cipher of the default cryptoconf
+            assert "AES_CBC" not in data
 
         os.remove(data_file)  # CLEANUP of original data file
         assert not os.path.exists(data_file)
@@ -1443,6 +1446,36 @@ def test_cli_decrypt_reports_and_errors(tmp_path):
         assert result.exit_code == 0, result.stderr
         assert decryption_mock.call_args.kwargs["passphrase_mapper"] == {None: ["a b", "c", "from env"]}
 
+        # A failed signature makes decryption fail, while an unauthenticated payload (AES_CBC-only, without
+        # signatures) is only reported
+        for entry_criticity, entry_message, expected_exit_code in [
+            (DecryptionErrorCriticity.ERROR, "Failed signature verification", 1),
+            (DecryptionErrorCriticity.WARNING, UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE, 0),
+        ]:
+            operation_report = OperationReport()
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_criticity=entry_criticity,
+                entry_message=entry_message,
+            )
+            with mock.patch(
+                "wacryptolib.cli.decrypt_payload_from_cryptainer", return_value=(b"abc", operation_report)
+            ):
+                result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "empty.dat.crypt.json", "-o", "-"])
+            assert result.exit_code == expected_exit_code, result.stderr
+            assert entry_message[:30] in result.stdout
+
+        # An AES_CBC-only and unsigned cryptainer is decrypted, with a warning
+        aes_cbc_cryptoconf_path = pathlib.Path("aes_cbc_cryptoconf.json")
+        dump_to_json_file(aes_cbc_cryptoconf_path, SIMPLE_CRYPTOCONF_NO_SIGNING)
+        _encrypt_sample_file_for_overwrite_tests(
+            runner, base_args, "cbc.dat", b"cbc data", ["--bundle", "--cryptoconf", str(aes_cbc_cryptoconf_path)]
+        )
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "cbc.dat.crypt.json", "-o", "cbc.out"])
+        assert result.exit_code == 0, result.stderr
+        assert UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE[:30] in result.stdout
+        assert pathlib.Path("cbc.out").read_bytes() == b"cbc data"
+
 
 def test_cli_decrypt_unfinished_cryptainer(tmp_path):
     base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
@@ -2102,10 +2135,14 @@ def test_cli_cryptoconf_readers_accept_both_file_formats(tmp_path):
         result = runner.invoke(cli, ["cryptoconf", "validate", str(cryptoconf_path)], catch_exceptions=False)
         assert result.exit_code == 0, result.stderr
         assert "is valid" in result.stderr
+        # AES_CBC-only cryptoconfs are accepted with a warning
+        assert "no payload cipher layer has an authentication tag" in result.stderr
+        assert "by its signatures, if their signers are checked on decryption" in result.stderr
 
         result = runner.invoke(cli, ["cryptoconf", "summarize", str(cryptoconf_path)], catch_exceptions=False)
         assert result.exit_code == 0, result.stderr
         assert "AES_CBC" in result.stdout
+        assert "no payload cipher layer has an authentication tag" in result.stderr
 
     for cryptoconf_path in (json_cryptoconf_path, cbor_cryptoconf_path):
         cryptoconf_bytes = cryptoconf_path.read_bytes()

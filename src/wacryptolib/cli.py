@@ -4,7 +4,7 @@
 
 import functools
 import logging
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import os
 import shutil
 import sys
@@ -45,7 +45,7 @@ from wacryptolib.cryptainer import (
     copy_flightbox_file_ciphertext,
     iter_file_blocks,
     read_flightbox_file,
-    write_flightbox_file_to_stream,
+    write_flightbox_file,
     _get_cryptainer_inline_ciphertext_value,
 )
 from wacryptolib.cryptainer._filesystem import _is_flightbox_file
@@ -1305,18 +1305,25 @@ def _replace_files_atomically(file_writers):
                 os.remove(backup_path)
 
 
+@contextmanager
+def _converted_file_writing_errors_as_click_errors():
+    """Turn the errors of the writing of the target files of a conversion into errors of the command."""
+    try:
+        yield
+    except FileExistsError as exc:  # A target file appeared since the early check
+        raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
+    except (OSError, FlightboxFileError) as exc:  # E.g. a source flightbox file which changed while being unpacked
+        raise click.ClickException("Couldn't write converted document: %s" % exc)
+
+
 def _write_converted_files(file_writers, force):
     """Write the target files of a conversion, exclusively or, with `force`, by atomic replacement; no target is
     left after a failure."""
-    try:
+    with _converted_file_writing_errors_as_click_errors():
         if force:
             _replace_files_atomically(file_writers)
         else:
             _write_new_files_exclusively(file_writers)  # Never clobbers a file appeared since the early check
-    except FileExistsError as exc:
-        raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
-    except (OSError, FlightboxFileError) as exc:  # E.g. a source flightbox file which changed while being unpacked
-        raise click.ClickException("Couldn't write converted document: %s" % exc)
 
 
 _PACKING_REFUSAL = "only finished cryptainers can be written as flightbox files"
@@ -1406,12 +1413,13 @@ def _pack_into_flightbox_file(source, source_payload, document, target, force):
         def _get_ciphertext_kwargs():
             return dict(payload_ciphertext=payload_ciphertext)
 
-    _ensure_paths_not_existing([target], force=force)  # A flightbox file has no payload file
+    # A flightbox file has no payload file, but is written as "<target>~", which may be the leftover of a recording
+    temporary_target = target.with_name(target.name + CRYPTAINER_TEMP_SUFFIX)
+    _ensure_paths_not_existing([target, temporary_target], force=force)
 
-    def _write_flightbox_file(output_stream):
-        write_flightbox_file_to_stream(output_stream, document, **_get_ciphertext_kwargs())
-
-    _write_converted_files([(target, _write_flightbox_file)], force=force)
+    with _converted_file_writing_errors_as_click_errors():
+        # Like all flightbox writers: written as "<target>~", then renamed; without --force, neither file is replaced
+        write_flightbox_file(target, document, overwrite=force, **_get_ciphertext_kwargs())
     logger.info("Cryptainer file '%s' successfully packed into flightbox file '%s'", source, target)
 
 

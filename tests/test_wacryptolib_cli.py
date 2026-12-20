@@ -2839,6 +2839,78 @@ def test_cli_convert_format_packs_flightbox_files(tmp_path):
         assert pathlib.Path("x.flightbox").read_bytes() == _get_one_call_flightbox_bytes("x.crypt.cbor")
         assert _list_filenames() == before
 
+        # Like other flightbox writers, packing writes "<target>~", then renames it, without replacing any file
+        # unless --force is given
+        from wacryptolib.cryptainer import _flightbox_file
+
+        expected_bytes = _get_one_call_flightbox_bytes("x.crypt.cbor")
+        renamings = []
+
+        def _spy(function_name, real_function):
+            def _rename(source, target):
+                renamings.append((function_name, os.path.basename(source), os.path.basename(target)))
+                assert os.path.getsize(source) == len(expected_bytes)
+                return real_function(source, target)
+
+            return _rename
+
+        with mock.patch.object(_flightbox_file.os, "replace", side_effect=_spy("replace", os.replace)):
+            with mock.patch.object(
+                _flightbox_file,
+                "_rename_without_replacing",
+                side_effect=_spy("rename_without_replacing", _flightbox_file._rename_without_replacing),
+            ):
+                for force_args, function_name in [([], "rename_without_replacing"), (["--force"], "replace")]:
+                    del renamings[:]
+                    result = _invoke_convert_format(
+                        runner, ["x.crypt.cbor", "-o", "renamed.flightbox"] + force_args, catch_exceptions=False
+                    )
+                    assert result.exit_code == 0, result.stderr
+                    assert renamings == [(function_name, "renamed.flightbox~", "renamed.flightbox")]
+                    assert pathlib.Path("renamed.flightbox").read_bytes() == expected_bytes
+                    os.remove("renamed.flightbox")
+        assert _list_filenames() == before
+
+        # The leftover "<target>~" of a recording is a target file too: refused without --force, then replaced
+        pathlib.Path("new.flightbox~").write_bytes(b"leftover of a recording")
+        result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "new.flightbox"])
+        assert result.exit_code == 2, result.stderr
+        assert "new.flightbox~' already exists, use --force" in result.stderr
+        assert pathlib.Path("new.flightbox~").read_bytes() == b"leftover of a recording"
+        assert _list_filenames() == sorted(before + ["new.flightbox~"])
+        result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "new.flightbox", "--force"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("new.flightbox").read_bytes() == expected_bytes
+        assert _list_filenames() == sorted(before + ["new.flightbox"])
+        os.remove("new.flightbox")
+
+        # Without --force, a target appearing during the writing, or a temporary file appearing before it, is kept
+        real_prepare = _flightbox_file._prepare_one_call_flightbox_file
+        for appearing_name in ("new.flightbox", "new.flightbox~"):
+
+            def _prepare_and_make_file_appear(*args, **kwargs):
+                prepared = real_prepare(*args, **kwargs)
+                if appearing_name.endswith("~"):  # Before the creation of the temporary file
+                    pathlib.Path(appearing_name).write_bytes(b"appeared")
+                    return prepared
+                head_bytes, ciphertext_blocks, tail_bytes = prepared
+
+                def _blocks():  # While the chunks are written
+                    yield from ciphertext_blocks
+                    pathlib.Path(appearing_name).write_bytes(b"appeared")
+
+                return head_bytes, _blocks(), tail_bytes
+
+            with mock.patch.object(
+                _flightbox_file, "_prepare_one_call_flightbox_file", side_effect=_prepare_and_make_file_appear
+            ):
+                result = _invoke_convert_format(runner, ["x.crypt.cbor", "-o", "new.flightbox"])
+            assert result.exit_code == 2, (appearing_name, result.stderr)
+            assert "Target file '%s' already exists, use --force" % appearing_name in result.stderr, result.stderr
+            assert pathlib.Path(appearing_name).read_bytes() == b"appeared"
+            assert _list_filenames() == sorted(before + [appearing_name])  # Nothing else left
+            os.remove(appearing_name)
+
         # The payload file is streamed into chunks, never held in memory
         shutil.copyfile("x.crypt.cbor", "big.crypt.cbor")
         with open("big.crypt.cbor.payload", "wb") as big_payload:

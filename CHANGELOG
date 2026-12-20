@@ -19,7 +19,8 @@ Development
     of every format list, read, purge and delete flightbox files
   - Loading a flightbox file returns its last complete document; documents which disagree, damaged items after the head
     and files cut during a write give findings, always logged, while a missing or damaged label or head is refused
-    with `FlightboxFileError` (a `ValidationError`); new `read_flightbox_file()` and `write_flightbox_file()` functions
+    with `FlightboxFileError` (a `ValidationError`); new `read_flightbox_file()` and `write_flightbox_file()` functions,
+    the latter able to refuse existing files (`overwrite=False`)
   - New optional `operation_report` argument of `load_cryptainer_from_filesystem()`,
     `ReadonlyCryptainerStorage.load_cryptainer_from_storage()`, `CryptainerDecryptor.decrypt_payload()` and
     `decrypt_payload_from_cryptainer()`, to which findings are added as entries of the new type
@@ -38,8 +39,9 @@ Development
     and its payload file (`<basename>.flightbox` gives `<basename>.crypt.cbor` by default, or the format of a
     `.json`/`.cbor` target), and packs a valid finished cryptainer, inline or offloaded, into a flightbox file given
     a `.flightbox` target; the ciphertext is copied block by block in both directions, packing gives the same bytes
-    as `write_flightbox_file()`, other sources are refused, and the overwrite protection and the "no output left on
-    failure" rules of the command apply
+    as `write_flightbox_file()` and writes them the same way (as `<target>~`, then renamed, a leftover `<target>~`
+    blocking it without `--force`), other sources are refused, and the overwrite protection and the "no output left
+    on failure" rules of the command apply
   - New `write_flightbox_file_to_stream()` and `copy_flightbox_file_ciphertext()` functions, writing a flightbox file
     into an open stream, and copying the ciphertext of a flightbox file into one
   - Tools built on older versions don't list `.flightbox` files, and can't read them (unpack them for these tools)

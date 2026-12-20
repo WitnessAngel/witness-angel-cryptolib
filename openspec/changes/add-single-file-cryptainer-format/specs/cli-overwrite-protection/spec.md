@@ -3,7 +3,7 @@
 ### Requirement: Existing output files are never overwritten by default
 A `flightbox` command that writes a file to disk SHALL NOT overwrite an existing file unless `--force` was given to that command. If a target file already exists, the command SHALL exit with a non-zero status and print an error on stderr that names the blocking path and mentions `--force`. The existing file SHALL be left unmodified, and no other output file of the command SHALL be created or modified.
 
-This applies to the `encrypt` cryptainer files (the cryptainer named with the suffix of the requested format, `<basename>.crypt.json` or `<basename>.crypt.cbor` with its offloaded payload file, or `<basename>.flightbox` with its temporary file `<basename>.flightbox~`), the `cryptainer decrypt` output file, the `cryptoconf generate-simple` output file, and the `convert-format` target file and target payload file (a packed flightbox file has no payload file). A cryptainer with the same basename in another format (legacy `<basename>.crypt`, or another of `.crypt.json`, `.crypt.cbor` and `.flightbox`) is not a target file of `encrypt`, and SHALL NOT block it.
+This applies to the `encrypt` cryptainer files (the cryptainer named with the suffix of the requested format, `<basename>.crypt.json` or `<basename>.crypt.cbor` with its offloaded payload file, or `<basename>.flightbox` with its temporary file `<basename>.flightbox~`), the `cryptainer decrypt` output file, the `cryptoconf generate-simple` output file, and the `convert-format` target file and target payload file (a packed flightbox file has no payload file, but its temporary file `<target>~` is a target file, as for `encrypt`). A cryptainer with the same basename in another format (legacy `<basename>.crypt`, or another of `.crypt.json`, `.crypt.cbor` and `.flightbox`) is not a target file of `encrypt`, and SHALL NOT block it.
 
 #### Scenario: Decrypting next to the original file is refused
 - **WHEN** `flightbox cryptainer decrypt video.mp4.crypt` is run without `-o`, in a directory that already contains `video.mp4`
@@ -54,6 +54,10 @@ This applies to the `encrypt` cryptainer files (the cryptainer named with the su
 #### Scenario: Packing into an existing flightbox file is refused
 - **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run and `x.flightbox` already exists
 - **THEN** the command fails with an error naming `x.flightbox` and mentioning `--force`, and `x.flightbox` is unchanged
+
+#### Scenario: A leftover unfinished recording blocks packing
+- **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run and only `x.flightbox~` exists
+- **THEN** the command fails with an error naming `x.flightbox~` and mentioning `--force`, this file is unchanged, and no `x.flightbox` is created
 
 #### Scenario: Unpacking over an existing payload file is refused
 - **WHEN** `flightbox convert-format x.flightbox` is run while `x.crypt.cbor` is absent but `x.crypt.cbor.payload` exists

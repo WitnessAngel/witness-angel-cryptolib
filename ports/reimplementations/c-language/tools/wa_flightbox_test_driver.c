@@ -835,13 +835,20 @@ int main(int argument_count, char **arguments)
 {
     wa_platform_hooks_t platform_hooks;
     const char *subcommand;
-    int sub_argument_count = argument_count - 2;
-    char **sub_arguments = arguments + 2;
+    int sub_argument_count;
+    char **sub_arguments;
     int result;
+    /* On Windows, main()'s arguments are in the ANSI code page, which cannot name every file (paths, @FILE) */
+    if (!wa_tool_get_utf8_arguments(&argument_count, &arguments)) {
+        fprintf(stderr, "Error: cannot read the command line\n");
+        return WA_DRIVER_FAILURE;
+    }
     if (argument_count < 2) {
         wa_driver_print_usage();
         return WA_DRIVER_USAGE_ERROR;
     }
+    sub_argument_count = argument_count - 2;
+    sub_arguments = arguments + 2;
     subcommand = arguments[1];
     wa_host_platform_hooks_initialize(&platform_hooks, NULL);
     if (strcmp(subcommand, "build-info") == 0) {

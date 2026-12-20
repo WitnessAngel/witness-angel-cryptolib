@@ -71,7 +71,7 @@ A streaming writer SHALL ask the operating system to commit the file to the stor
 - **THEN** a commit of the file to the storage device was requested after the head was written, and before the first chunk is written
 
 ### Requirement: Failed streamed writing
-When a streamed writing fails or is aborted, it SHALL leave no file under the final name, and SHALL leave an existing file of that name untouched. The temporary file SHALL be kept, as a loadable unfinished cryptainer, when the writer was asked to keep an initial cryptainer for recovery. Otherwise it SHALL be deleted.
+When a streamed writing fails or is aborted, it SHALL leave no file under the final name, and SHALL leave an existing file of that name untouched. The temporary file SHALL be kept, as a loadable unfinished cryptainer, when the writer was asked to keep an initial cryptainer for recovery. Otherwise it SHALL be deleted. A failure before the head is committed to the storage device SHALL always delete the temporary file, which then holds no loadable cryptainer.
 
 #### Scenario: Failure with recovery asked
 - **WHEN** an encryption stream created with an initial cryptainer dump fails while encrypting a chunk
@@ -80,6 +80,10 @@ When a streamed writing fails or is aborted, it SHALL leave no file under the fi
 #### Scenario: Failure without recovery asked
 - **WHEN** a one-call streamed encryption, which asks for no initial cryptainer dump, fails while reading its payload
 - **THEN** neither `x.flightbox~` nor `x.flightbox` exists afterwards
+
+#### Scenario: Failure while writing the head
+- **WHEN** the commit of the label and head of a flightbox file fails, for a streamed writing asking for an initial cryptainer dump or for a writing in one call
+- **THEN** the error is raised, and neither `x.flightbox~` nor `x.flightbox` exists afterwards
 
 ### Requirement: Writing a flightbox file in one call
 A `FINISHED` cryptainer whose ciphertext is in memory SHALL be written in one call as: label; head, which is the cryptainer with its late fields reset (state `STARTED`, `payload_macs` null, no digest values nor signature structs); the ciphertext in chunks of 1 MiB, the last one shorter; tail, the cryptainer itself. The file SHALL be written under the final name followed by `~`, then renamed.

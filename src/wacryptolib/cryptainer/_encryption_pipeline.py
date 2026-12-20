@@ -35,7 +35,8 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
     to the storage device) at creation, then one chunk per output of the cipher, then the tail (the finished
     cryptainer, committed too) at finalization, before it gets renamed to its final name; an existing file of
     that name is only replaced by this rename. The head is always written, and `dump_initial_cryptainer` tells
-    whether the temporary file is kept, as a loadable unfinished cryptainer, after a failure.
+    whether the temporary file is kept, as a loadable unfinished cryptainer, after a failure; a failure while the
+    label and the head are written and committed always deletes it, since it then holds no loadable cryptainer.
 
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into the key ciphertexts, independent of the format of the cryptainer file

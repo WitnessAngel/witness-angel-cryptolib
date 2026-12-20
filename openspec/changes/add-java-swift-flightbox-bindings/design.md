@@ -983,7 +983,7 @@ These notes cover the Apple parts of tasks 3.6, 3.9, 3.10, group 5 and 7.2, run 
 - `xcodebuild test` accepts the `unsafeFlags` of the test target of the local package;
 - `xcodebuild -create-xcframework` names the slices as expected.
 
-**Task 5.6.** The manifest agrees with a linked and archived app, whose one call of `fstat` was traced to the backtrace code of `std` (`ports/bindings/swift/README.md`). Xcode's privacy report is made only by the Organizer window and was not generated.
+**Task 5.6.** The manifest agrees with a linked and archived app, whose one call of `fstat` was traced to the backtrace code of `std` (`ports/bindings/swift/README.md`). Xcode's privacy report, generated from the Organizer on 2026-12-20, is a blank page: Apple describes it as a summary of the collected data, and the manifest declares none. It is therefore no check of the required-reason APIs, contrary to what the notes of the Swift layer expected; the symbol audit is.
 
 ## Risks / Trade-offs
 

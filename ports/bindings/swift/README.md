@@ -19,7 +19,7 @@ pool by `scripts/flightbox/export_device_profile.py`.
 | Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
 | `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | built with Xcode 27.3, release and test-support; fails as it must on a missing slice and on another minimum OS |
 | `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. Not run on a physical iPhone |
-| `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report not generated yet |
+| `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report is blank, no data being collected (see the audit below) |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
 
@@ -166,15 +166,15 @@ the package, archived by `xcodebuild archive` for arm64 iOS (Xcode 27.3, Release
 
 The limits that stay:
 
-- Xcode's privacy report of the archive was not generated: only the Organizer window makes it, not a command;
+- Xcode's privacy report (Organizer, Generate Privacy Report), generated from the archive on 2026-12-20, is a blank
+  page. Apple describes it as a summary of the collected data, and the manifest declares none, which is the likely
+  reason. It shows nothing about required-reason APIs, so it cannot replace this audit;
 - `C617.1` covers files of the app's containers; whether Apple counts the app's own bundle among them is not verified;
 - `clock_gettime` is what the standard library uses for `Instant`. If Apple ever counts it as the system boot time
   category, reason `35F9.1` (measuring time elapsed within the app) is to be added;
 - the list changes, and the script holds the list as read on 2026-12-08.
 
-To do: archive an app that links the package, open it in the Organizer (Window, Organizer, then Generate Privacy Report
-in the context menu of the archive), and compare the report with the manifest. To run the audit again on the libraries of
-a build (`rustup component add llvm-tools` gives `llvm-nm`; fat libraries are split with `lipo -thin` first):
+To run the audit again on the libraries of a build (`rustup component add llvm-tools` gives `llvm-nm`; fat libraries are split with `lipo -thin` first):
 
 ```sh
 python -I ports/bindings/swift/audit_required_reason_apis.py --nm "$(rustc --print sysroot)/lib/rustlib/<host>/bin/llvm-nm"     path/to/libwa_flightbox_ffi.a ...

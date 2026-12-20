@@ -101,7 +101,7 @@
 
 ## 8. Swift binding
 
-- [ ] 8.1 Add the following, and rename `finish()` to `finalizeCryptainer()` and `encryptInOneCall` to `encryptPayloadInOneCall`:
+- [x] 8.1 Add the following, and rename `finish()` to `finalizeCryptainer()` and `encryptInOneCall` to `encryptPayloadInOneCall`:
   - `DeviceProfile.close()`, idempotent; creation from a closed profile throws `wrongState`;
   - `CryptainerEncryptor.isOffloaded`;
   - `CryptainerFiles.normalizedCryptainerBasename`, replacing `normalizedBasename`, and `cryptainerFileName(basename:format:)`.
@@ -109,9 +109,11 @@
   Update the calls of `finish()` and `normalizedBasename` in `ports/bindings/swift/host_tools/` too (added by `add-swift-flightbox-cli`).
 
   Verified by the Swift tests on Linux, the build of the host tools, and the `check_no_trapping_code.py` lint.
-- [ ] 8.2 Apply the error text layout in `FlightboxError.description` and `errorDescription`, and add `FlightboxLibrary.version` and `FlightboxLibrary.buildInformation`, read from `wa_ffi_build_information`. Verified by unit tests, including a test comparing `version` with the README.
+- [x] 8.2 Apply the error text layout in `FlightboxError.description` and `errorDescription`, and add `FlightboxLibrary.version` and `FlightboxLibrary.buildInformation`, read from `wa_ffi_build_information`. Verified by unit tests, including a test comparing `version` with the README.
 - [ ] 8.3 Update `ports/bindings/swift/README.md` and run `check_retired_api_names.py --tree swift`. Verified by the README example compiling in the test target and the check passing. The macOS and iOS runs stay as pending as in the Java and Swift change.
   - _2026-12-19, for the API before this change: the macOS and iOS runs deferred to `add-java-swift-flightbox-bindings` were done there (macOS 27.3, Xcode 27.3). 54 tests in 10 suites, `ReadmeExampleTests` included, pass on macOS and on an iPhone 17 simulator (iOS 26.5), the arm64 device build links, and wacryptolib decrypts the outputs. To be run again after the renames; no physical iPhone yet._
+
+  _2026-12-20: `build_and_test_swift_bindings.sh` run twice in WSL (Ubuntu 24.04, Swift 6.4.3, x86_64), with no failure: `swift test` 61 tests in 10 suites (also under the Thread Sanitizer), the host tools (6 tests, no warning), the trap lint, `check_retired_api_names.py --tree swift` (7 files, 0 retired names), the decryption of the Swift outputs by wacryptolib (26 passed) and the interop suite over the Swift host tools (252 passed, 396 skipped, the driver offering only `build-info`). Task 8.3 stays open for the runs on macOS, the iOS simulator and the arm64 device link, which need Apple tooling that this machine lacks; the Swift README records that its macOS and iOS results predate this change._
 
 ## 9. CPython
 

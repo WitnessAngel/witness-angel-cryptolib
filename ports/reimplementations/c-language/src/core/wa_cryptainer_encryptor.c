@@ -54,8 +54,11 @@ static void wa_fail_encryptor(wa_cryptainer_encryptor_t *encryptor)
     encryptor->state = WA_CRYPTAINER_ENCRYPTOR_STATE_FAILED;
 }
 
-/* Metadata goes at depth 2 of cryptainers and key structs: one level less than the CBOR nesting limit */
-static wa_status_t wa_check_cryptainer_metadata(const wa_value_t *cryptainer_metadata_or_null)
+/* Metadata goes at depth 2 of cryptainers and key structs: one level less than the CBOR nesting limit. On failure,
+ * the path names the faulty item, relative to the metadata root ("sensors[2]"), as in the Go encryptor; a root that is
+ * not a map has no location. */
+static wa_status_t wa_check_cryptainer_metadata(const wa_value_t *cryptainer_metadata_or_null,
+                                                wa_error_location_path_t *error_location_path)
 {
     if (cryptainer_metadata_or_null == NULL) {
         return WA_STATUS_OK;
@@ -63,7 +66,8 @@ static wa_status_t wa_check_cryptainer_metadata(const wa_value_t *cryptainer_met
     if (wa_value_get_type(cryptainer_metadata_or_null) != WA_VALUE_TYPE_MAP) {
         return WA_STATUS_INVALID_PROFILE;
     }
-    return wa_document_tree_check_constraints(cryptainer_metadata_or_null, (size_t)WA_MAX_CBOR_NESTING_DEPTH - 1u);
+    return wa_document_tree_check_constraints_located(cryptainer_metadata_or_null,
+                                                      (size_t)WA_MAX_CBOR_NESTING_DEPTH - 1u, error_location_path);
 }
 
 static wa_status_t wa_check_options(const wa_cryptainer_encryptor_options_t *options,
@@ -87,12 +91,12 @@ static wa_status_t wa_create_encryptor(const wa_device_profile_t *device_profile
     wa_document_format_t resolved_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
     wa_status_t status;
 
-    (void)error_location_path;
     if (device_profile == NULL) {
         return WA_STATUS_INVALID_ARGUMENT;
     }
     WA_RETURN_IF_ERROR(wa_check_options(options, &resolved_format));
-    WA_RETURN_IF_ERROR(wa_check_cryptainer_metadata(cryptainer_metadata_or_null)); /* Before any key generation */
+    /* Before any key generation */
+    WA_RETURN_IF_ERROR(wa_check_cryptainer_metadata(cryptainer_metadata_or_null, error_location_path));
 
     encryptor = (wa_cryptainer_encryptor_t *)wa_allocate_memory(options->platform_hooks, sizeof(*encryptor));
     if (encryptor == NULL) {

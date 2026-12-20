@@ -1134,6 +1134,195 @@ static void test_metadata_checks(void)
     wa_test_platform_destroy(platform);
 }
 
+/* {"sensors": [0, 1, item]}, taking the ownership of `item` (destroyed on failure) */
+static wa_value_t *build_sensors_metadata(const wa_platform_hooks_t *platform_hooks, wa_value_t *item)
+{
+    wa_value_t *metadata = NULL;
+    wa_value_t *sensors = NULL;
+    int64_t index;
+    if (item == NULL || wa_value_create_map(platform_hooks, &metadata) != WA_STATUS_OK ||
+        wa_value_create_array(platform_hooks, &sensors) != WA_STATUS_OK) {
+        wa_value_destroy(item);
+        wa_value_destroy(metadata);
+        return NULL;
+    }
+    for (index = 0; index < 2; ++index) {
+        wa_value_t *integer = NULL;
+        if (wa_value_create_integer(platform_hooks, index, &integer) != WA_STATUS_OK ||
+            wa_value_array_append(sensors, integer) != WA_STATUS_OK) {
+            wa_value_destroy(integer);
+            wa_value_destroy(item);
+            wa_value_destroy(sensors);
+            wa_value_destroy(metadata);
+            return NULL;
+        }
+    }
+    if (wa_value_array_append(sensors, item) != WA_STATUS_OK) {
+        wa_value_destroy(item);
+        wa_value_destroy(sensors);
+        wa_value_destroy(metadata);
+        return NULL;
+    }
+    if (wa_value_map_add_consuming(metadata, "sensors", sensors) != WA_STATUS_OK) {
+        wa_value_destroy(metadata);
+        return NULL;
+    }
+    return metadata;
+}
+
+/* {key: value}, the key or the value text being possibly ill-formed UTF-8 (only the internal builders allow it) */
+static wa_value_t *build_single_entry_map(const wa_platform_hooks_t *platform_hooks, const char *key,
+                                          size_t key_length, const char *text, size_t text_length)
+{
+    wa_value_t *map = NULL;
+    wa_value_t *value = NULL;
+    if (wa_value_create_map(platform_hooks, &map) != WA_STATUS_OK ||
+        wa_value_create_text_with_valid_utf8(platform_hooks, text, text_length, &value) != WA_STATUS_OK ||
+        wa_value_map_add_with_valid_key(map, key, key_length, value) != WA_STATUS_OK) {
+        wa_value_destroy(value);
+        wa_value_destroy(map);
+        return NULL;
+    }
+    return map;
+}
+
+/* Both creation calls refuse `metadata` with `expected_status`, writing `expected_location` (also when truncated to
+ * `truncated_size` bytes) into the caller's buffer, before any random draw */
+static void check_metadata_refusal(wa_test_platform_t *platform, const wa_device_profile_t *device_profile,
+                                   const wa_value_t *metadata, wa_status_t expected_status,
+                                   const char *expected_location)
+{
+    wa_cryptainer_encryptor_options_t options;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
+    wa_test_memory_sink_t payload_sink;
+    char location[256];
+    char truncated_location[6];
+    size_t expected_length = strlen(expected_location);
+    size_t random_call_count = platform->random_generator.call_count;
+    wa_test_memory_sink_initialize(&payload_sink);
+    initialize_options(&options, &platform->hooks);
+
+    memset(location, 'x', sizeof(location));
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, location,
+                                                          sizeof(location)),
+                    expected_status);
+    WA_CHECK(encryptor == NULL);
+    WA_CHECK_TEXT(location, strlen(location), expected_location);
+
+    memset(location, 'x', sizeof(location));
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
+                                                             &encryptor, location, sizeof(location)),
+                    expected_status);
+    WA_CHECK(encryptor == NULL);
+    WA_CHECK_TEXT(location, strlen(location), expected_location);
+
+    /* Truncated and NUL-terminated (no expected location has an escape sequence in its first bytes) */
+    memset(truncated_location, 'x', sizeof(truncated_location));
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor,
+                                                          truncated_location, sizeof(truncated_location)),
+                    expected_status);
+    WA_CHECK(memchr(truncated_location, '\0', sizeof(truncated_location)) != NULL);
+    WA_CHECK_SIZE(strlen(truncated_location), expected_length < sizeof(truncated_location)
+                                                  ? expected_length
+                                                  : sizeof(truncated_location) - 1u);
+    WA_CHECK(strncmp(truncated_location, expected_location, strlen(truncated_location)) == 0);
+
+    /* No buffer, or an empty one, left untouched */
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0),
+                    expected_status);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
+                                                             &encryptor, NULL, sizeof(location)),
+                    expected_status);
+    location[0] = 'x';
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, location, 0),
+                    expected_status);
+    WA_CHECK(location[0] == 'x');
+    WA_CHECK(encryptor == NULL);
+
+    WA_CHECK_SIZE(platform->random_generator.call_count, random_call_count);
+    WA_CHECK_SIZE(payload_sink.length, 0);
+    wa_test_memory_sink_release(&payload_sink);
+}
+
+static void test_metadata_error_locations(void)
+{
+    wa_test_platform_t *platform = wa_test_platform_create(83u);
+    wa_device_profile_t *device_profile = NULL;
+    wa_cryptainer_encryptor_options_t options;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
+    wa_test_memory_sink_t payload_sink;
+    wa_value_t *metadata;
+    wa_value_t *text = NULL;
+    char location[256];
+    char deepest_location[2u * WA_MAX_CBOR_NESTING_DEPTH];
+    size_t level;
+    WA_REQUIRE(platform != NULL);
+    wa_test_memory_sink_initialize(&payload_sink);
+    WA_REQUIRE_STATUS(wa_test_load_device_profile_sample("minimal_rsa_authenticator", &platform->hooks, &device_profile),
+                      WA_STATUS_OK);
+
+    /* An ill-formed text deep in metadata (the builders of the public API refuse it, the check sees it anyway) */
+    metadata = build_sensors_metadata(&platform->hooks,
+                                      build_single_entry_map(&platform->hooks, "name", 4, "ab\xC3\x28", 4));
+    WA_REQUIRE(metadata != NULL);
+    check_metadata_refusal(platform, device_profile, metadata, WA_STATUS_INVALID_PROFILE, "sensors[2].name");
+    wa_value_destroy(metadata);
+    /* An ill-formed key, escaped in the location as in profile locations */
+    metadata = build_sensors_metadata(&platform->hooks,
+                                      build_single_entry_map(&platform->hooks, "k\xFF.", 3, "value", 5));
+    WA_REQUIRE(metadata != NULL);
+    check_metadata_refusal(platform, device_profile, metadata, WA_STATUS_INVALID_PROFILE, "sensors[2].k\\xFF\\x2E");
+    wa_value_destroy(metadata);
+    /* An Extended JSON keyword map, located at the map */
+    metadata = build_sensors_metadata(&platform->hooks,
+                                      build_single_entry_map(&platform->hooks, "$uuid", 5, "0123", 4));
+    WA_REQUIRE(metadata != NULL);
+    check_metadata_refusal(platform, device_profile, metadata, WA_STATUS_INVALID_PROFILE, "sensors[2]");
+    wa_value_destroy(metadata);
+
+    /* A too deep metadata tree, located at its first container too deep: "a.a. ... .a", 63 keys */
+    metadata = build_nested_metadata(&platform->hooks, WA_MAX_CBOR_NESTING_DEPTH);
+    WA_REQUIRE(metadata != NULL);
+    deepest_location[0] = '\0';
+    for (level = 1; level < WA_MAX_CBOR_NESTING_DEPTH; ++level) {
+        strcat(deepest_location, level == 1 ? "a" : ".a");
+    }
+    check_metadata_refusal(platform, device_profile, metadata, WA_STATUS_NESTING_TOO_DEEP, deepest_location);
+    wa_value_destroy(metadata);
+
+    /* Metadata that is not a map has no location */
+    WA_REQUIRE_STATUS(wa_value_create_text(&platform->hooks, "x", 1, &text), WA_STATUS_OK);
+    check_metadata_refusal(platform, device_profile, text, WA_STATUS_INVALID_PROFILE, "");
+    wa_value_destroy(text);
+
+    /* Neither has an argument error, and a success clears the buffer */
+    initialize_options(&options, &platform->hooks);
+    memset(location, 'x', sizeof(location));
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, NULL, &encryptor, location,
+                                                             sizeof(location)),
+                    WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK(location[0] == '\0');
+    memset(location, 'x', sizeof(location));
+    WA_CHECK_STATUS(
+        wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, NULL, location, sizeof(location)),
+        WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK(location[0] == '\0');
+    memset(location, 'x', sizeof(location));
+    metadata = build_nested_metadata(&platform->hooks, WA_MAX_CBOR_NESTING_DEPTH - 1u);
+    WA_REQUIRE(metadata != NULL);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
+                                                               &encryptor, location, sizeof(location)),
+                      WA_STATUS_OK);
+    WA_CHECK(location[0] == '\0');
+    wa_cryptainer_encryptor_destroy(encryptor);
+    wa_value_destroy(metadata);
+
+    wa_test_memory_sink_release(&payload_sink);
+    wa_device_profile_destroy(device_profile);
+    WA_CHECK(wa_test_allocator_is_clean(&platform->allocator));
+    wa_test_platform_destroy(platform);
+}
+
 static void test_state_machine(void)
 {
     wa_test_platform_t *platform = wa_test_platform_create(79u);
@@ -1530,6 +1719,7 @@ int main(void)
     WA_RUN_TEST(test_offloaded_peak_allocation_is_bounded);
     WA_RUN_TEST(test_creation_arguments_and_options);
     WA_RUN_TEST(test_metadata_checks);
+    WA_RUN_TEST(test_metadata_error_locations);
     WA_RUN_TEST(test_state_machine);
     WA_RUN_TEST(test_payload_sink_struct_is_copied);
     WA_RUN_TEST(test_payload_secrets_are_wiped_once_used);

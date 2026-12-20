@@ -41,7 +41,7 @@ Keypair repositories
 
 A **keystore** is a generic storage for asymmetric keypairs. Its is typically a set of public/private PEM files in a directory. Keys can be a predetermined and immutable set, or on the contrary generated on demand; private keys can be present or not, protected by passphrases or not; a JSON metadata file describing this repository (type, owner, unique id...) can be present or not; it all depends on the subtype of the keystore.
 
-The **local-keyfactory keystore** is the default keystore available on recording devices, as well as **server trustees** (see below). It can generate keypairs on demands, and typically doesn't protect them with passphrases.
+The **local-keyfactory keystore** is the default keystore available on recording devices, as well as **server trustees** (see below). It can generate keypairs on demands, and doesn't protect them with passphrases: its private keys are stored unencrypted (in files readable only by their owner on POSIX systems), so they are only as safe as the device holding them.
 
 An **authenticator** is a subtype of keystore used to provide a digital identity to a trusted third party (typically an individual). It is a fixed set of keypairs, all protected by the same passphrase, with some additional authentication fields in a metadata file. An **authdevice**, or authentication device, is a physical device on which an authenticator can be stored (for now, we use a simple folder at the root of an usb storage), if it is not simply stored in a local disk.
 

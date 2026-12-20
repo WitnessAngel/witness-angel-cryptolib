@@ -6,6 +6,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import stat
 import threading
 import time
@@ -25,6 +26,7 @@ from wacryptolib.exceptions import (
     KeystoreDoesNotExist,
     ValidationError,
     KeystoreMetadataDoesNotExist,
+    SchemaValidationError,
 )
 from wacryptolib.keygen import generate_keypair, SUPPORTED_ASYMMETRIC_KEY_ALGOS
 from wacryptolib.utilities import (
@@ -90,21 +92,35 @@ def load_keystore_metadata(keystore_dir: Path) -> dict:
 
     Raises KeystoreMetadataDoesNotExist if no metadata file is present.
 
-    Raises SchemaValidationError if keystore appears initialized, but has corrupted metadata.
+    Raises SchemaValidationError if keystore appears initialized, but has corrupted metadata (unparseable, or with
+    an invalid structure).
     """
 
     metadata_file = _get_keystore_metadata_file_path(keystore_dir)
     legacy_metadata_file = _get_legacy_keystore_metadata_file_path(keystore_dir)
 
     try:
-        metadata = load_from_json_file(metadata_file)
+        metadata = _load_keystore_metadata_file(metadata_file)
     except FileNotFoundError:
         try:
-            metadata = load_from_json_file(legacy_metadata_file)  # FIXME remove this asap ??
+            metadata = _load_keystore_metadata_file(legacy_metadata_file)  # FIXME remove this asap ??
         except FileNotFoundError as exc:
             raise KeystoreMetadataDoesNotExist("Keystore metadata file %s does not exist" % metadata_file) from exc
     validate_keystore_metadata(metadata)
     return metadata
+
+
+def _load_keystore_metadata_file(metadata_file: Path):
+    """Load a keystore metadata file, raising FileNotFoundError if it is missing, and SchemaValidationError if it is
+    unparseable (e.g. truncated or not UTF-8)."""
+    try:
+        return load_from_json_file(metadata_file)
+    except FileNotFoundError:
+        raise
+    except (ValueError, TypeError, RecursionError) as exc:  # E.g. JSONDecodeError and UnicodeDecodeError
+        raise SchemaValidationError(
+            "Corrupted keystore metadata file %s (%s)" % (metadata_file, type(exc).__name__)
+        ) from exc
 
 
 def _get_keystore_metadata_file_path(keystore_dir: Path):
@@ -584,6 +600,7 @@ class ReadonlyFilesystemKeystore(KeystoreReadBase):
         keypairs = []
 
         for keypair_identifier in keypair_identifiers:
+            # A keypair may have only its public key here (e.g. an authenticator imported without private keys)
             keypair = dict(
                 keychain_uid=keypair_identifier["keychain_uid"],
                 key_algo=keypair_identifier["key_algo"],
@@ -592,7 +609,7 @@ class ReadonlyFilesystemKeystore(KeystoreReadBase):
                 ),
                 private_key=None,
             )
-            if include_private_keys:
+            if include_private_keys and keypair_identifier["private_key_present"]:
                 keypair["private_key"] = self.get_private_key(
                     keychain_uid=keypair_identifier["keychain_uid"], key_algo=keypair_identifier["key_algo"]
                 )
@@ -618,9 +635,12 @@ class FilesystemKeystore(ReadonlyFilesystemKeystore, KeystoreReadWriteBase):
         super().__init__(keys_dir=keys_dir)
         self._free_keys_dir = self._keys_dir.joinpath("free_keys")  # Might not exist yet
 
-    def _write_to_storage_file(self, filepath: Path, data: bytes):
+    def _write_to_storage_file(self, filepath: Path, data: bytes, is_private: bool = False):
         assert self._keys_dir in filepath.parents  # No weirdness with outside folders
-        filepath.write_bytes(data)
+        if is_private:
+            _write_private_file(filepath, data)
+        else:
+            filepath.write_bytes(data)
 
     def _get_new_key_filepath(self, keychain_uid: uuid.UUID, key_algo: str, is_public: bool) -> Path:
         """Return the path of a new key file, always with the lowercase algo name, or raise ValidationError."""
@@ -633,7 +653,7 @@ class FilesystemKeystore(ReadonlyFilesystemKeystore, KeystoreReadWriteBase):
     def _set_private_key(self, *, keychain_uid, key_algo, private_key):
         # Lowercase even next to a legacy uppercase public key: each key file is looked up on its own
         filepath = self._get_new_key_filepath(keychain_uid, key_algo=key_algo, is_public=False)
-        self._write_to_storage_file(filepath=filepath, data=private_key)
+        self._write_to_storage_file(filepath=filepath, data=private_key, is_private=True)
 
     def _ensure_free_keys_dir_exists(self):
         self._free_keys_dir.mkdir(exist_ok=True)
@@ -676,7 +696,7 @@ class FilesystemKeystore(ReadonlyFilesystemKeystore, KeystoreReadWriteBase):
         # Two-steps writing is used for increased atomicity
 
         subdir.joinpath(random_name + self._public_key_suffix + ".temp").write_bytes(public_key)
-        subdir.joinpath(random_name + self._private_key_suffix + ".temp").write_bytes(private_key)
+        _write_private_file(subdir.joinpath(random_name + self._private_key_suffix + ".temp"), private_key)
 
         subdir.joinpath(random_name + self._public_key_suffix + ".temp").replace(
             subdir.joinpath(random_name + self._public_key_suffix)
@@ -817,7 +837,10 @@ class FilesystemKeystorePool(KeystorePoolBase):
         self._root_dir = root_dir.absolute()
 
     def get_local_keyfactory(self):
-        """Storage automatically created if unexisting."""
+        """Storage automatically created if unexisting.
+
+        Its private keys, generated on demand, are NOT protected by a passphrase: their files are only readable by
+        their owner on POSIX systems (mode 0600), so the protection of this directory is that of the device."""
         local_keystore_dir = self._root_dir.joinpath(self.LOCAL_KEYFACTORY_DIRNAME)
         local_keystore_dir.mkdir(exist_ok=True)
         # TODO initialize metadata for local keystore too??
@@ -898,10 +921,32 @@ class FilesystemKeystorePool(KeystorePoolBase):
     def import_foreign_keystore_from_keystore_tree(self, keystore_tree: dict) -> bool:
         """
         Imports/updates data tree into the keystore targeted by keystore_uid.
+
+        The tree is validated before any directory is created, and a keystore directory created by this call is
+        removed if the import fails, since a directory without metadata would break the listing of keystores.
         """
-        self._ensure_foreign_keystore_dir_exists(keystore_tree["keystore_uid"])
-        foreign_keystore = self.get_foreign_keystore(keystore_tree["keystore_uid"], writable=True)
-        return foreign_keystore.import_from_keystore_tree(keystore_tree)
+        validate_keystore_tree(keystore_tree)
+        keystore_uid = keystore_tree["keystore_uid"]
+        foreign_keystore_dir = self._get_foreign_keystore_dir(keystore_uid=keystore_uid)
+        is_new_keystore_dir = not foreign_keystore_dir.exists()
+        self._ensure_foreign_keystore_dir_exists(keystore_uid)
+        try:
+            foreign_keystore = self.get_foreign_keystore(keystore_uid, writable=True)
+            return foreign_keystore.import_from_keystore_tree(keystore_tree)
+        except BaseException:
+            if is_new_keystore_dir:
+                shutil.rmtree(foreign_keystore_dir, ignore_errors=True)
+            raise
+
+
+def _write_private_file(filepath: Path, data: bytes):
+    """Write a file only readable and writable by its owner on POSIX systems (mode 0600, also forced on an existing
+    file), e.g. for unencrypted private keys of the local keyfactory; the mode is ignored on Windows."""
+    fd = os.open(filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    with open(fd, "wb") as f:
+        if hasattr(os, "fchmod"):  # POSIX
+            os.fchmod(f.fileno(), 0o600)
+        f.write(data)
 
 
 def generate_keypair_for_storage(  # FIXME document this, or integrate to class?

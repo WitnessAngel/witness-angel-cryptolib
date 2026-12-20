@@ -51,6 +51,7 @@ from wacryptolib.keystore import (
     KEYSTORE_FORMAT,
     InMemoryKeystorePool,
     _get_keystore_metadata_file_path,
+    load_keystore_metadata,
 )
 from wacryptolib.operations import check_authenticator
 from wacryptolib.scaffolding import (
@@ -569,6 +570,94 @@ def test_keystorepool_export_and_import_foreign_keystore_to_keystore_tree(tmp_pa
             foreign_keystore.get_private_key(keychain_uid=keychain_uid, key_algo=key_algo)
             == keystore_tree["keypairs"][0]["private_key"]
         )
+
+
+def test_keystorepool_export_foreign_keystore_with_public_only_keypairs(tmp_path: Path):
+    # CPY3-12: exporting with private keys used to raise KeyDoesNotExist for keypairs imported without private key
+    keystore_uid = generate_uuid0()
+    keychain_uid1, keychain_uid2 = sorted([generate_uuid0(), generate_uuid0()])
+    keystore_tree = {
+        "keystore_type": "authenticator",
+        "keystore_format": KEYSTORE_FORMAT,
+        "keystore_owner": "Jacques",
+        "keystore_uid": keystore_uid,
+        "keystore_secret": "secret",
+        "keypairs": [
+            {"keychain_uid": keychain_uid1, "key_algo": "RSA_OAEP", "public_key": b"555", "private_key": b"okj"},
+            {"keychain_uid": keychain_uid2, "key_algo": "RSA_OAEP", "public_key": b"666", "private_key": None},
+        ],
+    }
+    keystore_pool = FilesystemKeystorePool(tmp_path)
+    keystore_pool.import_foreign_keystore_from_keystore_tree(keystore_tree)
+
+    exported_tree = keystore_pool.export_foreign_keystore_to_keystore_tree(keystore_uid, include_private_keys=True)
+    assert sorted(exported_tree["keypairs"], key=lambda keypair: keypair["keychain_uid"]) == [
+        {"keychain_uid": keychain_uid1, "key_algo": "RSA_OAEP", "public_key": b"555", "private_key": b"okj"},
+        {"keychain_uid": keychain_uid2, "key_algo": "RSA_OAEP", "public_key": b"666", "private_key": None},
+    ]
+
+    exported_tree = keystore_pool.export_foreign_keystore_to_keystore_tree(keystore_uid, include_private_keys=False)
+    assert all(keypair["private_key"] is None for keypair in exported_tree["keypairs"])
+
+
+def test_keystorepool_rejected_foreign_keystore_import_leaves_no_directory(tmp_path: Path):
+    # CPY3-13: a rejected import used to leave an empty keystore directory, which broke the listing of metadata
+    keystore_pool = FilesystemKeystorePool(tmp_path)
+    keystore_uid = generate_uuid0()
+    valid_keystore_tree = _build_minimal_keystore_tree(keystore_uid, "secret", {generate_uuid0(): b"555"})
+    foreign_keystore_dir = keystore_pool._get_foreign_keystore_dir(keystore_uid)
+
+    invalid_keystore_tree = dict(valid_keystore_tree, keystore_owner=None)
+    with pytest.raises(SchemaValidationError):
+        keystore_pool.import_foreign_keystore_from_keystore_tree(invalid_keystore_tree)
+    assert not foreign_keystore_dir.exists()
+
+    # A failure after the directory creation removes it too
+    with mock.patch.object(FilesystemKeystore, "set_public_key", side_effect=OSError("Disk full")):
+        with pytest.raises(OSError, match="Disk full"):
+            keystore_pool.import_foreign_keystore_from_keystore_tree(valid_keystore_tree)
+    assert not foreign_keystore_dir.exists()
+    assert keystore_pool.list_foreign_keystore_uids() == []
+    assert keystore_pool.get_all_foreign_keystore_metadata() == {}
+
+    # But a directory which existed before the failed import is kept, with what it contained
+    keystore_pool.import_foreign_keystore_from_keystore_tree(valid_keystore_tree)
+    with mock.patch.object(FilesystemKeystore, "set_public_key", side_effect=OSError("Disk full")):
+        with pytest.raises(OSError, match="Disk full"):
+            keystore_pool.import_foreign_keystore_from_keystore_tree(valid_keystore_tree)
+    assert keystore_pool.list_foreign_keystore_uids() == [keystore_uid]
+    assert keystore_pool.get_all_foreign_keystore_metadata()[keystore_uid]["keystore_uid"] == keystore_uid
+
+
+@pytest.mark.parametrize("metadata_bytes", [b"{", b"\xff\xfe", b"[1, ", b'{"keystore_uid": {"$uuid": "zz"}}'])
+def test_load_keystore_metadata_corrupted_file(tmp_path: Path, metadata_bytes):
+    _get_keystore_metadata_file_path(tmp_path).write_bytes(metadata_bytes)
+    with pytest.raises(SchemaValidationError, match="keystore metadata"):
+        load_keystore_metadata(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_filesystem_keystore_private_key_files_are_owner_only(tmp_path: Path):
+    # CPY3-11: unencrypted private keys of the local keyfactory were written with the default (umask) mode
+    keystore = FilesystemKeystorePool(tmp_path).get_local_keyfactory()
+    keystore.set_keypair(keychain_uid=generate_uuid0(), key_algo="RSA_OAEP", public_key=b"555", private_key=b"okj")
+    keystore._add_free_keypair(key_algo="RSA_OAEP", public_key=b"666", private_key=b"pkl")
+
+    private_key_files = list(tmp_path.rglob("*_private_key.pem"))
+    assert len(private_key_files) == 2
+    for private_key_file in private_key_files:
+        assert stat.S_IMODE(private_key_file.stat().st_mode) == 0o600
+
+
+def test_write_private_file(tmp_path: Path):
+    filepath = tmp_path / "key.pem"
+    filepath.write_bytes(b"previous longer content")
+    if os.name == "posix":
+        filepath.chmod(0o644)
+    keystore_module._write_private_file(filepath, b"abc")
+    assert filepath.read_bytes() == b"abc"
+    if os.name == "posix":
+        assert stat.S_IMODE(filepath.stat().st_mode) == 0o600  # Also forced on an existing file
 
 
 def _build_minimal_keystore_tree(keystore_uid, keystore_secret, public_keys_by_keychain_uid: dict):

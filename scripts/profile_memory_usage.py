@@ -18,7 +18,7 @@ import tempfile
 import tracemalloc
 from datetime import datetime, timezone
 
-from wacryptolib.cryptainer import CryptainerStorage, LOCAL_KEYFACTORY_TRUSTEE_MARKER
+from wacryptolib.cryptainer import CryptainerStorage, LOCAL_KEYFACTORY_TRUSTEE_MARKER, DUMMY_KEYSTORE_POOL
 
 CRYPTOCONF = dict(
     payload_cipher_layers=[
@@ -68,7 +68,8 @@ def run_scenario(payload_mib: int, offload: bool):
     with tempfile.TemporaryDirectory() as tmp_path:
         print(">>>>> PUTTING CRYPTAINERS IN", tmp_path)
         cryptainer_storage = CryptainerStorage(
-            default_cryptoconf=CRYPTOCONF, cryptainer_dir=tmp_path, offload_payload_ciphertext=offload
+            default_cryptoconf=CRYPTOCONF, cryptainer_dir=tmp_path, offload_payload_ciphertext=offload,
+            keystore_pool=DUMMY_KEYSTORE_POOL,  # In-memory keys are enough for profiling
         )
 
         payload = b"abcdefghij" * (payload_mib * 1024**2 // 10)

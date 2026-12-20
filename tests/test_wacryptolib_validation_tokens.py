@@ -12,6 +12,7 @@ from test_wacryptolib_cli import _get_cli_base_args_for_folder_isolation, _get_c
 from test_wacryptolib_cryptainer import SIMPLE_CRYPTOCONF
 from wacryptolib.cli import wacryptolib_cli as cli
 from wacryptolib.cryptainer import (
+    DUMMY_KEYSTORE_POOL,
     ValidatedCryptoconf,
     ValidatedCryptainer,
     ensure_validated_cryptoconf,
@@ -49,7 +50,7 @@ def validation_counter():
 
 def test_tokens_are_dropped_by_copies_and_serialization():
     cryptoconf = ensure_validated_cryptoconf(SIMPLE_CRYPTOCONF)
-    cryptainer = ValidatedCryptainer(encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None))
+    cryptainer = ValidatedCryptainer(encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None))
 
     for token in (cryptoconf, cryptainer):
         assert type(copy.deepcopy(token)) is dict
@@ -69,7 +70,7 @@ def test_tokens_are_dropped_by_copies_and_serialization():
 
 def test_unpickled_or_mutated_cryptainer_tokens_never_return_ciphertext_as_plaintext(validation_counter, monkeypatch):
     monkeypatch.delenv(_validation.DEBUG_TOKEN_DIGEST_ENV_VAR, raising=False)  # Production default: no mutation guard
-    cryptainer = encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
+    cryptainer = encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
     assert decrypt_payload_from_cryptainer(pickle.loads(pickle.dumps(cryptainer)))[0] == b"abc"
     assert validation_counter["cryptainer"] == 1  # Unpickled data is validated again
 
@@ -101,7 +102,7 @@ def test_ensure_validated_cryptoconf_is_idempotent_and_snapshots(validation_coun
 
 
 def test_ensure_validated_cryptainer_strictness(validation_counter):
-    cryptainer = copy.deepcopy(encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None))
+    cryptainer = copy.deepcopy(encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None))
     assert validation_counter["cryptainer"] == 0  # Trusted output of encryption
 
     strict_token = ensure_validated_cryptainer(cryptainer)
@@ -164,20 +165,20 @@ def test_cryptainer_loaded_from_wa_cbor_is_validated(validation_counter):
 
 def test_invalid_cryptainer_metadata_is_refused():
     with pytest.raises(SchemaValidationError, match="metadata"):
-        encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata="notadict")
+        encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata="notadict")
 
 
 def test_cryptainer_metadata_is_not_aliased_by_cryptainer_token(monkeypatch):
     monkeypatch.setenv(_validation.DEBUG_TOKEN_DIGEST_ENV_VAR, "1")
     cryptainer_metadata = {"a": 1}
-    cryptainer = encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=cryptainer_metadata)
+    cryptainer = encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=cryptainer_metadata)
     cryptainer_metadata["a"] = 2  # Caller reuses its dict, the token is untouched
     assert decrypt_payload_from_cryptainer(cryptainer)[0] == b"abc"
     assert cryptainer["cryptainer_metadata"] == {"a": 1}
 
 
 def test_storage_validates_default_cryptoconf_once(tmp_path, validation_counter):
-    storage = CryptainerStorage(default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path)
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path)
     assert validation_counter["cryptoconf"] == 1
     for idx in range(3):
         storage.encrypt_file("file%d.dat" % idx, b"stuffs", cryptainer_metadata=None)
@@ -187,20 +188,20 @@ def test_storage_validates_default_cryptoconf_once(tmp_path, validation_counter)
 
     # Early failures, instead of errors swallowed by worker threads
     with pytest.raises(SchemaValidationError):
-        CryptainerStorage(default_cryptoconf={"whatever": True}, cryptainer_dir=tmp_path)
-    assert CryptainerStorage(default_cryptoconf={}, cryptainer_dir=tmp_path)._default_cryptoconf is None  # No default
+        CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf={"whatever": True}, cryptainer_dir=tmp_path)
+    assert CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf={}, cryptainer_dir=tmp_path)._default_cryptoconf is None  # No default
     with pytest.raises(SchemaValidationError):
         storage.enqueue_file_for_encryption("bad.dat", b"stuffs", cryptainer_metadata=None, cryptoconf={"a": 1})
 
     # Later edits of the original dict don't affect the storage
     cryptoconf = copy.deepcopy(SIMPLE_CRYPTOCONF)
-    storage = CryptainerStorage(default_cryptoconf=cryptoconf, cryptainer_dir=tmp_path)
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=cryptoconf, cryptainer_dir=tmp_path)
     cryptoconf["payload_cipher_layers"] = []
     storage.encrypt_file("edited.dat", b"stuffs", cryptainer_metadata=None)
 
 
 def test_gather_decryptable_symkeys_names_faulty_cryptainer_and_trusts_strict_tokens(validation_counter):
-    cryptainer = encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
+    cryptainer = encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
     gather_decryptable_symkeys([("mine", cryptainer)])
     assert validation_counter["cryptainer"] == 0
 
@@ -237,7 +238,7 @@ def test_debug_digest_detects_mutations_of_tokens(monkeypatch):
     with pytest.raises(AssertionError, match="mutated"):
         ensure_validated_cryptoconf(token)
 
-    cryptainer = encrypt_payload_into_cryptainer(b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
+    cryptainer = encrypt_payload_into_cryptainer(b"abc", keystore_pool=DUMMY_KEYSTORE_POOL, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None)
     cryptainer["payload_ciphertext_struct"]["ciphertext_value"] += b"x"  # Bytes are hashed too
     with pytest.raises(AssertionError, match="mutated"):
         decrypt_payload_from_cryptainer(cryptainer)

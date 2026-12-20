@@ -262,6 +262,17 @@ Development
   bytes and clock, the encrypt-file tool handling its output files as the C one does (forced replacement putting the
   previous payload file back on failure, outputs synchronized to storage, `--bundle` minding a previous payload
   file); unit, race, 32-bit and fuzz tests, cross-builds and govulncheck (`tox -e go_flightbox`)
+* **BREAKING**: encryption without a `keystore_pool` (`encrypt_payload_into_cryptainer()`,
+  `encrypt_payload_and_stream_cryptainer_to_filesystem()`, `CryptainerEncryptor`, `CryptainerEncryptionPipeline`,
+  `CryptainerStorage`) now raises `ValueError`, before any random draw or file creation, when the cryptoconf uses the
+  local keyfactory trustee (for a key cipher layer, or for a signature unless signing is skipped): its keys were
+  silently generated in a process-wide in-memory pool, so the cryptainer became undecryptable once the process exited;
+  pass a persistent pool, or `DUMMY_KEYSTORE_POOL` explicitly to keep in-memory keys (e.g. in tests); decryption
+  without a pool still falls back to that in-memory pool
+* Decryption errors of malformed decrypted structures (key structs, symkeys, shards, inner key cipherdicts) no longer
+  quote their content: their message only gives the structure, the parser error class or the type and length of the
+  value, and they have no chained exception, since parser and schema messages leaked key bytes into operation reports,
+  logs and the output of `cryptainer decrypt`
 
 
 Version 0.12

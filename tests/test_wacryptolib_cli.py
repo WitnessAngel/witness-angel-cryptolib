@@ -27,6 +27,7 @@ from test_wacryptolib_cryptainer import SIMPLE_CRYPTOCONF
 from wacryptolib.authenticator import initialize_authenticator
 from wacryptolib.cli import wacryptolib_cli as cli, _short_format_datetime, _ensure_paths_not_existing
 from wacryptolib.cryptainer import (
+    DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     CryptainerStorage,
     check_cryptoconf_sanity,
@@ -1207,9 +1208,9 @@ def _check_cli_foreign_keystore_management(tmp_path):
 def test_cli_cryptainer_storage_list_delete_and_purge(tmp_path):
     cryptainer_storage_path = tmp_path
 
-    cryptainer_storage = CryptainerStorage(cryptainer_storage_path, default_cryptoconf=SIMPLE_CRYPTOCONF)
+    cryptainer_storage = CryptainerStorage(cryptainer_storage_path, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF)
     cryptainer_storage_bundled = CryptainerStorage(
-        cryptainer_storage_path, default_cryptoconf=SIMPLE_CRYPTOCONF, offload_payload_ciphertext=False
+        cryptainer_storage_path, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, offload_payload_ciphertext=False
     )
 
     base_args = ["--cryptainer-storage", str(cryptainer_storage_path)]
@@ -1319,7 +1320,7 @@ def test_cli_cryptainer_validate(tmp_path):
 
     (cryptainer_storage_path / "badcryptainer.crypt").write_bytes(b"{}")
 
-    cryptainer_storage = CryptainerStorage(cryptainer_storage_path, default_cryptoconf=SIMPLE_CRYPTOCONF)
+    cryptainer_storage = CryptainerStorage(cryptainer_storage_path, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF)
     cryptainer_storage.encrypt_file("goodfile", payload=b"ABCD", cryptainer_metadata=None)
     assert tmp_path.joinpath("goodfile.crypt.json").is_file()
 

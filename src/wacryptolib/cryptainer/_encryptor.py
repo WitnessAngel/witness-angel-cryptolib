@@ -11,7 +11,7 @@ from wacryptolib.cryptainer import CryptainerBase, SIGNATURE_POLICIES, PAYLOAD_C
     CRYPTAINER_STATES, CRYPTAINER_TRUSTEE_TYPES, SHARED_SECRET_ALGO_MARKER, get_trustee_proxy, get_trustee_id, \
     _inject_payload_digests_and_signatures, FlightboxUtilitiesBase, FlightBox, ensure_validated_cryptoconf, ValidatedCryptainer, \
     KEY_CIPHERTEXT_FORMAT_JSON, KEY_CIPHERTEXT_FORMATS, check_cryptainer_metadata_sanity, \
-    check_cryptoconf_fits_cryptainer_file_format
+    check_cryptoconf_fits_cryptainer_file_format, get_payload_ciphertext_signatures
 
 from wacryptolib.cipher import (
     check_asymmetric_encryption_key_sanity,
@@ -56,6 +56,19 @@ def _iter_asymmetric_key_cipher_layers(cryptoconf: dict):
                 pending_key_cipher_layers.append(key_cipher_layer["key_cipher_layers"])
             else:
                 yield key_cipher_layer
+
+
+def _uses_local_keyfactory_trustee(cryptoconf: dict, include_signatures: bool) -> bool:
+    """Tell whether a validated cryptoconf has a key cipher layer, or (if include_signatures) a signature on ciphertext
+    or plaintext, relying on the local keyfactory trustee."""
+    signature_confs = []
+    if include_signatures:
+        signature_confs.extend(cryptoconf.get("payload_plaintext_signatures", ()))
+        for payload_cipher_layer in cryptoconf["payload_cipher_layers"]:
+            signature_confs.extend(get_payload_ciphertext_signatures(payload_cipher_layer))
+    trustees = [signature_conf["payload_signature_trustee"] for signature_conf in signature_confs]
+    trustees.extend(key_cipher_layer["key_cipher_trustee"] for key_cipher_layer in _iter_asymmetric_key_cipher_layers(cryptoconf))
+    return any(trustee["trustee_type"] == CRYPTAINER_TRUSTEE_TYPES.LOCAL_KEYFACTORY_TRUSTEE for trustee in trustees)
 
 
 class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
@@ -331,6 +344,15 @@ class CryptainerEncryptor(CryptainerBase):
         keys 'cipher_algo', 'symmetric_key' and 'payload_hash_algos'.
         """
         cryptoconf = ensure_validated_cryptoconf(cryptoconf)  # Mandatory upfront validation of user input
+        if self._uses_implicit_keystore_pool and _uses_local_keyfactory_trustee(
+            cryptoconf, include_signatures=self._signature_policy != SIGNATURE_POLICIES.SKIP_SIGNING
+        ):
+            raise ValueError(
+                "No keystore pool was given, so the keys of the local keyfactory trustee of this cryptoconf would only "
+                "be kept in memory, and the cryptainer would become undecryptable once the process exits: pass a "
+                "keystore_pool (e.g. a FilesystemKeystorePool), or DUMMY_KEYSTORE_POOL explicitly if in-memory keys are "
+                "really wanted (e.g. in tests)"
+            )
         if self._cryptainer_file_format is not None:  # Else a too deep cryptoconf only fails when dumping the result
             check_cryptoconf_fits_cryptainer_file_format(cryptoconf, self._cryptainer_file_format)
         check_cryptainer_metadata_sanity(cryptainer_metadata)  # Before any random draw, key generation or output

@@ -185,6 +185,10 @@ class CryptainerBase:
     """
 
     def __init__(self, keystore_pool: KeystorePoolBase = None, passphrase_mapper: Optional[dict] = None):
+        # Without a pool, local keyfactory keys would only live in a process-wide memory pool, so the encryptor
+        # refuses cryptoconfs which use them (see CryptainerEncryptor), instead of producing cryptainers which become
+        # undecryptable once the process exits; pass DUMMY_KEYSTORE_POOL explicitly to accept that (e.g. in tests)
+        self._uses_implicit_keystore_pool = not keystore_pool
         if not keystore_pool:
             logger.warning(
                 "No key storage pool provided for %s instance, falling back to common InMemoryKeystorePool()",

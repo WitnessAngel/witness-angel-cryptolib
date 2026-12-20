@@ -16,7 +16,7 @@ from freezegun import freeze_time
 
 from _test_mockups import FakeTestCryptainerStorage, random_bool, oneshot_command_line, get_longrun_command_line
 from test_wacryptolib_cryptainer import SIMPLE_CRYPTOCONF
-from wacryptolib.cryptainer import CryptainerStorage, CryptainerEncryptionPipeline
+from wacryptolib.cryptainer import CryptainerStorage, CryptainerEncryptionPipeline, DUMMY_KEYSTORE_POOL
 from wacryptolib.scaffolding import check_sensor_state_machine
 from wacryptolib.sensor import (
     TarfileRecordAggregator,
@@ -60,7 +60,7 @@ def test_time_limited_aggregator_mixin():
 
 def test_tarfile_aggregator(tmp_path):
     offload_payload_ciphertext = random_bool()
-    cryptainer_storage = FakeTestCryptainerStorage(
+    cryptainer_storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=tmp_path,
         offload_payload_ciphertext=offload_payload_ciphertext,
@@ -222,7 +222,7 @@ def test_tarfile_aggregator(tmp_path):
 
 def test_json_aggregator(tmp_path):
     offload_payload_ciphertext = random_bool()
-    cryptainer_storage = FakeTestCryptainerStorage(
+    cryptainer_storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=tmp_path,
         offload_payload_ciphertext=offload_payload_ciphertext,
@@ -311,7 +311,7 @@ def test_json_aggregator(tmp_path):
 
 def test_aggregators_thread_safety(tmp_path):
     offload_payload_ciphertext = random_bool()
-    cryptainer_storage = FakeTestCryptainerStorage(
+    cryptainer_storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=tmp_path,
         offload_payload_ciphertext=offload_payload_ciphertext,
@@ -392,7 +392,7 @@ def test_aggregators_thread_safety(tmp_path):
 
 def test_periodic_value_poller(tmp_path):
     offload_payload_ciphertext = random_bool()
-    cryptainer_storage = FakeTestCryptainerStorage(
+    cryptainer_storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=tmp_path,
         offload_payload_ciphertext=offload_payload_ciphertext,
@@ -529,7 +529,7 @@ def _build_real_cryptainer_storage_for_stream_recorder_testing(tmp_path, skip_si
     cryptoconf = SIMPLE_CRYPTOCONF_NO_SIGNING if skip_signing else SIMPLE_CRYPTOCONF
     offload_payload_ciphertext = random_bool()
 
-    cryptainer_storage = CryptainerStorage(  # We need a REAL CrytpainerStorage to handle Pipelining!
+    cryptainer_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,   # We need a REAL CrytpainerStorage to handle Pipelining!
         default_cryptoconf=cryptoconf, cryptainer_dir=tmp_path, offload_payload_ciphertext=offload_payload_ciphertext
     )
     return cryptainer_storage
@@ -955,7 +955,7 @@ class _UppercaseTarfileRecordAggregator(TarfileRecordAggregator):
 
 
 def test_tarfile_aggregator_lowercases_extensions(tmp_path):
-    cryptainer_storage = FakeTestCryptainerStorage(
+    cryptainer_storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
         default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path, offload_payload_ciphertext=random_bool()
     )
     tarfile_aggregator = _UppercaseTarfileRecordAggregator(cryptainer_storage=cryptainer_storage, max_duration_s=10)

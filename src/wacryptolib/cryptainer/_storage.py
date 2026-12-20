@@ -35,7 +35,8 @@ class ReadonlyCryptainerStorage:
         cryptainer_dir = Path(cryptainer_dir).absolute()
         assert cryptainer_dir.is_dir(), cryptainer_dir
         self._cryptainer_dir = cryptainer_dir
-        self._keystore_pool = keystore_pool  # Might be None, in this case fallback to in-memory pool
+        # Might be None, in this case fallback to in-memory pool, which encryption refuses for local keyfactory keys
+        self._keystore_pool = keystore_pool
 
     def get_cryptainer_count(self, finished=True):
         return len(self.list_cryptainer_names(as_absolute_paths=True, finished=finished))  # Fastest version

@@ -47,6 +47,9 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
 
     The cryptoconf used must be streamable with an EncryptionPipeline!
 
+    As for encrypt_payload_into_cryptainer(), a keystore_pool is required if the cryptoconf uses the local keyfactory
+    trustee.
+
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into key ciphertexts, independent of the cryptainer file format (given by the cryptainer filepath)
     """
@@ -86,7 +89,9 @@ def encrypt_payload_into_cryptainer(
     :param payload: bytestring of media (image, video, sound...) or readable file object (file immediately deleted then)
     :param cryptoconf: tree of specific encryption settings
     :param cryptainer_metadata: dict of metadata describing the payload (remains unencrypted in cryptainer)
-    :param keystore_pool: optional key storage pool, might be required by cryptoconf
+    :param keystore_pool: key storage pool, required if the cryptoconf uses the local keyfactory trustee (a
+        ValueError is raised without it, since in-memory keys would make the cryptainer undecryptable once the process
+        exits; pass DUMMY_KEYSTORE_POOL explicitly to accept that, e.g. in tests)
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into key ciphertexts ("cbor" gives smaller key ciphertexts, which only wacryptolib 0.12+ can read)
     :return: dict of cryptainer

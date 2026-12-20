@@ -164,7 +164,12 @@ if [ -z "$WOLFSSL_SOURCE_DIR" ] && [ "${WA_NO_FETCH:-0}" != "1" ]; then
         echo "Fetching wolfSSL $WOLFSSL_VERSION"
         archive="$BUILD_ROOT/wolfssl-$WOLFSSL_VERSION.tar.gz"
         curl --fail --silent --show-error --location --output "$archive" "$WOLFSSL_URL"
-        echo "$WOLFSSL_SHA256  $archive" | sha256sum --check --quiet
+        # Compared here: the sha256sum of macOS has neither --check nor --quiet
+        actual_sha256="$(sha256sum "$archive" | awk '{print $1}')"
+        if [ "$actual_sha256" != "$WOLFSSL_SHA256" ]; then
+            echo "error: $archive has SHA-256 $actual_sha256, $WOLFSSL_SHA256 expected" >&2
+            exit 1
+        fi
         rm -rf "$WOLFSSL_SOURCE_DIR"
         mkdir -p "$WOLFSSL_SOURCE_DIR"
         tar -xzf "$archive" -C "$WOLFSSL_SOURCE_DIR" --strip-components=1

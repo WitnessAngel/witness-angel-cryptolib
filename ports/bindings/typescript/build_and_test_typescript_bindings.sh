@@ -76,6 +76,8 @@ WASM_BINDGEN_VERSION="0.2.130"
 BINARYEN_VERSION="version_133"
 BINARYEN_SHA256_LINUX_X86_64="2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489"
 BINARYEN_SHA256_WINDOWS_X86_64="17a2cbeac6b5693c5fbafab3838d3c65fd9c1eb38b05f5baec6c657e8c84995b"
+BINARYEN_SHA256_MACOS_ARM64="ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8"
+BINARYEN_SHA256_MACOS_X86_64="13a9b90be775c6389ce3d1f879cb8627bea56708ba8c122983941d53a8199b95"
 # The default features of wasm32-unknown-unknown since Rust 1.87 (design D1)
 WASM_OPT_FEATURES=(--enable-bulk-memory --enable-multivalue --enable-mutable-globals
     --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext)
@@ -220,6 +222,10 @@ find_wasm_opt() {
         local platform expected_sha256 archive actual_sha256 unpack_dir
         if [ "$IS_WINDOWS" = "1" ]; then
             platform="x86_64-windows"; expected_sha256="$BINARYEN_SHA256_WINDOWS_X86_64"
+        elif [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+            platform="arm64-macos"; expected_sha256="$BINARYEN_SHA256_MACOS_ARM64"
+        elif [ "$(uname -s)" = "Darwin" ]; then
+            platform="x86_64-macos"; expected_sha256="$BINARYEN_SHA256_MACOS_X86_64"
         else
             platform="x86_64-linux"; expected_sha256="$BINARYEN_SHA256_LINUX_X86_64"
         fi
@@ -358,8 +364,11 @@ stage_module_workspace() {
     mkdir -p "$stage_dir/reimplementations/rust" "$stage_dir/bindings/typescript/rust" || return 1
     (cd "$RUST_DIR" && tar --exclude=target -cf - .) | (cd "$stage_dir/reimplementations/rust" && tar -xf -) ||
         return 1
-    (cd "$WASM_WORKSPACE_DIR" && tar --exclude=./target --exclude=./Cargo.toml --exclude=./Cargo.lock -cf - .) |
+    (cd "$WASM_WORKSPACE_DIR" && tar --exclude=./target -cf - .) |
         (cd "$stage_dir/bindings/typescript/rust" && tar -xf -) || return 1
+    # The manifest and lockfile of the workspace root are removed after the copy, not excluded from it: the tar of macOS
+    # (bsdtar) matches --exclude=./Cargo.toml at any depth, and would drop the manifests of the crates too
+    rm "$stage_dir/bindings/typescript/rust/Cargo.toml" "$stage_dir/bindings/typescript/rust/Cargo.lock" || return 1
     cp "$WASM_WORKSPACE_DIR/Cargo.lock" "$WASM_WORKSPACE_DIR/rust-toolchain.toml" "$stage_dir/" || return 1
     manifest="$stage_dir/Cargo.toml"
     sed -e 's#"\.\./\.\./\.\./reimplementations/#"reimplementations/#' \

@@ -307,7 +307,7 @@ static void test_large_maps_in_any_order(void)
                     const wa_value_t *value = NULL;
                     int64_t integer = -1;
                     char expected_key[8];
-                    sprintf(expected_key, "%04u", (unsigned)index);
+                    snprintf(expected_key, sizeof(expected_key), "%04u", (unsigned)index);
                     WA_REQUIRE(wa_value_get_map_entry(tree, index, &key, &key_length, &value) == 0);
                     WA_CHECK(key_length == 4 && memcmp(key, expected_key, 4) == 0);
                     WA_CHECK(wa_value_get_integer(value, &integer) == 0 && integer == (int64_t)index);

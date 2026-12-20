@@ -426,7 +426,7 @@ static void test_many_keys_sorted(void)
     /* Keys inserted in a scrambled order, of lengths 1 to 3 */
     for (index = 0; index < 200u; ++index) {
         size_t scrambled = (index * 7919u) % 200u;
-        size_t text_length = (size_t)sprintf(key_text, "%u", (unsigned)scrambled);
+        size_t text_length = (size_t)snprintf(key_text, sizeof(key_text), "%u", (unsigned)scrambled);
         WA_REQUIRE_STATUS(wa_value_create_integer(&platform->hooks, (int64_t)scrambled, &value), WA_STATUS_OK);
         WA_REQUIRE_STATUS(wa_value_map_add(map, key_text, text_length, value), WA_STATUS_OK);
     }

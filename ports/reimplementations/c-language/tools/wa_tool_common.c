@@ -235,7 +235,8 @@ static FILE *wa_tool_open_output_file_with_permissions(const char *path, int for
 static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, unsigned int permissions,
                                            char **sibling_path_out)
 {
-    char *sibling_path = (char *)malloc(strlen(path) + sizeof(".kkk-000"));
+    size_t sibling_path_size = strlen(path) + sizeof(".kkk-000");
+    char *sibling_path = (char *)malloc(sibling_path_size);
     unsigned int attempt;
     *sibling_path_out = NULL;
     if (sibling_path == NULL) {
@@ -243,7 +244,7 @@ static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, u
     }
     for (attempt = 0; attempt < 1000u; ++attempt) {
         FILE *file;
-        (void)sprintf(sibling_path, "%s.%.3s-%03u", path, kind, attempt);
+        (void)snprintf(sibling_path, sibling_path_size, "%s.%.3s-%03u", path, kind, attempt);
         file = wa_tool_open_output_file_with_permissions(sibling_path, 0, permissions);
         if (file != NULL) {
             *sibling_path_out = sibling_path;

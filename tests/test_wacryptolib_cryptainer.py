@@ -32,6 +32,8 @@ from wacryptolib import _crypto_backend
 from wacryptolib._crypto_backend import get_random_bytes
 from wacryptolib.cipher import SUPPORTED_CIPHER_ALGOS, encrypt_bytestring
 from wacryptolib.cryptainer import (
+    UNFINISHED_CRYPTAINER_ENTRY_MESSAGE,
+    ensure_validated_cryptainer,
     DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     encrypt_payload_into_cryptainer,
@@ -1651,6 +1653,144 @@ def test_cryptainer_decryption_with_trustees_not_supporting_algo():
         exception_class=AlgorithmNotSupported,
         occurrence_count=2,
     )
+
+
+def _get_unfinished_cryptoconf(payload_cipher_algos):
+    return dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo=payload_cipher_algo,
+                key_cipher_layers=[
+                    dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+                ],
+                payload_ciphertext_signatures=[
+                    dict(
+                        payload_digest_algo="SHA256",
+                        payload_signature_algo="ECC_DSS",
+                        payload_signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+                    )
+                ],
+            )
+            for payload_cipher_algo in payload_cipher_algos
+        ],
+        payload_plaintext_signatures=[
+            dict(
+                payload_digest_algo="SHA512",
+                payload_signature_algo="ECC_DSS",
+                payload_signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("cryptainer_filename", ["rec.crypt.json", "rec.crypt.cbor", "rec.flightbox"])
+@pytest.mark.parametrize(
+    "payload_cipher_algos",
+    [["AES_CBC"], ["AES_EAX"], ["CHACHA20_POLY1305"], ["AES_CBC", "CHACHA20_POLY1305"], ["CHACHA20_POLY1305", "AES_CBC"]],
+)
+def test_unfinished_cryptainer_decryption(tmp_path, payload_cipher_algos, cryptainer_filename):
+    keystore_pool = InMemoryKeystorePool()
+    cryptoconf = _get_unfinished_cryptoconf(payload_cipher_algos)
+    plaintext = b"A" * 1000 + b"B" * 37
+    has_cbc_layer = "AES_CBC" in payload_cipher_algos
+
+    cryptainer_filepath = tmp_path / cryptainer_filename
+    pipeline = CryptainerEncryptionPipeline(
+        cryptainer_filepath,
+        cryptoconf=cryptoconf,
+        cryptainer_metadata={"place": "home"},
+        signature_policy=None,
+        keystore_pool=keystore_pool,
+        dump_initial_cryptainer=True,
+    )
+    pipeline.encrypt_chunk(plaintext[:500])
+    pipeline.encrypt_chunk(plaintext[500:])
+    pipeline._output_data_stream.flush()  # Like the system would, sooner or later, before the crash
+    savegame_filepath = tmp_path / (cryptainer_filename + "~")
+    unfinished_cryptainer = load_cryptainer_from_filesystem(savegame_filepath, include_payload_ciphertext=True)
+    assert unfinished_cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
+
+    # Refused by default, with an explicit message
+    for cryptainer in (unfinished_cryptainer, ensure_validated_cryptainer(unfinished_cryptainer, require_inline_payload=False)):
+        with pytest.raises(SchemaValidationError, match="unfinished.*allow_unfinished=True"):
+            decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+
+    result, operation_report = decrypt_payload_from_cryptainer(
+        unfinished_cryptainer, keystore_pool=keystore_pool, allow_unfinished=True
+    )
+    assert result is not None
+    assert plaintext.startswith(result)
+    if has_cbc_layer:
+        assert len(result) == 1024  # The last incomplete block was never encrypted
+    else:
+        assert len(result) == len(plaintext)  # Stream ciphers output everything at once
+
+    entries = operation_report.get_error_entries()
+    assert entries[0]["entry_message"] == UNFINISHED_CRYPTAINER_ENTRY_MESSAGE
+    assert entries[0]["entry_criticity"] == DecryptionErrorCriticity.ERROR
+    assert len(entries) == 1 + len(payload_cipher_algos)  # No signature errors, signatures don't exist yet
+    for entry, payload_cipher_algo in zip(entries[1:], reversed(payload_cipher_algos)):
+        assert entry["entry_criticity"] == DecryptionErrorCriticity.WARNING
+        assert entry["entry_message"].startswith(
+            "Integrity of %s payload cipher layer not verified" % payload_cipher_algo
+        )
+        assert ("trailing ciphertext byte(s)" in entry["entry_message"]) == (payload_cipher_algo == "AES_CBC")
+
+    # Once finished, the same cryptainer decrypts normally, with or without allow_unfinished
+    pipeline.finalize_cryptainer()
+    finished_cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    for allow_unfinished in (False, True):
+        result, operation_report = decrypt_payload_from_cryptainer(
+            finished_cryptainer, keystore_pool=keystore_pool, allow_unfinished=allow_unfinished
+        )
+        assert result == plaintext
+        assert not operation_report.get_error_entries()
+
+
+def test_unfinished_cryptainer_decryption_edge_cases():
+    keystore_pool = InMemoryKeystorePool()
+    plaintext = b"0123456789abcdef" * 4  # Whole blocks
+    finished_cryptainer = encrypt_payload_into_cryptainer(
+        plaintext,
+        cryptoconf=_get_unfinished_cryptoconf(["AES_CBC"]),
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+    )
+
+    # A complete payload, whose finalization was interrupted before the final dump, keeps its CBC padding
+    unfinished_cryptainer = copy.deepcopy(dict(finished_cryptainer))
+    unfinished_cryptainer["cryptainer_state"] = CRYPTAINER_STATES.STARTED
+    unfinished_cryptainer["payload_cipher_layers"][0]["payload_macs"] = None
+    result, operation_report = decrypt_payload_from_cryptainer(
+        unfinished_cryptainer, keystore_pool=keystore_pool, allow_unfinished=True
+    )
+    assert result == plaintext + b"\x10" * 16
+    assert "0 trailing ciphertext byte(s)" in operation_report.get_error_entries()[1]["entry_message"]
+
+    # Truncated ciphertexts, down to an empty one
+    for length, expected_result in [(70, plaintext + b"\x10" * 16), (79, plaintext + b"\x10" * 16), (15, b""), (0, b"")]:
+        truncated_cryptainer = copy.deepcopy(unfinished_cryptainer)
+        ciphertext = truncated_cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
+        truncated_cryptainer["payload_ciphertext_struct"]["ciphertext_value"] = ciphertext[:length]
+        result, operation_report = decrypt_payload_from_cryptainer(
+            truncated_cryptainer, keystore_pool=keystore_pool, allow_unfinished=True
+        )
+        assert result == expected_result[: length // 16 * 16]
+        assert "%d trailing ciphertext byte(s)" % (length % 16) in operation_report.get_error_entries()[1]["entry_message"]
+
+    # A token validated with allow_unfinished doesn't let an unfinished cryptainer through a strict decryption
+    token = ensure_validated_cryptainer(unfinished_cryptainer, allow_unfinished=True)
+    assert token.unfinished_tolerated
+    with pytest.raises(SchemaValidationError):
+        ensure_validated_cryptainer(token)
+    with pytest.raises(SchemaValidationError, match="allow_unfinished=True"):
+        decrypt_payload_from_cryptainer(token, keystore_pool=keystore_pool)
+
+    # Payload MACs stay required in finished cryptainers, and the state alone doesn't change decryption
+    broken_cryptainer = copy.deepcopy(dict(finished_cryptainer))
+    broken_cryptainer["payload_cipher_layers"][0]["payload_macs"] = None
+    with pytest.raises(SchemaValidationError):
+        decrypt_payload_from_cryptainer(broken_cryptainer, keystore_pool=keystore_pool, allow_unfinished=True)
 
 
 def _get_one_of_two_shards_cryptoconf(signature_trustee=None):

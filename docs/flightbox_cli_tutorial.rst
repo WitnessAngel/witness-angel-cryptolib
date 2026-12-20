@@ -48,7 +48,7 @@ This means that we can directly decrypt the content of this cryptainer:
 
 We can then check that readme.rst and readme.rst.decrypted are well the same.
 
-The command prints the problems listed in its decryption report (``--full-report`` prints all its entries). If this report has errors, e.g. a failed signature check or cryptainer metadata which don't match the copy protected by encryption, the command fails without writing the decrypted content, unless ``--allow-errors`` is given. Private keys protected by a passphrase are unlocked with the ``WA_PASSPHRASE`` environment variable, or with ``--passphrase`` options, which other users of the machine may see.
+The command prints the problems listed in its decryption report (``--full-report`` prints all its entries). If this report has errors, e.g. a failed signature check or cryptainer metadata which don't match the copy protected by encryption, the command fails without writing the decrypted content, unless ``--allow-errors`` is given. Private keys protected by a passphrase are unlocked with the ``WA_PASSPHRASE`` environment variable, or with ``--passphrase`` options, which other users of the machine may see. An unfinished cryptainer, e.g. "readme.rst.crypt.json~" left by an interrupted recording, is only decrypted with ``--allow-unfinished``, on a best-effort basis: its content is then NOT authenticated, and its end may be missing.
 
 .. hint::
 

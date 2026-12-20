@@ -101,6 +101,46 @@ def decrypt_bytestring(
     return plaintext
 
 
+def _decrypt_unfinished_payload_ciphertext(ciphertext: bytes, *, cipher_algo: str, key_dict: dict) -> tuple:
+    """Decrypt, on a best-effort basis, the payload ciphertext of an unfinished cryptainer (an interrupted recording),
+    which has no integrity tag and whose end may be missing.
+
+    Stream and AEAD ciphers decrypt the whole ciphertext, without integrity check. AES_CBC decrypts the whole 16-byte
+    blocks, without removing any padding, since the encryption was interrupted before padding (if the ciphertext is
+    in fact complete, its padding thus stays at the end of the plaintext).
+
+    :return: tuple (plaintext, count of trailing ciphertext bytes discarded)
+    :raises DecryptionError: if decryption fails (e.g. a malformed key)"""
+    cipher_algo = cipher_algo.upper()
+    try:
+        _get_cipher_algo_conf(cipher_algo)  # Checks that the algo exists
+        key = key_dict.get("key")
+        if not isinstance(key, bytes):
+            raise ValueError("Missing or non-bytes key")
+        _check_symmetric_key_length_bytes(len(key))
+        if cipher_algo == "AES_CBC":
+            block_size = _crypto_backend.AES_BLOCK_SIZE
+            usable_length = len(ciphertext) // block_size * block_size
+            discarded_count = len(ciphertext) - usable_length
+            plaintext = b""
+            if usable_length:
+                cipher = _crypto_backend.build_aes_cbc_encrypter(key=key, iv=key_dict["iv"])
+                plaintext = bytes(cipher.decrypt(ciphertext[:usable_length]))
+            return plaintext, discarded_count
+        elif cipher_algo == "AES_EAX":
+            decryption_function = _crypto_backend.decrypt_via_aes_eax
+        elif cipher_algo == "CHACHA20_POLY1305":
+            decryption_function = _crypto_backend.decrypt_via_chacha20_poly1305
+        else:
+            raise ValueError("Not a payload cipher algorithm")
+        plaintext = decryption_function(
+            ciphertext, tag=None, key=key, nonce=key_dict["nonce"], verify_integrity_tags=False
+        )
+        return bytes(plaintext), 0
+    except (ValueError, TypeError, KeyError) as exc:
+        raise DecryptionError("Failed %s decryption of unfinished ciphertext (%s)" % (cipher_algo, exc)) from exc
+
+
 def check_cipherdict_sanity(cipherdict: dict, *, cipher_algo: str):
     """Validate the fields of a cipherdict, as produced by encrypt_bytestring() for the selected algorithm.
 

@@ -434,7 +434,9 @@ def check_cryptainer_metadata_sanity(cryptainer_metadata: Optional[dict]) -> Non
     raise SchemaValidationError("Invalid cryptainer metadata: %s" % error_message)
 
 
-def check_cryptainer_sanity(cryptainer: dict, jsonschema_mode=False, require_inline_payload=True):
+def check_cryptainer_sanity(
+    cryptainer: dict, jsonschema_mode=False, require_inline_payload=True, allow_unfinished=False
+):
     """Validate the format of a cryptainer.
 
     :param jsonschema_mode: If True, the cryptainer must have been loaded as raw json
@@ -442,6 +444,8 @@ def check_cryptainer_sanity(cryptainer: dict, jsonschema_mode=False, require_inl
     :param require_inline_payload: (python mode only) if True (the strict default), the payload ciphertext must be
            present, inline, as bytes. Else it may be absent or offloaded (include_payload_ciphertext=False), and
            unfinished cryptainers (state STARTED) are tolerated. The payload value is never validated nor shown in errors.
+    :param allow_unfinished: (python mode only) if True, unfinished cryptainers (state STARTED, without payload
+           MACs) are tolerated even when the payload ciphertext is required to be inline (recovery decryption).
     """
     if jsonschema_mode:
         _validate_data_tree(data_tree=cryptainer, validation_schema=CRYPTAINER_SCHEMA_JSON)
@@ -481,7 +485,7 @@ def check_cryptainer_sanity(cryptainer: dict, jsonschema_mode=False, require_inl
 
     payload_cipher_layers = cryptainer.get("payload_cipher_layers")
     if (
-        not require_inline_payload
+        (allow_unfinished or not require_inline_payload)
         and cryptainer.get("cryptainer_state") == CRYPTAINER_STATES.STARTED
         and isinstance(payload_cipher_layers, list)
     ):
@@ -495,7 +499,7 @@ def check_cryptainer_sanity(cryptainer: dict, jsonschema_mode=False, require_inl
 
     for payload_cipher_layer_index, payload_cipher_layer in enumerate(cryptainer["payload_cipher_layers"]):
         location = "payload_cipher_layers[%d]" % payload_cipher_layer_index
-        if require_inline_payload or cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED:
+        if (require_inline_payload and not allow_unfinished) or cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED:
             # The payload cipherdict is rebuilt from the ciphertext and these MACs, so their fields must match the algo
             payload_cipher_algo = payload_cipher_layer["payload_cipher_algo"]
             try:
@@ -712,11 +716,15 @@ class ValidatedCryptainer(_ValidatedToken):
     """Cryptainer which was validated by ensure_validated_cryptainer(), or produced by a trusted encryption.
 
     :param inline_payload_checked: whether its payload ciphertext was required to be inline bytes (strict validation)
+    :param unfinished_tolerated: whether unfinished cryptainers were tolerated by a strict validation
     """
 
-    def __init__(self, *args, inline_payload_checked=False, **kwargs):  # No-arg call is needed by python-schema
+    def __init__(
+        self, *args, inline_payload_checked=False, unfinished_tolerated=False, **kwargs
+    ):  # No-arg call is needed by python-schema
         super().__init__(*args, **kwargs)
         self.inline_payload_checked = inline_payload_checked
+        self.unfinished_tolerated = unfinished_tolerated
 
 
 def ensure_validated_cryptoconf(cryptoconf: dict) -> ValidatedCryptoconf:
@@ -732,7 +740,9 @@ def ensure_validated_cryptoconf(cryptoconf: dict) -> ValidatedCryptoconf:
     return ValidatedCryptoconf(copy.deepcopy(cryptoconf))._seal()
 
 
-def ensure_validated_cryptainer(cryptainer: dict, require_inline_payload=True) -> ValidatedCryptainer:
+def ensure_validated_cryptainer(
+    cryptainer: dict, require_inline_payload=True, allow_unfinished=False
+) -> ValidatedCryptainer:
     """Validate a cryptainer, unless it is already a ValidatedCryptainer of sufficient strictness,
     and return a validated snapshot of it.
 
@@ -741,11 +751,19 @@ def ensure_validated_cryptainer(cryptainer: dict, require_inline_payload=True) -
     The result is NOT tamper-proof, and must not be mutated.
 
     :param require_inline_payload: see check_cryptainer_sanity()
+    :param allow_unfinished: see check_cryptainer_sanity()
     """
     if isinstance(cryptainer, ValidatedCryptainer) and (
-        cryptainer.inline_payload_checked or not require_inline_payload
+        not require_inline_payload
+        or (cryptainer.inline_payload_checked and (allow_unfinished or not cryptainer.unfinished_tolerated))
     ):
         cryptainer._assert_unchanged()
         return cryptainer
-    check_cryptainer_sanity(cryptainer, require_inline_payload=require_inline_payload)
-    return ValidatedCryptainer(copy.deepcopy(cryptainer), inline_payload_checked=require_inline_payload)._seal()
+    check_cryptainer_sanity(
+        cryptainer, require_inline_payload=require_inline_payload, allow_unfinished=allow_unfinished
+    )
+    return ValidatedCryptainer(
+        copy.deepcopy(cryptainer),
+        inline_payload_checked=require_inline_payload,
+        unfinished_tolerated=require_inline_payload and allow_unfinished,
+    )._seal()

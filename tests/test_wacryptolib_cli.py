@@ -29,6 +29,7 @@ from wacryptolib.cli import wacryptolib_cli as cli, _short_format_datetime, _ens
 from wacryptolib.cryptainer import (
     DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+    CryptainerEncryptionPipeline,
     CryptainerStorage,
     OperationReport,
     check_cryptoconf_sanity,
@@ -38,6 +39,7 @@ from wacryptolib.exceptions import KeystoreDoesNotExist, ValidationError
 from wacryptolib.keygen import generate_keypair
 from wacryptolib.keystore import (
     FilesystemKeystore,
+    FilesystemKeystorePool,
     generate_keypair_for_storage,
     _get_keystore_metadata_file_path,
     load_keystore_metadata,
@@ -1440,6 +1442,63 @@ def test_cli_decrypt_reports_and_errors(tmp_path):
             )
         assert result.exit_code == 0, result.stderr
         assert decryption_mock.call_args.kwargs["passphrase_mapper"] == {None: ["a b", "c", "from env"]}
+
+
+def test_cli_decrypt_unfinished_cryptainer(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    plaintext = b"A" * 1000 + b"B" * 37
+
+    cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo=payload_cipher_algo,
+                key_cipher_layers=[dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)],
+                payload_ciphertext_signatures=[],
+            )
+            for payload_cipher_algo in ("CHACHA20_POLY1305", "AES_CBC")
+        ]
+    )
+    pipeline = CryptainerEncryptionPipeline(
+        cryptainer_storage / "rec.mp4.crypt.json",
+        cryptoconf=cryptoconf,
+        cryptainer_metadata=None,
+        signature_policy=None,
+        keystore_pool=FilesystemKeystorePool(keystore_pool_path),
+        dump_initial_cryptainer=True,
+    )
+    pipeline.encrypt_chunk(plaintext)
+    pipeline._output_data_stream.flush()  # An interrupted recording
+    pipeline._output_data_stream.close()
+
+    with runner.isolated_filesystem():
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "rec.mp4.crypt.json~", "-o", "rec.mp4"])
+        assert result.exit_code == 1, result.stderr
+        assert "Cryptainer 'rec.mp4.crypt.json~' is unfinished" in result.stderr
+        assert "use --allow-unfinished" in result.stderr
+        assert not pathlib.Path("rec.mp4").exists()
+
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "rec.mp4.crypt.json~", "-o", "rec.mp4", "--allow-unfinished"]
+        )
+        assert result.exit_code == 0, result.stderr
+        assert "Cryptainer is unfinished" in result.stdout  # The ERROR entry of the report
+        assert "Integrity of AES_CBC payload cipher layer not verified" in result.stdout
+        assert "is unfinished: its decrypted content is NOT authenticated" in result.stderr
+        assert pathlib.Path("rec.mp4").read_bytes() == plaintext[:1024]
+
+        # Other errors still need --allow-errors
+        cryptainer_path = cryptainer_storage / "rec.mp4.crypt.json~"
+        cryptainer = load_from_json_bytes(cryptainer_path.read_bytes())
+        cryptainer["cryptainer_metadata"] = {"forged": True}
+        cryptainer_path.write_text(dump_to_json_str(cryptainer))
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "rec.mp4.crypt.json~", "-o", "forged.mp4", "--allow-unfinished"]
+        )
+        assert result.exit_code == 1, result.stderr
+        assert "METADATA_INTEGRITY_ERROR" in result.stdout
+        assert "Decryption report has 2 error(s)" in result.stderr  # One per payload cipher layer
+        assert not pathlib.Path("forged.mp4").exists()
 
 
 def test_cli_decrypt_with_passphrase_protected_authenticator_keys(tmp_path):

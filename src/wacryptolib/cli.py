@@ -44,6 +44,7 @@ from wacryptolib.cryptainer import (
     OperationReport,
     DecryptionErrorType,
     DecryptionErrorCriticity,
+    UNFINISHED_CRYPTAINER_ENTRY_MESSAGE,
     CRYPTAINER_STATES,
     copy_flightbox_file_ciphertext,
     iter_file_blocks,
@@ -1098,12 +1099,16 @@ _DECRYPTION_REPORT_FAILURE_ENTRY_TYPES = (DecryptionErrorType.SIGNATURE_ERROR, D
 _DECRYPTION_REPORT_FAILURE_CRITICITIES = (DecryptionErrorCriticity.ERROR, DecryptionErrorCriticity.CRITICAL)
 
 
-def _get_decryption_report_failure_entries(operation_report: OperationReport) -> list:
+def _get_decryption_report_failure_entries(operation_report: OperationReport, allow_unfinished=False) -> list:
     return [
         entry
         for entry in operation_report.get_all_entries()
-        if entry["entry_criticity"] in _DECRYPTION_REPORT_FAILURE_CRITICITIES
-        or entry["entry_type"] in _DECRYPTION_REPORT_FAILURE_ENTRY_TYPES
+        if (
+            entry["entry_criticity"] in _DECRYPTION_REPORT_FAILURE_CRITICITIES
+            or entry["entry_type"] in _DECRYPTION_REPORT_FAILURE_ENTRY_TYPES
+        )
+        # Accepted by --allow-unfinished
+        and not (allow_unfinished and entry["entry_message"] == UNFINISHED_CRYPTAINER_ENTRY_MESSAGE)
     ]
 
 
@@ -1137,10 +1142,16 @@ def _get_decryption_passphrases(passphrases) -> list:
     is_flag=True,
     help="Write the decrypted content even if the decryption report has errors (e.g. a failed signature check)",
 )
+@click.option(
+    "--allow-unfinished",
+    is_flag=True,
+    help="Decrypt an unfinished cryptainer (name ending with '~', e.g. an interrupted recording) on a best-effort "
+    "basis: its content is NOT authenticated, and its end may be missing or damaged",
+)
 @click.option("--full-report", is_flag=True, help="Print all the entries of the decryption report, not only problems")
 @FORCE_OPTION
 @click.pass_context
-def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, full_report, force):
+def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_unfinished, full_report, force):
     """Turn a cryptainer back into the original media file
 
     Only the private keys of the local keystore, and of the imported keystores of authenticators, are used, with
@@ -1151,6 +1162,10 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, full_r
     The decryption report lists the problems met (all its entries with --full-report). If it has errors, or a
     failed signature or metadata check, the command fails without writing the decrypted content, unless
     --allow-errors is used.
+
+    An unfinished cryptainer (e.g. "video.mp4.crypt.json~", left by an interrupted recording) is refused, unless
+    --allow-unfinished is used: its content is then decrypted without any integrity check, and may be truncated or
+    altered without notice.
 
     An existing output file is not overwritten, unless --force is used.
     """
@@ -1181,8 +1196,17 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, full_r
         cryptainer = cryptainer_storage.load_cryptainer_from_storage(
             cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
         )
+        if cryptainer.get("cryptainer_state") == CRYPTAINER_STATES.STARTED and not allow_unfinished:
+            raise click.ClickException(
+                "Cryptainer '%s' is unfinished (e.g. an interrupted recording), use --allow-unfinished to decrypt "
+                "its content, which is NOT authenticated and may be truncated" % cryptainer_name
+            )
         medium_content, operation_report = decrypt_payload_from_cryptainer(
-            cryptainer, keystore_pool=keystore_pool, passphrase_mapper=passphrase_mapper, operation_report=operation_report
+            cryptainer,
+            keystore_pool=keystore_pool,
+            passphrase_mapper=passphrase_mapper,
+            operation_report=operation_report,
+            allow_unfinished=allow_unfinished,
         )
     except OSError as exc:  # E.g. a missing cryptainer or payload file
         raise click.ClickException("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
@@ -1199,7 +1223,12 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, full_r
     if medium_content is None:
         raise click.ClickException("Content could not be decrypted")
 
-    failure_entries = _get_decryption_report_failure_entries(operation_report)
+    failure_entries = _get_decryption_report_failure_entries(operation_report, allow_unfinished=allow_unfinished)
+    if allow_unfinished and cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED:
+        logger.warning(
+            "Cryptainer '%s' is unfinished: its decrypted content is NOT authenticated, and may be truncated",
+            cryptainer_name,
+        )
     if failure_entries:
         if not allow_errors:
             raise click.ClickException(

@@ -11,8 +11,8 @@ import uuid
 from jsonrpc_requests import JSONRPCError
 from schema import Schema, Or, And
 
-from wacryptolib.cipher import decrypt_bytestring, SUPPORTED_CIPHER_ALGOS
-from wacryptolib.cryptainer import CryptainerBase, CRYPTAINER_TRUSTEE_TYPES, logger, SHARED_SECRET_ALGO_MARKER, get_trustee_id, \
+from wacryptolib.cipher import decrypt_bytestring, SUPPORTED_CIPHER_ALGOS, _decrypt_unfinished_payload_ciphertext
+from wacryptolib.cryptainer import CryptainerBase, CRYPTAINER_STATES, CRYPTAINER_TRUSTEE_TYPES, logger, SHARED_SECRET_ALGO_MARKER, get_trustee_id, \
     get_trustee_proxy, _validate_data_tree, _get_cryptainer_inline_ciphertext_value, get_payload_ciphertext_signatures, \
     ensure_validated_cryptainer, check_key_cipherdict_sanity, get_key_ciphertext_format, load_key_structure_bytes, \
     get_revelation_request_data
@@ -140,6 +140,14 @@ class DecryptionErrorCriticity:  # FIXME rename that
     WARNING = "WARNING"
     ERROR = "ERROR"  # Potentially non-fatal error
     CRITICAL = "CRITICAL"  # Fatal error
+
+
+# Message of the ERROR entry which starts the report of the decryption of an unfinished cryptainer
+UNFINISHED_CRYPTAINER_ENTRY_MESSAGE = (
+    "Cryptainer is unfinished (state STARTED, e.g. an interrupted recording): the decrypted payload is NOT "
+    "authenticated (no MAC tags, digests nor signatures, so its alteration can't be detected), and its end may be "
+    "missing or damaged"
+)
 
 
 OPERATION_REPORT_ENTRY_SCHEMA = Schema(
@@ -435,6 +443,7 @@ class CryptainerDecryptor(CryptainerBase):
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
         operation_report: Optional[OperationReport] = None,
+        allow_unfinished: bool = False,
     ) -> tuple:
         """
         Loop through cryptainer layers, to decipher payload with the right algorithms.
@@ -445,6 +454,11 @@ class CryptainerDecryptor(CryptainerBase):
         :param verify_integrity_tags: whether to check MAC tags of the ciphertext
         :param operation_report: report to which entries are added (e.g. after the findings of the loading of a
             flightbox file), else a new one is created
+        :param allow_unfinished: if True, an unfinished cryptainer (state STARTED, e.g. the savegame of an interrupted
+            recording) is decrypted on a best-effort basis: its layers without MAC tags are decrypted without
+            integrity check (AES_CBC ones on whole blocks, without unpadding), signatures are not checked since they
+            don't exist yet, and the report starts with an ERROR entry (UNFINISHED_CRYPTAINER_ENTRY_MESSAGE), since
+            the payload is unauthenticated and possibly truncated. Else such a cryptainer is refused.
 
         :return: deciphered plaintext and operation report
         :raises SchemaValidationError: if the cryptainer structure is invalid (e.g. empty cipher layers)
@@ -453,11 +467,32 @@ class CryptainerDecryptor(CryptainerBase):
         # network or private key operation. E.g. without this, an empty payload_cipher_layers list would make the
         # inline "ciphertext" be returned as plaintext. Note that this checks structure, NOT authenticity: ciphertext
         # signatures are only reported, so anyone with trustee public keys can still build a valid-looking cryptainer.
-        cryptainer = ensure_validated_cryptainer(cryptainer)
+        if (
+            not allow_unfinished
+            and isinstance(cryptainer, dict)
+            and cryptainer.get("cryptainer_state") == CRYPTAINER_STATES.STARTED
+            and any(
+                isinstance(layer, dict) and layer.get("payload_macs", {}) is None
+                for layer in (cryptainer.get("payload_cipher_layers") or ())
+            )
+        ):
+            raise SchemaValidationError(
+                "Cryptainer is unfinished (state STARTED, without payload MACs, e.g. an interrupted recording), "
+                "use allow_unfinished=True for a best-effort decryption of its unauthenticated payload"
+            )
+        cryptainer = ensure_validated_cryptainer(cryptainer, allow_unfinished=allow_unfinished)
+        is_unfinished = allow_unfinished and cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
 
         predecrypted_symkey_mapper = None
         if operation_report is None:
             operation_report = OperationReport()
+
+        if is_unfinished:
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SYMMETRIC_DECRYPTION_ERROR,
+                entry_criticity=DecryptionErrorCriticity.ERROR,
+                entry_message=UNFINISHED_CRYPTAINER_ENTRY_MESSAGE,
+            )
 
         if revelation_requestor_uid and gateway_urls:
             successful_symkey_decryptions = self._get_successful_symkey_decryptions(
@@ -508,6 +543,7 @@ class CryptainerDecryptor(CryptainerBase):
                     cryptainer_metadata=cryptainer_metadata,
                     operation_report=operation_report,
                     predecrypted_symkey_mapper=predecrypted_symkey_mapper,
+                    is_unfinished=is_unfinished,
                 )
                 if payload_current is None:
                     """TODO PUT BACK LATER
@@ -519,7 +555,7 @@ class CryptainerDecryptor(CryptainerBase):
                     """
                     break
 
-        if payload_current is not None:
+        if payload_current is not None and not is_unfinished:  # Unfinished cryptainers have no signature values
             for signature_conf in cryptainer.get("payload_plaintext_signatures", ()):
                 self._verify_payload_signature(  # Should NOT raise for now, just report errors!
                     default_keychain_uid=default_keychain_uid,
@@ -539,11 +575,13 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict],
+        is_unfinished: bool = False,
     ) -> Optional[bytes]:
         assert isinstance(payload_ciphertext, bytes), type(payload_ciphertext)
         payload_cipher_algo = payload_cipher_layer["payload_cipher_algo"]
 
-        for signature_conf in get_payload_ciphertext_signatures(payload_cipher_layer):
+        # Unfinished cryptainers have no signature values
+        for signature_conf in () if is_unfinished else get_payload_ciphertext_signatures(payload_cipher_layer):
             self._verify_payload_signature(  # Should NOT raise for now, just report errors!
                 default_keychain_uid=default_keychain_uid,
                 payload=payload_ciphertext,
@@ -571,10 +609,7 @@ class CryptainerDecryptor(CryptainerBase):
         if key_bytes is not None:
             assert isinstance(key_bytes, bytes), type(key_bytes)
 
-            payload_macs = payload_cipher_layer[
-                "payload_macs"
-            ]  # FIXME handle and test if it's None: missing integrity tags due to unfinished container!!
-            payload_cipherdict = dict(ciphertext=payload_ciphertext, **payload_macs)
+            payload_macs = payload_cipher_layer["payload_macs"]  # None only for unfinished cryptainers
             try:
                 symkey = _load_untrusted_document_bytes(
                     key_bytes,
@@ -582,12 +617,33 @@ class CryptainerDecryptor(CryptainerBase):
                     description="%s symkey" % payload_cipher_algo,
                     sanity_check=lambda key_dict: check_symkey_dict_sanity(key_dict, cipher_algo=payload_cipher_algo),
                 )
-                payload_cleartext = decrypt_bytestring(
-                    cipherdict=payload_cipherdict,
-                    key_dict=symkey,
-                    cipher_algo=payload_cipher_algo,
-                    verify_integrity_tags=verify_integrity_tags,
-                )
+                if payload_macs is None:
+                    assert is_unfinished  # Else refused by validation
+                    payload_cleartext, discarded_count = _decrypt_unfinished_payload_ciphertext(
+                        payload_ciphertext, cipher_algo=payload_cipher_algo, key_dict=symkey
+                    )
+                    unfinished_message = (
+                        "Integrity of %s payload cipher layer not verified (no MAC tag, unfinished cryptainer)"
+                        % payload_cipher_algo
+                    )
+                    if payload_cipher_algo == "AES_CBC":
+                        unfinished_message += (
+                            ", %d trailing ciphertext byte(s) of an incomplete block discarded, and no padding removed "
+                            "(the plaintext ends with padding bytes if the ciphertext was in fact complete)"
+                            % discarded_count
+                        )
+                    operation_report.add_entry(
+                        entry_type=DecryptionErrorType.SYMMETRIC_DECRYPTION_ERROR,
+                        entry_criticity=DecryptionErrorCriticity.WARNING,
+                        entry_message=unfinished_message,
+                    )
+                else:
+                    payload_cleartext = decrypt_bytestring(
+                        cipherdict=dict(ciphertext=payload_ciphertext, **payload_macs),
+                        key_dict=symkey,
+                        cipher_algo=payload_cipher_algo,
+                        verify_integrity_tags=verify_integrity_tags,
+                    )
                 assert isinstance(payload_cleartext, bytes), type(payload_cleartext)  # Now decrypted
 
             except DecryptionIntegrityError as exc:

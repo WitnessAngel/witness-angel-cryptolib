@@ -114,6 +114,7 @@ def decrypt_payload_from_cryptainer(
     gateway_urls: Optional[list] = None,
     revelation_requestor_uid: Optional[uuid.UUID] = None,
     operation_report=None,
+    allow_unfinished: bool = False,
 ) -> tuple:
     """Decrypt a cryptainer with the help of third-parties.
 
@@ -122,6 +123,8 @@ def decrypt_payload_from_cryptainer(
     :param passphrase_mapper: optional dict mapping trustee IDs to their lists of passphrases
     :param verify_integrity_tags: whether to check MAC tags of the ciphertext
     :param operation_report: optional OperationReport to which entries are added, else a new one is created
+    :param allow_unfinished: whether to decrypt an unfinished cryptainer (state STARTED) on a best-effort basis,
+        see CryptainerDecryptor.decrypt_payload()
 
     :return: tuple (data)
     """
@@ -132,6 +135,7 @@ def decrypt_payload_from_cryptainer(
         gateway_urls=gateway_urls,
         revelation_requestor_uid=revelation_requestor_uid,
         operation_report=operation_report,
+        allow_unfinished=allow_unfinished,
     )
     return data, operation_report
 

@@ -137,7 +137,8 @@ class ReadonlyCryptainerStorage:
         Return the encrypted cryptainer dict for `cryptainer_name_or_idx` (which must be in `list_cryptainer_names()`,
         or an index suitable for this sorted list).
 
-        Only FINISHED cryptainers are expected to be loaded.
+        Integer indexes only reach FINISHED cryptainers, but an unfinished one (its name ending with "~") can be
+        loaded by its name, e.g. for a best-effort decryption with `allow_unfinished=True`.
 
         The findings of the loading of a flightbox file are always logged, and added to `operation_report` if given.
         """
@@ -167,11 +168,15 @@ class ReadonlyCryptainerStorage:
         verify_integrity_tags: bool = True,
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
+        allow_unfinished: bool = False,
     ) -> tuple:
         """
         Return the decrypted content of the cryptainer `cryptainer_name_or_idx` (which must be in `list_cryptainer_names()`,
         or an index suitable for this sorted list), and the operation report, which starts with the findings of the
         loading of a flightbox file, if any.
+
+        With `allow_unfinished=True`, an unfinished cryptainer (state STARTED, given by its name ending with "~") is
+        decrypted on a best-effort basis, see CryptainerDecryptor.decrypt_payload().
         """
         logger.info("Decrypting cryptainer %r from storage", cryptainer_name_or_idx)
 
@@ -180,13 +185,16 @@ class ReadonlyCryptainerStorage:
             cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report=loading_report
         )
 
-        # Called without report, so that overrides of this method (in applications) keep their signature
+        # Called without report, and with allow_unfinished only if set, so that overrides of this method (in
+        # applications) keep their signature
+        extra_kwargs = dict(allow_unfinished=True) if allow_unfinished else {}
         medium_content, operation_report = self._decrypt_payload_from_cryptainer(
             cryptainer,
             passphrase_mapper=passphrase_mapper,
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
+            **extra_kwargs,
         )
         if len(loading_report) and isinstance(operation_report, OperationReport):
             loading_report.add_entries_of_report(operation_report)  # After the findings of the loading
@@ -204,6 +212,7 @@ class ReadonlyCryptainerStorage:
         verify_integrity_tags: bool,
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
+        allow_unfinished: bool = False,
     ) -> tuple:
         return decrypt_payload_from_cryptainer(
             cryptainer,
@@ -212,6 +221,7 @@ class ReadonlyCryptainerStorage:
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
+            allow_unfinished=allow_unfinished,
         )  # Will fail if authorizations are not OK
 
     def check_cryptainer_sanity(self, cryptainer_name_or_idx):

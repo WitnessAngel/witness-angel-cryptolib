@@ -1,6 +1,18 @@
 # Decrypting unfinished cryptainers, and warning about their limitations
 
 Date: 2026-11-15. Status: audit, no code changed.
+
+Update of 2026-12-20: option (B) of section 5 is implemented, following review finding CPY3-4.
+`decrypt_payload()`, `decrypt_payload_from_cryptainer()` and `decrypt_cryptainer_from_storage()`
+take `allow_unfinished=True`, and `cryptainer decrypt` takes `--allow-unfinished`. Without it,
+an unfinished cryptainer is refused with an explicit error. With it, the report starts with an
+ERROR entry (`UNFINISHED_CRYPTAINER_ENTRY_MESSAGE`, type SYMMETRIC_DECRYPTION_ERROR, so no new
+entry type), followed by one WARNING entry per payload cipher layer without MAC. Signatures are
+not checked. AES_CBC layers decrypt their whole blocks without unpadding. Validation got an
+`allow_unfinished` flag, separate from `require_inline_payload`. Still open: section 6 (the
+shared payload of `foo.crypt` and a stale `foo.crypt~`, and writer flush/fsync), integer
+indexes (they still reach only finished cryptainers), and decision 3 of the review (keeping the
+savegame and partial payload when a pipeline fails).
 Scope: how to decrypt "unfinished" cryptainers (state `STARTED`, left behind
 when a recording stops before `finalize()`: crash, power loss, destroyed
 device), and how to tell users what such a decryption can and cannot

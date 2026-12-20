@@ -463,6 +463,14 @@ Development
   traceback; only the problems of the decryption report are printed, all its entries with the new `--full-report`
   flag; an empty payload gives an empty file instead of an error; passphrase-protected private keys are unlocked with
   the new repeatable `--passphrase` option and the `WA_PASSPHRASE` environment variable, which were never used before
+* Unfinished cryptainers (state STARTED, e.g. the `~` savegame of an interrupted recording) can be decrypted on a
+  best-effort basis with the new `allow_unfinished=True` argument of `CryptainerDecryptor.decrypt_payload()`,
+  `decrypt_payload_from_cryptainer()` and `decrypt_cryptainer_from_storage()`, and the new `--allow-unfinished` flag
+  of CLI `cryptainer decrypt`: layers without MAC tags are decrypted without integrity check (AES_CBC ones on their
+  whole blocks, without unpadding), signatures are not checked, and the report starts with an ERROR entry
+  (`UNFINISHED_CRYPTAINER_ENTRY_MESSAGE`) followed by a WARNING per such layer; without it, such cryptainers are
+  refused with an explicit error instead of an obscure schema error; `check_cryptainer_sanity()` and
+  `ensure_validated_cryptainer()` get the matching `allow_unfinished` flag
 
 
 

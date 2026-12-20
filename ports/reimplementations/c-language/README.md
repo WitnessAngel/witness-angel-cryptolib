@@ -127,12 +127,17 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
     FILE *payload_file = NULL;
     FILE *cryptainer_file = NULL;
     wa_status_t status = WA_STATUS_OK;
+    int path_length;
 
-    if (strlen(basename) + strlen(suffix) >= sizeof(cryptainer_path)) {
+    /* A path that does not fit is refused (and payload_path always has room for the suffix) */
+    path_length = snprintf(cryptainer_path, sizeof(cryptainer_path), "%s%s", basename, suffix);
+    if (path_length < 0 || (size_t)path_length >= sizeof(cryptainer_path)) {
         return -1;
     }
-    snprintf(cryptainer_path, sizeof(cryptainer_path), "%s%s", basename, suffix);
-    snprintf(payload_path, sizeof(payload_path), "%s%s", cryptainer_path, WA_OFFLOADED_PAYLOAD_SUFFIX);
+    path_length = snprintf(payload_path, sizeof(payload_path), "%s%s", cryptainer_path, WA_OFFLOADED_PAYLOAD_SUFFIX);
+    if (path_length < 0 || (size_t)path_length >= sizeof(payload_path)) {
+        return -1;
+    }
 
     /* Load and validate the device profile (in a real device, once at startup) */
     status = wa_device_profile_load_from_cbor(profile_cbor, profile_length, hooks, &profile, error_location,

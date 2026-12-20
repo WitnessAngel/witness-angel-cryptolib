@@ -138,7 +138,7 @@ impl AesCmac {
     }
 
     /// The MAC. The context, not to be used again, is borrowed rather than consumed: moved out of its place, it would
-    /// leave a copy of its subkeys there that no Drop wipes.
+    /// leave a copy of its subkeys there that no Drop wipes. The caller may wipe it at once with [`Self::wipe`].
     pub(crate) fn finish<A: Aes256Encryptor>(&mut self, aes: &mut A) -> Result<[u8; AES_CMAC_SIZE]> {
         // The subkey is borrowed, not copied, and the final block is built in place, so that both are wiped with
         // the context
@@ -155,12 +155,19 @@ impl AesCmac {
         }
         process_blocks(aes, &mut self.chaining_value, &self.pending_block).map(|()| self.chaining_value)
     }
+
+    /// Wipe the whole context, subkeys included, where it is.
+    pub(crate) fn wipe(&mut self) {
+        self.chaining_value.zeroize();
+        self.subkeys.subkey_1.zeroize();
+        self.subkeys.subkey_2.zeroize();
+        self.pending_block.zeroize();
+        self.pending_length = 0;
+    }
 }
 
 impl Drop for AesCmac {
     fn drop(&mut self) {
-        self.chaining_value.zeroize();
-        self.pending_block.zeroize();
-        self.pending_length = 0;
+        self.wipe();
     }
 }

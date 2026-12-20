@@ -7,6 +7,9 @@
 //! cipherdicts (symmetric key layers), the latter running the former, so both give exactly the same ciphertext
 //! and tag.
 
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 use zeroize::Zeroize;
 
 use crate::crypto_backend::{
@@ -35,11 +38,27 @@ impl<A: Aes256Encryptor> Drop for AesCbcStream<A> {
     }
 }
 
+/// A cipher state in a heap block of its own, of its exact size. An enum or an `Option` holding the state itself would
+/// have unused bytes (those of a larger variant, or of a `None`), which a move may copy from the stack, with the
+/// secrets that other states left there, into a place that no Drop wipes.
+type BoxedState<T> = Box<[T; 1]>;
+
+/// `Box::new`, with an error rather than an abort when out of memory.
+fn try_boxed<T>(state: T) -> Result<BoxedState<T>> {
+    let mut states = Vec::new();
+    states.try_reserve_exact(1).map_err(|_| ErrorKind::OutOfMemory)?;
+    states.push(state);
+    states.try_into().map_err(|_| ErrorKind::InternalError.into())
+}
+
 pub(crate) enum SymmetricCipherStream<B: CryptoBackend> {
-    AesCbc(AesCbcStream<B::Aes256>),
-    AesEax(AesEaxEncryption<B::Aes256>),
-    /// `None` once finished
-    ChaCha20Poly1305(Option<B::ChaCha20Poly1305>),
+    AesCbc(BoxedState<AesCbcStream<B::Aes256>>),
+    AesEax(BoxedState<AesEaxEncryption<B::Aes256>>),
+    ChaCha20Poly1305 {
+        /// One of a zero key once finished
+        encryptor: BoxedState<B::ChaCha20Poly1305>,
+        is_finished: bool,
+    },
 }
 
 impl<B: CryptoBackend> SymmetricCipherStream<B> {
@@ -50,27 +69,26 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
                     .iv_or_nonce()
                     .try_into()
                     .map_err(|_| Error::new(ErrorKind::InvalidArgument))?;
-                Ok(Self::AesCbc(AesCbcStream {
+                Ok(Self::AesCbc(try_boxed(AesCbcStream {
                     aes: B::Aes256::new(&symkey.key)?,
                     chaining_value,
                     pending_block: [0; AES_BLOCK_SIZE],
                     pending_length: 0,
-                }))
+                })?))
             }
-            SymmetricCipherAlgo::AesEax => Ok(Self::AesEax(AesEaxEncryption::start(
+            SymmetricCipherAlgo::AesEax => Ok(Self::AesEax(try_boxed(AesEaxEncryption::start(
                 &symkey.key,
                 symkey.iv_or_nonce(),
-            )?)),
+            )?)?)),
             SymmetricCipherAlgo::ChaCha20Poly1305 => {
                 let nonce: [u8; CHACHA20_POLY1305_NONCE_SIZE] = symkey
                     .iv_or_nonce()
                     .try_into()
                     .map_err(|_| Error::new(ErrorKind::InvalidArgument))?;
-                Ok(Self::ChaCha20Poly1305(Some(B::ChaCha20Poly1305::new(
-                    &symkey.key,
-                    &nonce,
-                    &[],
-                )?)))
+                Ok(Self::ChaCha20Poly1305 {
+                    encryptor: try_boxed(B::ChaCha20Poly1305::new(&symkey.key, &nonce, &[])?)?,
+                    is_finished: false,
+                })
             }
         }
     }
@@ -79,18 +97,18 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
     /// written: as many as the input for AES_EAX and CHACHA20_POLY1305, whole blocks for AES_CBC.
     pub(crate) fn encrypt(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize> {
         match self {
-            Self::AesCbc(stream) => stream.encrypt(input, output),
-            Self::AesEax(encryption) => {
+            Self::AesCbc(state) => state[0].encrypt(input, output),
+            Self::AesEax(state) => {
                 let output = output.get_mut(..input.len()).ok_or(ErrorKind::InternalError)?;
-                encryption.update(input, output)?;
+                state[0].update(input, output)?;
                 Ok(input.len())
             }
-            Self::ChaCha20Poly1305(encryptor) => {
+            Self::ChaCha20Poly1305 { encryptor, is_finished } => {
+                if *is_finished {
+                    return Err(Error::new(ErrorKind::WrongState));
+                }
                 let output = output.get_mut(..input.len()).ok_or(ErrorKind::InternalError)?;
-                encryptor
-                    .as_mut()
-                    .ok_or(ErrorKind::WrongState)?
-                    .encrypt(input, output)?;
+                encryptor[0].encrypt(input, output)?;
                 Ok(input.len())
             }
         }
@@ -103,7 +121,8 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
         final_output: &mut [u8; AES_BLOCK_SIZE],
     ) -> Result<(usize, Option<[u8; AEAD_TAG_SIZE]>)> {
         match self {
-            Self::AesCbc(stream) => {
+            Self::AesCbc(state) => {
+                let [stream] = &mut **state;
                 pkcs7_pad_final_block(&mut stream.pending_block, stream.pending_length);
                 // Borrowed in place, not copied: the block holds plaintext
                 let result =
@@ -114,19 +133,20 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
                 stream.pending_length = 0;
                 result.map(|()| (AES_BLOCK_SIZE, None))
             }
-            Self::AesEax(encryption) => Ok((0, Some(encryption.finish()?))),
-            Self::ChaCha20Poly1305(slot) => {
-                let encryptor = slot.as_mut().ok_or(ErrorKind::WrongState)?;
+            Self::AesEax(state) => Ok((0, Some(state[0].finish()?))),
+            Self::ChaCha20Poly1305 { encryptor, is_finished } => {
+                if *is_finished {
+                    return Err(Error::new(ErrorKind::WrongState));
+                }
+                *is_finished = true;
                 // The backend consumes the encryptor, and a value moved out leaves its bytes behind, key included,
-                // where no Drop wipes them: an encryptor of a zero key is written over them, rather than
-                // Option::take(), which may write no more than the discriminant
+                // where no Drop wipes them: an encryptor of a zero key is written over them
                 let keyless_encryptor = B::ChaCha20Poly1305::new(
                     &[0; CHACHA20_POLY1305_KEY_SIZE],
                     &[0; CHACHA20_POLY1305_NONCE_SIZE],
                     &[],
                 )?;
-                let finishing_encryptor = core::mem::replace(encryptor, keyless_encryptor);
-                *slot = None;
+                let finishing_encryptor = core::mem::replace(&mut encryptor[0], keyless_encryptor);
                 Ok((0, Some(finishing_encryptor.finish()?)))
             }
         }

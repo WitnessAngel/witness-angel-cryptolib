@@ -9,7 +9,7 @@
 use zeroize::Zeroize;
 
 use crate::crypto_backend::{AEAD_TAG_SIZE, AES_256_KEY_SIZE, AES_BLOCK_SIZE, Aes256Encryptor};
-use crate::error::Result;
+use crate::error::{ErrorKind, Result};
 use crate::primitives::aes_cmac_omac1::{AES_CMAC_SIZE, AesCmac, AesCmacSubkeys};
 
 /// OMAC^t of a whole message.
@@ -32,8 +32,10 @@ pub(crate) struct AesEaxEncryption<A: Aes256Encryptor> {
     keystream_used_length: usize,
     /// OMAC0(nonce) xor OMAC1(empty header)
     nonce_and_header_omacs: [u8; AES_CMAC_SIZE],
-    /// `None` once finished
-    ciphertext_omac: Option<AesCmac>,
+    /// Wiped once finished. Not an `Option` set to `None` then: that assignment may copy unused bytes from the stack,
+    /// with the secrets they hold there, into a place that no Drop wipes
+    ciphertext_omac: AesCmac,
+    is_finished: bool,
 }
 
 impl<A: Aes256Encryptor> AesEaxEncryption<A> {
@@ -57,12 +59,16 @@ impl<A: Aes256Encryptor> AesEaxEncryption<A> {
             keystream_block: [0; AES_BLOCK_SIZE],
             keystream_used_length: AES_BLOCK_SIZE,
             nonce_and_header_omacs,
-            ciphertext_omac: Some(ciphertext_omac),
+            ciphertext_omac,
+            is_finished: false,
         })
     }
 
     /// Encrypt `input` into `output`, of the same length (any length).
     pub(crate) fn update(&mut self, input: &[u8], output: &mut [u8]) -> Result<()> {
+        if self.is_finished {
+            return Err(ErrorKind::WrongState.into());
+        }
         let length = input.len().min(output.len());
         let mut offset = 0;
         // Rest of the previous keystream block
@@ -95,19 +101,16 @@ impl<A: Aes256Encryptor> AesEaxEncryption<A> {
                 offset += 1;
             }
         }
-        match self.ciphertext_omac.as_mut() {
-            Some(ciphertext_omac) => ciphertext_omac.update(&mut self.aes, &output[..length]),
-            None => Err(crate::error::ErrorKind::WrongState.into()),
-        }
+        self.ciphertext_omac.update(&mut self.aes, &output[..length])
     }
 
     pub(crate) fn finish(&mut self) -> Result<[u8; AEAD_TAG_SIZE]> {
-        let ciphertext_omac = self
-            .ciphertext_omac
-            .as_mut()
-            .ok_or(crate::error::ErrorKind::WrongState)?;
-        let result = ciphertext_omac.finish(&mut self.aes);
-        self.ciphertext_omac = None; // Dropped in place, hence wiped, which Option::take() would not do
+        if self.is_finished {
+            return Err(ErrorKind::WrongState.into());
+        }
+        self.is_finished = true;
+        let result = self.ciphertext_omac.finish(&mut self.aes);
+        self.ciphertext_omac.wipe();
         let mut tag = result?;
         for (tag_byte, omac_byte) in tag.iter_mut().zip(self.nonce_and_header_omacs.iter()) {
             *tag_byte ^= omac_byte;

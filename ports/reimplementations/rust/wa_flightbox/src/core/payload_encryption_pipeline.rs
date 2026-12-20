@@ -28,8 +28,9 @@ pub(crate) const DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE: usize = 4096;
 
 struct PipelineNode<B: CryptoBackend> {
     stream: SymmetricCipherStream<B>,
-    /// Set at finalization, `None` for AES_CBC
-    tag: Option<[u8; AEAD_TAG_SIZE]>,
+    /// Set at finalization, except for AES_CBC. Not an `Option`, whose `None` may hold secrets copied from the stack
+    tag: [u8; AEAD_TAG_SIZE],
+    has_tag: bool,
 }
 
 pub(crate) struct PayloadEncryptionPipeline<B: CryptoBackend> {
@@ -67,7 +68,8 @@ impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
         for payload_symkey in payload_symkeys {
             nodes.push(PipelineNode {
                 stream: SymmetricCipherStream::start(payload_symkey)?,
-                tag: None,
+                tag: [0; AEAD_TAG_SIZE],
+                has_tag: false,
             });
         }
         Ok(Self {
@@ -123,7 +125,10 @@ impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
             }
             let mut final_block = [0u8; AES_BLOCK_SIZE];
             let (final_length, tag) = node.stream.finish(&mut final_block)?;
-            node.tag = tag;
+            if let Some(tag) = tag {
+                node.tag = tag;
+                node.has_tag = true;
+            }
             let total_length = output_length
                 .checked_add(final_length)
                 .ok_or(ErrorKind::InternalError)?;
@@ -146,6 +151,6 @@ impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
 
     /// The tags of the nodes after finalization, in layer order (`None` for AES_CBC).
     pub(crate) fn tags(&self) -> impl ExactSizeIterator<Item = Option<&[u8; AEAD_TAG_SIZE]>> {
-        self.nodes.iter().map(|node| node.tag.as_ref())
+        self.nodes.iter().map(|node| node.has_tag.then_some(&node.tag))
     }
 }

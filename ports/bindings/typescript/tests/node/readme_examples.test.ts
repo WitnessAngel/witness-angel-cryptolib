@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     CryptainerEncryptor,
+    CryptainerMetadata,
     DeviceProfile,
     FlightboxError,
     FlightboxUuid,
@@ -22,7 +23,7 @@ import {
     type MetadataValue,
 } from "#flightbox-test-build";
 import { createEncryptionStream } from "#flightbox-test-build/web-streams";
-import { encryptFileToCryptainer } from "#flightbox-test-build/node";
+import { encryptToFiles } from "#flightbox-test-build/node";
 import { decodeBase64, generatedPayload, goldenProfile, splitPayload, SINGLE_LAYER_PROFILE, TEST_PROFILES } from "../shared/helpers.ts";
 
 const README_PATH = fileURLToPath(new URL("../../README.md", import.meta.url));
@@ -49,14 +50,14 @@ describe("the README samples", () => {
         // example:begin chunked
         await initFlightbox();
         const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
-        const encryptor = CryptainerEncryptor.create(profile, { documentFormat: "cbor", ciphertextLocation: "offloaded" });
+        const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, { documentFormat: "cbor" });
         profile.close(); // the encryptor keeps what it needs
 
         const payloadCiphertext: Uint8Array[] = [];
         for (const chunk of chunks) {
             payloadCiphertext.push(encryptor.encryptChunk(chunk)); // may be empty, never held back beyond a block
         }
-        const finished = encryptor.finalize();
+        const finished = encryptor.finalizeCryptainer();
         encryptor.close();
         payloadCiphertext.push(finished.remainingPayloadCiphertext);
 
@@ -66,7 +67,7 @@ describe("the README samples", () => {
         expect(cryptainerName).toBe("recording.crypt.cbor");
         expect(payloadName).toBe("recording.crypt.cbor.payload");
         expect(payloadCiphertext.reduce((total, part) => total + part.length, 0)).toBeGreaterThan(100_000);
-        expect(finished.cryptainer.length).toBeGreaterThan(0);
+        expect(finished.document.length).toBeGreaterThan(0);
     });
 
     it("files", async () => {
@@ -75,12 +76,13 @@ describe("the README samples", () => {
         await initFlightbox();
         const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
         try {
-            const files = await encryptFileToCryptainer({
+            const files = await encryptToFiles({
                 profile,
                 inputPath,
                 outputDirectory,
                 basename: "recording.bin",
-                options: { documentFormat: "cbor", ciphertextLocation: "offloaded" },
+                offloaded: true,
+                options: { documentFormat: "cbor" },
             });
             console.log(files.cryptainerPath, files.payloadPath); // .../recording.bin.crypt.cbor and its .payload
         } finally {
@@ -100,14 +102,14 @@ describe("the README samples", () => {
         await initFlightbox();
         const profile = DeviceProfile.load(profileBytes);
         const { stream, result } = createEncryptionStream(
-            CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" }),
+            CryptainerEncryptor.createOffloaded(profile),
         );
         profile.close();
         await source.pipeThrough(stream).pipeTo(destination); // payload ciphertext chunks to the destination
-        const { cryptainer, cryptainerSuffix } = await result; // the adapter has closed the encryptor
+        const { document, cryptainerSuffix } = await result; // the adapter has closed the encryptor
         // example:end
         expect(cryptainerSuffix).toBe(".crypt.json");
-        expect(cryptainer.length).toBeGreaterThan(0);
+        expect(document.length).toBeGreaterThan(0);
         expect(received.reduce((total, part) => total + part.length, 0)).toBeGreaterThan(200_000);
     });
 
@@ -121,9 +123,9 @@ describe("the README samples", () => {
             ["serial", 2n ** 40n], // safe integers as number, the signed 64-bit range as bigint
             ["thumbnail", new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
         ]);
-        const encryptor = CryptainerEncryptor.create(profile, { metadata });
+        const encryptor = CryptainerEncryptor.createInline(profile, CryptainerMetadata.of(metadata));
         // example:end
-        expect(encryptor.finalize().cryptainer.length).toBeGreaterThan(0);
+        expect(encryptor.finalizeCryptainer().document.length).toBeGreaterThan(0);
         encryptor.close();
         profile.close();
     });

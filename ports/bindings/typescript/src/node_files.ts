@@ -13,15 +13,21 @@
 
 import type { FileHandle } from "node:fs/promises";
 
-import { CryptainerEncryptor, type DeviceProfile, type FinishedCryptainer } from "./api.js";
+import { CryptainerEncryptor, checkCreation, type DeviceProfile, type FinishedCryptainer } from "./api.js";
 import { FlightboxError, invalidArgument } from "./errors.js";
-import { checkOptions, type EncryptorOptions } from "./options.js";
+import { cryptainerFileName, normalizeCryptainerBasename } from "./file_names.js";
+import type { CryptainerMetadata } from "./metadata.js";
+import type { EncryptorOptions } from "./options.js";
 import { OFFLOADED_PAYLOAD_SUFFIX } from "./runtime.js";
 
-/** What {@link encryptFileToCryptainer} takes. */
-export interface EncryptFileParameters {
+export { cryptainerFileName, normalizeCryptainerBasename };
+
+/** What {@link encryptToFiles} takes. */
+export interface EncryptToFilesParameters {
     /** The device profile. */
     profile: DeviceProfile;
+    /** The cryptainer metadata, none by default. */
+    metadata?: CryptainerMetadata;
     /** The payload file to read; exclusive with `input`. */
     inputPath?: string;
     /** The payload as chunks; exclusive with `inputPath`. */
@@ -30,13 +36,15 @@ export interface EncryptFileParameters {
     outputDirectory: string;
     /** The file name without suffix; a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any case, is dropped. */
     basename: string;
-    /** The encryptor options, inline by default as for {@link CryptainerEncryptor.create}. */
+    /** True to write the payload ciphertext to a payload file of its own (`<cryptainer file>.payload`); false by default. */
+    offloaded?: boolean;
+    /** The encryptor options. */
     options?: EncryptorOptions;
     /** The size of the reads of `inputPath`, 1 MiB by default. */
     readChunkSize?: number;
 }
 
-/** The files written by {@link encryptFileToCryptainer}. */
+/** The files written by {@link encryptToFiles}. */
 export interface EncryptedFiles {
     /** The cryptainer file. */
     cryptainerPath: string;
@@ -46,13 +54,7 @@ export interface EncryptedFiles {
     finished: FinishedCryptainer;
 }
 
-const CRYPTAINER_SUFFIX_PATTERN = /\.crypt(?:\.json|\.cbor)?$/i;
 const DEFAULT_READ_CHUNK_SIZE = 1024 * 1024;
-
-/** The basename without its cryptainer suffix, in any letter case. */
-export function normalizeCryptainerBasename(basename: string): string {
-    return basename.replace(CRYPTAINER_SUFFIX_PATTERN, "");
-}
 
 function sinkFailure(path: string, cause: unknown): FlightboxError {
     return new FlightboxError("SINK_WRITE_FAILURE", { detail: `cannot write ${path}`, cause });
@@ -79,14 +81,15 @@ async function writeAll(handle: FileHandle, bytes: Uint8Array): Promise<void> {
 
 /**
  * Encrypt a payload file, or chunks, into a cryptainer file of `outputDirectory`, and its payload file when
- * offloaded. Existing files are never overwritten: an existing output is refused before anything is encrypted.
- * Errors: the invalid-argument error for the parameters and for a payload that cannot be read (the read error as
- * `cause`), the sink write failure for the files (the file system error as `cause`), and those of the encryptor.
+ * offloaded. Existing files are never overwritten: an existing output is refused before anything is encrypted, with
+ * the sink write failure whose `cause` has the code `EEXIST`, the file being left unchanged. Errors: the
+ * invalid-argument error for the parameters and for a payload that cannot be read (the read error as `cause`), the
+ * sink write failure for the files (the file system error as `cause`), and those of the encryptor.
  */
-export async function encryptFileToCryptainer(parameters: EncryptFileParameters): Promise<EncryptedFiles> {
+export async function encryptToFiles(parameters: EncryptToFilesParameters): Promise<EncryptedFiles> {
     // The parameters and the options are read once, before the first await: the file names, the payload file and
     // the encryptor all follow that reading, whatever the caller changes afterwards (review of 2026-11-23)
-    const { profile, inputPath, input, outputDirectory, basename } = parameters;
+    const { profile, metadata, inputPath, input, outputDirectory, basename, offloaded } = parameters;
     if ((inputPath === undefined) === (input === undefined)) {
         throw invalidArgument("inputPath", "exactly one of inputPath and input is expected");
     }
@@ -104,14 +107,17 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
     if (!Number.isSafeInteger(readChunkSize) || readChunkSize < 1) {
         throw invalidArgument("readChunkSize", "a positive integer is expected");
     }
-    const options = checkOptions(parameters.options);
+    if (offloaded !== undefined && typeof offloaded !== "boolean") {
+        throw invalidArgument("offloaded", "a boolean is expected");
+    }
+    const creation = checkCreation(profile, metadata, parameters.options);
     const [fs, path] = await Promise.all([import("node:fs/promises"), import("node:path")]);
     if (path.sep === "\\" && stem.includes(":")) {
         // On Windows, `name:stream` would write an alternate data stream of a file `name`, not a file of its own
         throw invalidArgument("basename", "a file name without a colon is expected on Windows");
     }
-    const cryptainerPath = path.join(outputDirectory, `${stem}.crypt.${options.documentFormat}`);
-    const payloadPath = options.offloaded ? cryptainerPath + OFFLOADED_PAYLOAD_SUFFIX : null;
+    const cryptainerPath = path.join(outputDirectory, cryptainerFileName(stem, creation.options.documentFormat));
+    const payloadPath = offloaded === true ? cryptainerPath + OFFLOADED_PAYLOAD_SUFFIX : null;
 
     for (const outputPath of payloadPath === null ? [cryptainerPath] : [payloadPath, cryptainerPath]) {
         const existing = await fs.lstat(outputPath).catch(() => undefined);
@@ -171,7 +177,7 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
             source = input as AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
         }
 
-        encryptor = CryptainerEncryptor.createWithCheckedOptions(profile, options);
+        encryptor = CryptainerEncryptor.createChecked(creation, offloaded === true);
         const payloadHandle = payloadPath === null ? undefined : await openNew(payloadPath);
         iterator = Symbol.asyncIterator in source
             ? (source as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]()
@@ -196,7 +202,7 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
                 await writeTo(payloadHandle, payloadPath, output);
             }
         }
-        const finished = encryptor.finalize();
+        const finished = encryptor.finalizeCryptainer();
         encryptor.close();
         encryptor = undefined;
         if (payloadHandle !== undefined && payloadPath !== null) {
@@ -204,7 +210,7 @@ export async function encryptFileToCryptainer(parameters: EncryptFileParameters)
             await syncAndClose(payloadHandle, payloadPath);
         }
         const cryptainerHandle = await openNew(cryptainerPath);
-        await writeTo(cryptainerHandle, cryptainerPath, finished.cryptainer);
+        await writeTo(cryptainerHandle, cryptainerPath, finished.document);
         await syncAndClose(cryptainerHandle, cryptainerPath);
         for (const handle of handles.splice(0)) {
             await handle.close().catch(() => undefined);

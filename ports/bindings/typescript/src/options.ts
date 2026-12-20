@@ -10,60 +10,46 @@
  */
 
 import { FlightboxError, invalidArgument } from "./errors.js";
-import type { MetadataMap } from "./metadata.js";
 
 /** The limits of profile loading; omitted fields take the defaults of the Rust library. */
-export interface FlightboxLimits {
+export interface EncryptorLimits {
     /** The deepest nesting of key cipher layers accepted, 1 to 64 (default 8). */
-    keyCipherNestingDepth?: number;
+    maxKeyCipherNestingDepth?: number;
     /** The deepest CBOR item nesting accepted, for profiles and metadata, 8 to 64 (default 64). */
-    cborNestingDepth?: number;
+    maxCborNestingDepth?: number;
     /** The largest RSA modulus accepted, in bits, a multiple of 8 from 2048 to 8192 (default 4096). */
-    rsaModulusMaxBits?: number;
+    maxRsaModulusBits?: number;
 }
 
 /** The document format of a cryptainer: Extended JSON or WA-CBOR. */
 export type DocumentFormat = "json" | "cbor";
 
-/** Where the payload ciphertext goes: inside the cryptainer, or returned chunk by chunk for a separate file. */
-export type CiphertextLocation = "inline" | "offloaded";
-
-/** The options of an encryptor; omitted fields take the defaults of the Rust library. */
+/**
+ * The options of an encryptor; omitted fields take the defaults of the Rust library. The ciphertext location is
+ * chosen by the creation call (`createInline` or `createOffloaded`), and the metadata is an argument of its own.
+ */
 export interface EncryptorOptions {
     /** The document format of the cryptainer (default `"json"`, Extended JSON). */
     documentFormat?: DocumentFormat;
-    /** The payload ciphertext location (default `"inline"`). */
-    ciphertextLocation?: CiphertextLocation;
     /** The payload processing slice size in bytes, a positive multiple of 16 (default 4096). */
     payloadProcessingSliceSize?: number;
-    /** The cryptainer metadata as a value tree; exclusive with `metadataCbor`. */
-    metadata?: MetadataMap;
-    /** The cryptainer metadata as WA-CBOR bytes, a map; exclusive with `metadata`. */
-    metadataCbor?: Uint8Array;
 }
 
 /** Limits with every field set. */
-export interface CheckedLimits {
-    keyCipherNestingDepth: number;
-    cborNestingDepth: number;
-    rsaModulusMaxBits: number;
-}
+export type CheckedLimits = Required<EncryptorLimits>;
 
 /** Options with every field set. */
-export interface CheckedOptions {
-    documentFormat: DocumentFormat;
-    offloaded: boolean;
-    payloadProcessingSliceSize: number;
-    metadata: MetadataMap | undefined;
-    metadataCbor: Uint8Array | undefined;
-}
+export type CheckedOptions = Required<EncryptorOptions>;
 
 /** The defaults of the Rust library. */
-export const DEFAULT_LIMITS: Readonly<CheckedLimits> = Object.freeze({
-    keyCipherNestingDepth: 8,
-    cborNestingDepth: 64,
-    rsaModulusMaxBits: 4096,
+export const DEFAULT_ENCRYPTOR_LIMITS: Readonly<CheckedLimits> = Object.freeze({
+    maxKeyCipherNestingDepth: 8,
+    maxCborNestingDepth: 64,
+    maxRsaModulusBits: 4096,
 });
+
+/** The largest CBOR nesting depth of WA-CBOR documents, the upper bound of `maxCborNestingDepth`. */
+export const WA_CBOR_MAXIMUM_NESTING_DEPTH = 64;
 
 /** The default payload processing slice size of the Rust library. */
 export const DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE = 4096;
@@ -155,20 +141,36 @@ function checkInteger(
 /** Check `limits`, an optional object. */
 export function checkLimits(limits: unknown): CheckedLimits {
     if (limits === undefined) {
-        return { ...DEFAULT_LIMITS };
+        return { ...DEFAULT_ENCRYPTOR_LIMITS };
     }
     if (!isOptionObject(limits)) {
         throw invalidArgument("limits", `an object is expected, not ${describe(limits)}`);
     }
     return {
-        keyCipherNestingDepth: checkInteger(
-            limits, "keyCipherNestingDepth", "limits.keyCipherNestingDepth", DEFAULT_LIMITS.keyCipherNestingDepth, 1, 64,
+        maxKeyCipherNestingDepth: checkInteger(
+            limits,
+            "maxKeyCipherNestingDepth",
+            "limits.maxKeyCipherNestingDepth",
+            DEFAULT_ENCRYPTOR_LIMITS.maxKeyCipherNestingDepth,
+            1,
+            64,
         ),
-        cborNestingDepth: checkInteger(
-            limits, "cborNestingDepth", "limits.cborNestingDepth", DEFAULT_LIMITS.cborNestingDepth, 8, 64,
+        maxCborNestingDepth: checkInteger(
+            limits,
+            "maxCborNestingDepth",
+            "limits.maxCborNestingDepth",
+            DEFAULT_ENCRYPTOR_LIMITS.maxCborNestingDepth,
+            8,
+            WA_CBOR_MAXIMUM_NESTING_DEPTH,
         ),
-        rsaModulusMaxBits: checkInteger(
-            limits, "rsaModulusMaxBits", "limits.rsaModulusMaxBits", DEFAULT_LIMITS.rsaModulusMaxBits, 2048, 8192, 8,
+        maxRsaModulusBits: checkInteger(
+            limits,
+            "maxRsaModulusBits",
+            "limits.maxRsaModulusBits",
+            DEFAULT_ENCRYPTOR_LIMITS.maxRsaModulusBits,
+            2048,
+            8192,
+            8,
         ),
     };
 }
@@ -185,23 +187,27 @@ function checkChoice<T extends string>(value: unknown, location: string, choices
     return value as T;
 }
 
-/**
- * Check `options`, an optional object, reading each field once (a getter could give another value at a second
- * reading); `allowLocation` is false for the one-call helper, always inline.
- */
-export function checkOptions(options: unknown, allowLocation = true): CheckedOptions {
+/** The options of former releases, refused with what replaces them (spec "Location options removed"). */
+const RETIRED_OPTIONS: Readonly<Record<string, string>> = Object.freeze({
+    ciphertextLocation: "the ciphertext location is chosen by createInline or createOffloaded",
+    metadata: "the metadata is the argument after the profile, a CryptainerMetadata",
+    metadataCbor: "the metadata is the argument after the profile, CryptainerMetadata.fromWaCbor(bytes)",
+});
+
+/** Check `options`, an optional object, reading each field once (a getter could give another value at a second reading). */
+export function checkOptions(options: unknown): CheckedOptions {
     if (options === undefined) {
         options = {};
     }
     if (!isOptionObject(options)) {
         throw invalidArgument("options", `an object is expected, not ${describe(options)}`);
     }
-    const givenLocation = options["ciphertextLocation"];
-    if (!allowLocation && givenLocation !== undefined) {
-        throw invalidArgument("options.ciphertextLocation", "the one-call helper always creates an inline cryptainer");
+    for (const [field, replacement] of Object.entries(RETIRED_OPTIONS)) {
+        if (field in options) {
+            throw invalidArgument(`options.${field}`, `this option was removed: ${replacement}`);
+        }
     }
     const documentFormat = checkChoice(options["documentFormat"], "options.documentFormat", ["json", "cbor"], "json");
-    const location = checkChoice(givenLocation, "options.ciphertextLocation", ["inline", "offloaded"], "inline");
     const payloadProcessingSliceSize = checkInteger(
         options,
         "payloadProcessingSliceSize",
@@ -211,20 +217,5 @@ export function checkOptions(options: unknown, allowLocation = true): CheckedOpt
         UINT32_MAX - (UINT32_MAX % 16),
         16,
     );
-    const metadata = options["metadata"];
-    const metadataCbor = options["metadataCbor"];
-    if (metadata !== undefined && metadataCbor !== undefined) {
-        throw invalidArgument("options.metadataCbor", "metadata and metadataCbor are exclusive");
-    }
-    if (metadataCbor !== undefined && !isGenuineUint8Array(metadataCbor)) {
-        throw invalidArgument("options.metadataCbor", `a Uint8Array is expected, not ${describe(metadataCbor)}`);
-    }
-    return {
-        documentFormat,
-        offloaded: location === "offloaded",
-        payloadProcessingSliceSize,
-        metadata: metadata as MetadataMap | undefined,
-        metadataCbor:
-            metadataCbor === undefined ? undefined : plainUint8Array(metadataCbor, "options.metadataCbor", "the metadata"),
-    };
+    return { documentFormat, payloadProcessingSliceSize };
 }

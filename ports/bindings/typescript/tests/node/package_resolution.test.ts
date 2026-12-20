@@ -22,7 +22,7 @@ globalThis.fetch = () => { throw new Error("fetch called"); };
 const { DeviceProfile, encryptPayloadInOneCall, initFlightbox } = await import("@witnessangel/flightbox-wasm");
 await initFlightbox();
 const profile = DeviceProfile.load(new Uint8Array(await readFile(process.argv[2])));
-const cryptainer = encryptPayloadInOneCall(profile, new Uint8Array(1000), { documentFormat: "cbor" });
+const cryptainer = encryptPayloadInOneCall(profile, new Uint8Array(1000), undefined, { documentFormat: "cbor" });
 console.log(JSON.stringify({ length: cryptainer.length, resolved: import.meta.resolve("@witnessangel/flightbox-wasm") }));
 `;
 

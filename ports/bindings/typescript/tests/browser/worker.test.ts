@@ -23,7 +23,7 @@ function nextMessage(worker: Worker): Promise<{ type: string; [key: string]: unk
 
 describe("the Worker example", () => {
     it("initializes synchronously in a worker and encrypts transferred chunks", async () => {
-        const options = { documentFormat: "cbor", ciphertextLocation: "offloaded" } as const;
+        const options = { documentFormat: "cbor" } as const;
         const profileBytes = goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE);
         const payload = generatedPayload(1_000_000);
         const chunkSize = 65536;
@@ -49,10 +49,10 @@ describe("the Worker example", () => {
             const finished = reply["finished"] as { cryptainer: Uint8Array; remainingPayloadCiphertext: Uint8Array; documentFormat: string };
 
             const profile = DeviceProfile.load(profileBytes);
-            const inPage = runEncryptor(CryptainerEncryptor.create(profile, options), splitPayload(payload, chunkSize));
+            const inPage = runEncryptor(CryptainerEncryptor.createOffloaded(profile, undefined, options), splitPayload(payload, chunkSize));
             profile.close();
             expect(finished.documentFormat).toBe("cbor");
-            expect(finished.cryptainer.length).toBe(inPage.finished.cryptainer.length);
+            expect(finished.document.length).toBe(inPage.finished.document.length);
             expect(concatenate([...ciphertexts, finished.remainingPayloadCiphertext]).length).toBe(inPage.payloadCiphertext.length);
             expect(ciphertexts.map((ciphertext) => ciphertext.length)).toEqual(inPage.chunkOutputs.map((output) => output.length));
         } finally {

@@ -38,7 +38,7 @@ Entry points:
 |---|---|
 | `@witnessangel/flightbox-wasm` | the API; the `node` condition (Node.js, Deno, Bun) reads the `.wasm` file from disk, the `default` one (browsers, bundlers) fetches it and imports no Node.js built-in module |
 | `@witnessangel/flightbox-wasm/web-streams` | `createEncryptionStream`, the Web Streams adapter |
-| `@witnessangel/flightbox-wasm/node` | `encryptFileToCryptainer`, cryptainer files for Node.js-compatible runtimes |
+| `@witnessangel/flightbox-wasm/node` | `encryptToFiles`, cryptainer files for Node.js-compatible runtimes |
 | `@witnessangel/flightbox-wasm/wasm` | the `.wasm` file itself, for bundlers or servers that serve it |
 
 ## Initialization
@@ -63,7 +63,7 @@ async function encryptSample() {
     const profile = DeviceProfile.load(new Uint8Array(await response.arrayBuffer()));
     try {
         const payload = new TextEncoder().encode("A recording made in a browser.");
-        return encryptPayloadInOneCall(profile, payload, { documentFormat: "cbor" });
+        return encryptPayloadInOneCall(profile, payload, undefined, { documentFormat: "cbor" });
     } finally {
         profile.close();
     }
@@ -105,7 +105,7 @@ function handle(request: Request): void {
         case "start": {
             initFlightboxSync(request.moduleBytes);
             const profile = DeviceProfile.load(new Uint8Array(request.profileBytes));
-            encryptor = CryptainerEncryptor.create(profile, request.options);
+            encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, request.options);
             profile.close();
             postMessage({ type: "started" });
             break;
@@ -116,12 +116,12 @@ function handle(request: Request): void {
             break;
         }
         case "finalize": {
-            const finished = encryptor!.finalize();
+            const finished = encryptor!.finalizeCryptainer();
             encryptor!.close();
             encryptor = undefined;
             postMessage(
                 { type: "finished", finished },
-                { transfer: [finished.cryptainer.buffer, finished.remainingPayloadCiphertext.buffer] },
+                { transfer: [finished.document.buffer, finished.remainingPayloadCiphertext.buffer] },
             );
             break;
         }
@@ -152,21 +152,26 @@ same text.
 ### Device profiles and encryptors
 
 `DeviceProfile.load(bytes, limits?)` decodes and validates a device profile completely, before any random draw.
-`limits` are `keyCipherNestingDepth` (1 to 64, default 8), `cborNestingDepth` (8 to 64, default 64) and
-`rsaModulusMaxBits` (2048 to 8192 in steps of 8, default 4096). `CryptainerEncryptor.create(profile, options?)`
-starts a cryptainer, with these options:
+`limits` (an `EncryptorLimits`, whose defaults are `DEFAULT_ENCRYPTOR_LIMITS`) are `maxKeyCipherNestingDepth` (1 to
+64, default 8), `maxCborNestingDepth` (8 to 64, default 64) and `maxRsaModulusBits` (2048 to 8192 in steps of 8,
+default 4096); `profile.limits` gives them back. A cryptainer is started by
+`CryptainerEncryptor.createInline(profile, metadata?, options?)`, whose payload ciphertext goes into the cryptainer,
+or by `CryptainerEncryptor.createOffloaded(profile, metadata?, options?)`, whose payload ciphertext is returned
+chunk by chunk, for a `.payload` file. `metadata` is a `CryptainerMetadata` (see "Metadata"), and the options are:
 
 | Option | Values | Default |
 |---|---|---|
 | `documentFormat` | `"json"` (Extended JSON) or `"cbor"` (WA-CBOR), for the cryptainer and its key ciphertexts | `"json"` |
-| `ciphertextLocation` | `"inline"` (in the cryptainer) or `"offloaded"` (returned chunk by chunk, for a `.payload` file) | `"inline"` |
 | `payloadProcessingSliceSize` | a multiple of 16, at least 16 | 4096 |
-| `metadata` | a metadata tree (see "Metadata"), exclusive with `metadataCbor` | none |
-| `metadataCbor` | the metadata as WA-CBOR bytes, a map | none |
+
+The arguments are checked in that order: the profile, the metadata, then the options. The options
+`ciphertextLocation`, `metadata` and `metadataCbor` of earlier versions are refused with `INVALID_ARGUMENT`. The
+getters `documentFormat` and `isOffloaded` tell how an encryptor was created.
 
 Each call returns what it produced: `encryptChunk(chunk)` returns the payload ciphertext of that chunk as a new
 `Uint8Array` (always empty for an inline cryptainer, and possibly empty for a small chunk, since a cipher holds back
-at most one block), and `finalize()` returns the rest of the payload ciphertext and the cryptainer document. A chunk
+at most one block), and `finalizeCryptainer()` returns a `FinishedCryptainer`: the rest of the payload ciphertext
+(`remainingPayloadCiphertext`), the cryptainer `document`, its `documentFormat` and its `cryptainerSuffix`. A chunk
 may be any `Uint8Array`, including a view into a larger buffer or a Node.js `Buffer`, of any size including 0; the
 output does not depend on how the payload is split.
 
@@ -176,14 +181,14 @@ import { readFile } from "node:fs/promises";
 import { CryptainerEncryptor, DeviceProfile, OFFLOADED_PAYLOAD_SUFFIX, initFlightbox } from "@witnessangel/flightbox-wasm";
 await initFlightbox();
 const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
-const encryptor = CryptainerEncryptor.create(profile, { documentFormat: "cbor", ciphertextLocation: "offloaded" });
+const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, { documentFormat: "cbor" });
 profile.close(); // the encryptor keeps what it needs
 
 const payloadCiphertext: Uint8Array[] = [];
 for (const chunk of chunks) {
     payloadCiphertext.push(encryptor.encryptChunk(chunk)); // may be empty, never held back beyond a block
 }
-const finished = encryptor.finalize();
+const finished = encryptor.finalizeCryptainer();
 encryptor.close();
 payloadCiphertext.push(finished.remainingPayloadCiphertext);
 
@@ -191,13 +196,18 @@ const cryptainerName = "recording" + finished.cryptainerSuffix; // "recording.cr
 const payloadName = cryptainerName + OFFLOADED_PAYLOAD_SUFFIX; // "recording.crypt.cbor.payload"
 ```
 
-`encryptPayloadInOneCall(profile, payload, options?)` returns an inline cryptainer in one call.
+`encryptPayloadInOneCall(profile, payload, metadata?, options?)` returns the document of an inline cryptainer in
+one call.
+
+`FLIGHTBOX_VERSION` is the package's version, and `getBuildInformation()` describes the build: `implementation`
+(`"typescript"`), `version`, `nativeLibraryVersion` (the Rust library compiled into the module), `backend`,
+`documentFormats` and `testSupport` (true only in the test build).
 
 **Lifecycle.** `close()` releases a profile or an encryptor, wiping its secrets; it is idempotent. Where
 `Symbol.dispose` exists (Node.js 24, Chrome 125, Firefox 141, Safari 27.3 and later), both are disposable with
-`using`. After `finalize()`, `close()` or any error, an encryptor refuses further calls with the `WRONG_STATE` kind;
-`close()` after `finalize()` releases its object at once. Objects that are never closed are released and wiped by
-the garbage collector, at a time of its choosing.
+`using`. After `finalizeCryptainer()`, `close()` or any error, an encryptor refuses further calls with the
+`WRONG_STATE` kind; `close()` after `finalizeCryptainer()` releases its object at once. Objects that are never
+closed are released and wiped by the garbage collector, at a time of its choosing.
 
 ### Streams and files
 
@@ -213,33 +223,36 @@ import { createEncryptionStream } from "@witnessangel/flightbox-wasm/web-streams
 await initFlightbox();
 const profile = DeviceProfile.load(profileBytes);
 const { stream, result } = createEncryptionStream(
-    CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" }),
+    CryptainerEncryptor.createOffloaded(profile),
 );
 profile.close();
 await source.pipeThrough(stream).pipeTo(destination); // payload ciphertext chunks to the destination
-const { cryptainer, cryptainerSuffix } = await result; // the adapter has closed the encryptor
+const { document, cryptainerSuffix } = await result; // the adapter has closed the encryptor
 ```
 
-`encryptFileToCryptainer` writes a cryptainer file, and its payload file when offloaded, as the Rust command-line
+`encryptToFiles` writes a cryptainer file, and its payload file when `offloaded` is true, as the Rust command-line
 tool does: the basename loses a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` in any letter case, and gets the
-lowercase suffix of the format; existing files are refused before anything is encrypted, and never overwritten; the
+lowercase suffix of the format (`normalizeCryptainerBasename` and `cryptainerFileName`, also exported by the main
+entry point, give these names); existing files are refused before anything is encrypted, and never overwritten; the
 payload file is written and synced before the cryptainer file is created; on any error, the files it created are
-deleted. The payload is `inputPath`, or `input`, an iterable or async iterable of chunks.
+deleted. The payload is `inputPath`, or `input`, an iterable or async iterable of chunks; `metadata` and `options`
+are those of the encryptor.
 
 <!-- example: files -->
 ```ts
 import { readFile } from "node:fs/promises";
 import { DeviceProfile, initFlightbox } from "@witnessangel/flightbox-wasm";
-import { encryptFileToCryptainer } from "@witnessangel/flightbox-wasm/node";
+import { encryptToFiles } from "@witnessangel/flightbox-wasm/node";
 await initFlightbox();
 const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
 try {
-    const files = await encryptFileToCryptainer({
+    const files = await encryptToFiles({
         profile,
         inputPath,
         outputDirectory,
         basename: "recording.bin",
-        options: { documentFormat: "cbor", ciphertextLocation: "offloaded" },
+        offloaded: true,
+        options: { documentFormat: "cbor" },
     });
     console.log(files.cryptainerPath, files.payloadPath); // .../recording.bin.crypt.cbor and its .payload
 } finally {
@@ -253,8 +266,9 @@ system error as `cause` (code `EEXIST` for an existing file); a payload that can
 
 ### Metadata
 
-Metadata is a map, given as WA-CBOR bytes (`metadataCbor`) or as a tree of JavaScript values (`metadata`), which
-give the same bytes:
+Metadata is a map, passed as a `CryptainerMetadata`, made from a tree of JavaScript values by
+`CryptainerMetadata.of(tree)` or from WA-CBOR bytes by `CryptainerMetadata.fromWaCbor(bytes)`; both give the same
+bytes (`toWaCbor()`), and both check them when the object is made:
 
 | JavaScript | WA-CBOR |
 |---|---|
@@ -269,7 +283,7 @@ give the same bytes:
 
 <!-- example: metadata -->
 ```ts
-import { CryptainerEncryptor, FlightboxUuid, type MetadataValue } from "@witnessangel/flightbox-wasm";
+import { CryptainerEncryptor, CryptainerMetadata, FlightboxUuid, type MetadataValue } from "@witnessangel/flightbox-wasm";
 const metadata = new Map<string, MetadataValue>([
     ["device_uid", FlightboxUuid.fromString("0f6e3d1a-8b2c-4d5e-9f70-112233445566")],
     ["recorded_at", "2026-11-22T10:00:00Z"], // no date type: text, or an integer
@@ -277,7 +291,7 @@ const metadata = new Map<string, MetadataValue>([
     ["serial", 2n ** 40n], // safe integers as number, the signed 64-bit range as bigint
     ["thumbnail", new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
 ]);
-const encryptor = CryptainerEncryptor.create(profile, { metadata });
+const encryptor = CryptainerEncryptor.createInline(profile, CryptainerMetadata.of(metadata));
 ```
 
 Refused, with the path of the value as the error's `location` (such as `metadata.sensors[2].ratio`):
@@ -285,10 +299,11 @@ Refused, with the path of the value as the error's `location` (such as `metadata
 - numbers that are not safe integers (floats, `NaN`, infinities), bigints beyond 64 bits, `undefined`, functions,
   symbols, and objects other than the above (`Date`, other typed arrays, class instances): `UNSUPPORTED_TYPE`;
 - `Map` keys that are not strings, symbol keys, arrays with holes, lone surrogates: `INVALID_ARGUMENT`;
-- trees nested beyond the profile's limit (the CBOR nesting depth minus one, the top map counting as one), which
-  also stops cyclic trees: `NESTING_TOO_DEEP`;
-- a top level that is not a map, and maps that read as Extended JSON keywords (such as `{ $uuid: "..." }`): the
-  library's `INVALID_PROFILE`.
+- trees nested beyond 63 levels (the WA-CBOR nesting limit minus one, the top map counting as one), which also
+  stops cyclic trees, and, at the creation of an encryptor, metadata nested beyond the profile's
+  `maxCborNestingDepth`: `NESTING_TOO_DEEP`;
+- a top level that is not a map: `INVALID_PROFILE`; maps that read as Extended JSON keywords (such as
+  `{ $uuid: "..." }`): `DECODING_ERROR`.
 
 Key order never matters. A plain object cannot hold a `__proto__` key through a literal: use a `Map` for keys that
 come from untrusted input.
@@ -298,10 +313,12 @@ come from untrusted input.
 Every error of the package is a `FlightboxError`, with:
 
 - `kind`: one of the 17 categories below, a string union, so that a `switch` over it is exhaustive;
+- `message`: `WA_STATUS_<kind>: <description>`, followed by ` (at <location>)` when there is a location and by
+  `: <detail>` when there is a detail, the layout of every implementation;
 - `statusName`: `WA_STATUS_<kind>`, the name the C and Rust tools print (section 5.5 of the encryptor
   specification, "Error categories");
 - `description`, the library's description of the category, and `location`, where the input is wrong (such as
-  `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`, `limits.cborNestingDepth` or a metadata path), or
+  `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`, `limits.maxCborNestingDepth` or a metadata path), or
   empty;
 - `instanceTerminated`, and `cause` for a wrapped JavaScript error.
 
@@ -328,7 +345,7 @@ try {
 
 | Kind | Raised for |
 |---|---|
-| `INVALID_ARGUMENT` | a wrong argument type, an out-of-range limit or option, both metadata forms, a bad metadata key or string |
+| `INVALID_ARGUMENT` | a wrong argument type, an out-of-range limit or option, a removed option, a bad metadata key or string |
 | `UNSUPPORTED_FORMAT` | an unknown or missing device profile format |
 | `DECODING_ERROR` | bytes that are not well-formed WA-CBOR |
 | `INVALID_PROFILE` | a schema violation of the profile, the cryptoconf or the metadata |
@@ -343,7 +360,7 @@ try {
 | `RANDOMNESS_FAILURE` | `crypto.getRandomValues` failing |
 | `CRYPTO_BACKEND_FAILURE` | a failure of the crypto backend |
 | `SINK_WRITE_FAILURE` | a file of the `./node` helper that exists or cannot be written |
-| `WRONG_STATE` | a call after `finalize()`, `close()` or a failure, or before initialization |
+| `WRONG_STATE` | a call after `finalizeCryptainer()`, `close()` or a failure, or before initialization |
 | `INTERNAL_ERROR` | an initialization failure, or a trap of the module |
 
 **Traps.** A bug of the module, or an allocation that cannot fail gracefully, traps: the engine raises a
@@ -422,11 +439,11 @@ payload layers of the 4 GiB test, Node.js 26 encrypted 2^32 + 17 bytes in 427.5 
 
 Offloaded, linear memory stays bounded whatever the payload length: after 1 GiB in 64 KiB chunks, and after 1 GiB
 in 64 MiB chunks, it was 1,703,936 bytes; the documented bound is 8 MiB, which a test enforces. Inline, the whole
-payload ciphertext and the cryptainer document are held in linear memory until `finalize()`, and linear memory
-never shrinks: use offloaded cryptainers above a few MiB. When linear memory is exhausted, the call gives
-`OUT_OF_MEMORY` rather than a trap (tested under a 64 MiB maximum), and the instance stays usable. Payloads beyond
-4 GiB work: a test encrypts 2^32 + 17 bytes through three payload layers and compares its digests with those of the
-native Rust library.
+payload ciphertext and the cryptainer document are held in linear memory until `finalizeCryptainer()`, and
+linear memory never shrinks: use offloaded cryptainers above a few MiB. When linear memory is exhausted, the call
+gives `OUT_OF_MEMORY` rather than a trap (tested under a 64 MiB maximum), and the instance stays usable. Payloads
+beyond 4 GiB work: a test encrypts 2^32 + 17 bytes through three payload layers and compares its digests with those
+of the native Rust library.
 
 ## Secret hygiene and side channels
 

@@ -8,7 +8,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
     CryptainerEncryptor,
-    DEFAULT_LIMITS,
+    CryptainerMetadata,
+    DEFAULT_ENCRYPTOR_LIMITS,
     DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE,
     DeviceProfile,
     FlightboxUuid,
@@ -32,21 +33,26 @@ beforeAll(async () => {
     await initFlightbox();
 });
 
-function deterministicCryptainer(profile: DeviceProfile, options: EncryptorOptions | undefined): Uint8Array {
-    return runEncryptor(createDeterministicEncryptor(profile, options, SEED), [generatedPayload(3000)]).finished.cryptainer;
+function deterministicCryptainer(
+    profile: DeviceProfile,
+    options: EncryptorOptions | undefined,
+    metadata?: CryptainerMetadata,
+): Uint8Array {
+    return runEncryptor(createDeterministicEncryptor(profile, "inline", metadata, options, SEED), [generatedPayload(3000)])
+        .finished.document;
 }
 
 describe("limits and options", () => {
     it("default to the values of the Rust library (spec \"Defaults\")", () => {
-        expect(DEFAULT_LIMITS).toEqual({ keyCipherNestingDepth: 8, cborNestingDepth: 64, rsaModulusMaxBits: 4096 });
+        expect(DEFAULT_ENCRYPTOR_LIMITS).toEqual({ maxKeyCipherNestingDepth: 8, maxCborNestingDepth: 64, maxRsaModulusBits: 4096 });
         expect(DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE).toBe(4096);
         const bytes = goldenProfile(SINGLE_LAYER_PROFILE);
         const byDefault = DeviceProfile.load(bytes);
-        const explicit = DeviceProfile.load(bytes, { keyCipherNestingDepth: 8, cborNestingDepth: 64, rsaModulusMaxBits: 4096 });
+        const explicit = DeviceProfile.load(bytes, { maxKeyCipherNestingDepth: 8, maxCborNestingDepth: 64, maxRsaModulusBits: 4096 });
         const defaultCryptainer = deterministicCryptainer(byDefault, undefined);
         expectSameBytes(deterministicCryptainer(byDefault, {}), defaultCryptainer, "empty options");
         expectSameBytes(
-            deterministicCryptainer(explicit, { documentFormat: "json", ciphertextLocation: "inline", payloadProcessingSliceSize: 4096 }),
+            deterministicCryptainer(explicit, { documentFormat: "json", payloadProcessingSliceSize: 4096 }),
             defaultCryptainer,
             "explicit defaults",
         );
@@ -57,25 +63,25 @@ describe("limits and options", () => {
 
     it("refuse a CBOR depth above the format maximum (spec \"CBOR depth above the format maximum\")", () => {
         expectFlightboxError(
-            () => DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE), { cborNestingDepth: 65 }),
+            () => DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE), { maxCborNestingDepth: 65 }),
             "INVALID_ARGUMENT",
-            "limits.cborNestingDepth",
+            "limits.maxCborNestingDepth",
         );
     });
 
     it("refuse limits outside the Rust ranges, or not integers, naming the field", () => {
         const bytes = goldenProfile(SINGLE_LAYER_PROFILE);
         const refused: [object, string][] = [
-            [{ cborNestingDepth: 7 }, "limits.cborNestingDepth"],
-            [{ cborNestingDepth: 8.5 }, "limits.cborNestingDepth"],
-            [{ cborNestingDepth: "16" }, "limits.cborNestingDepth"],
-            [{ keyCipherNestingDepth: 0 }, "limits.keyCipherNestingDepth"],
-            [{ keyCipherNestingDepth: 65 }, "limits.keyCipherNestingDepth"],
-            [{ keyCipherNestingDepth: 8n }, "limits.keyCipherNestingDepth"],
-            [{ rsaModulusMaxBits: 2040 }, "limits.rsaModulusMaxBits"],
-            [{ rsaModulusMaxBits: 2052 }, "limits.rsaModulusMaxBits"],
-            [{ rsaModulusMaxBits: 8200 }, "limits.rsaModulusMaxBits"],
-            [{ rsaModulusMaxBits: Number.NaN }, "limits.rsaModulusMaxBits"],
+            [{ maxCborNestingDepth: 7 }, "limits.maxCborNestingDepth"],
+            [{ maxCborNestingDepth: 8.5 }, "limits.maxCborNestingDepth"],
+            [{ maxCborNestingDepth: "16" }, "limits.maxCborNestingDepth"],
+            [{ maxKeyCipherNestingDepth: 0 }, "limits.maxKeyCipherNestingDepth"],
+            [{ maxKeyCipherNestingDepth: 65 }, "limits.maxKeyCipherNestingDepth"],
+            [{ maxKeyCipherNestingDepth: 8n }, "limits.maxKeyCipherNestingDepth"],
+            [{ maxRsaModulusBits: 2040 }, "limits.maxRsaModulusBits"],
+            [{ maxRsaModulusBits: 2052 }, "limits.maxRsaModulusBits"],
+            [{ maxRsaModulusBits: 8200 }, "limits.maxRsaModulusBits"],
+            [{ maxRsaModulusBits: Number.NaN }, "limits.maxRsaModulusBits"],
         ];
         for (const [limits, location] of refused) {
             expectFlightboxError(() => DeviceProfile.load(bytes, limits as never), "INVALID_ARGUMENT", location);
@@ -83,8 +89,8 @@ describe("limits and options", () => {
         expectFlightboxError(() => DeviceProfile.load(bytes, 8 as never), "INVALID_ARGUMENT", "limits");
         // The bounds themselves are accepted
         for (const limits of [
-            { cborNestingDepth: 8, keyCipherNestingDepth: 1, rsaModulusMaxBits: 2048 },
-            { keyCipherNestingDepth: 64, rsaModulusMaxBits: 8192 },
+            { maxCborNestingDepth: 8, maxKeyCipherNestingDepth: 1, maxRsaModulusBits: 2048 },
+            { maxKeyCipherNestingDepth: 64, maxRsaModulusBits: 8192 },
         ]) {
             DeviceProfile.load(bytes, limits).close();
         }
@@ -95,46 +101,63 @@ describe("limits and options", () => {
         const refused: [object, string][] = [
             [{ documentFormat: "xml" }, "options.documentFormat"],
             [{ documentFormat: "JSON" }, "options.documentFormat"],
-            [{ ciphertextLocation: "elsewhere" }, "options.ciphertextLocation"],
             [{ payloadProcessingSliceSize: 0 }, "options.payloadProcessingSliceSize"],
             [{ payloadProcessingSliceSize: 17 }, "options.payloadProcessingSliceSize"],
             [{ payloadProcessingSliceSize: 4096.5 }, "options.payloadProcessingSliceSize"],
             [{ payloadProcessingSliceSize: -16 }, "options.payloadProcessingSliceSize"],
-            [{ metadata: {}, metadataCbor: new Uint8Array([0xa0]) }, "options.metadataCbor"],
-            [{ metadataCbor: [0xa0] }, "options.metadataCbor"],
         ];
         for (const [options, location] of refused) {
-            expectFlightboxError(() => CryptainerEncryptor.create(profile, options as never), "INVALID_ARGUMENT", location);
+            expectFlightboxError(() => CryptainerEncryptor.createInline(profile, undefined, options as never), "INVALID_ARGUMENT", location);
+            expectFlightboxError(() => CryptainerEncryptor.createOffloaded(profile, undefined, options as never), "INVALID_ARGUMENT", location);
             expectFlightboxError(
-                () => deterministicRandomDraws(profile, options as never, SEED),
+                () => deterministicRandomDraws(profile, "inline", undefined, options as never, SEED),
                 "INVALID_ARGUMENT",
                 location,
             );
         }
-        expectFlightboxError(() => CryptainerEncryptor.create(profile, "cbor" as never), "INVALID_ARGUMENT", "options");
-        CryptainerEncryptor.create(profile, { payloadProcessingSliceSize: 16 }).close();
+        expectFlightboxError(() => CryptainerEncryptor.createInline(profile, undefined, "cbor" as never), "INVALID_ARGUMENT", "options");
+        CryptainerEncryptor.createInline(profile, undefined, { payloadProcessingSliceSize: 16 }).close();
         profile.close();
     });
 });
 
 describe("metadata as JavaScript values", () => {
-    function create(metadata: unknown, limits?: object): CryptainerEncryptor {
+    /** An encryptor with the metadata of `tree`, converted by CryptainerMetadata.of first. */
+    function create(tree: unknown, limits?: object): CryptainerEncryptor {
+        const metadata = CryptainerMetadata.of(tree as MetadataMap);
         const profile = DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE), limits);
         try {
-            return createDeterministicEncryptor(profile, { metadata: metadata as MetadataMap }, SEED);
+            return createDeterministicEncryptor(profile, "inline", metadata, undefined, SEED);
         } finally {
             profile.close();
         }
     }
 
-    function cryptainerWith(options: EncryptorOptions): Uint8Array {
+    function cryptainerWith(metadata: CryptainerMetadata): Uint8Array {
         const profile = DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE));
         try {
-            return deterministicCryptainer(profile, { documentFormat: "cbor", ...options });
+            return deterministicCryptainer(profile, { documentFormat: "cbor" }, metadata);
         } finally {
             profile.close();
         }
     }
+
+    function cryptainerOf(tree: unknown): Uint8Array {
+        return cryptainerWith(CryptainerMetadata.of(tree as MetadataMap));
+    }
+
+    it("is refused when built, before any encryptor exists (spec \"Metadata refused when built\")", () => {
+        expectFlightboxError(() => CryptainerMetadata.of({ stats: { ratio: 1.5 } }), "UNSUPPORTED_TYPE", "metadata.stats.ratio");
+        expectFlightboxError(() => CryptainerMetadata.fromWaCbor([0xa0] as never), "INVALID_ARGUMENT", "bytes");
+        // Built once, the WA-CBOR form is kept: later changes to the tree do not change it
+        const tree: Record<string, number> = { a: 1 };
+        const metadata = CryptainerMetadata.of(tree);
+        tree["a"] = 2;
+        expectSameBytes(metadata.toWaCbor(), Uint8Array.of(0xa1, 0x61, 0x61, 0x01), "WA-CBOR form");
+        // A copy each time
+        metadata.toWaCbor()[0] = 0;
+        expectSameBytes(metadata.toWaCbor(), Uint8Array.of(0xa1, 0x61, 0x61, 0x01), "WA-CBOR form after a change of a copy");
+    });
 
     it("accepts every supported type", () => {
         const nullPrototype = Object.create(null) as Record<string, unknown>;
@@ -165,20 +188,20 @@ describe("metadata as JavaScript values", () => {
             ["session", FlightboxUuid.fromString("12345678-1234-4234-8234-123456789abc")],
             ["nested", { b: 1, a: [true] }],
         ];
-        const fromObject = cryptainerWith({ metadata: Object.fromEntries(entries) as MetadataMap });
-        const fromMap = cryptainerWith({ metadata: new Map(entries.slice().reverse()) as MetadataMap });
-        const fromNestedMap = cryptainerWith({
-            metadata: Object.fromEntries([
+        const fromObject = cryptainerOf(Object.fromEntries(entries));
+        const fromMap = cryptainerOf(new Map(entries.slice().reverse()));
+        const fromNestedMap = cryptainerOf(
+            Object.fromEntries([
                 ...entries.slice(0, 4),
                 ["nested", new Map<string, unknown>([["a", [true]], ["b", 1]])],
-            ]) as MetadataMap,
-        });
+            ]),
+        );
         expectSameBytes(fromMap, fromObject, "Map against object");
         expectSameBytes(fromNestedMap, fromObject, "nested Map against nested object");
         // Integers given as numbers or as bigints, and -0, are the same
         expectSameBytes(
-            cryptainerWith({ metadata: { a: 0, b: 7n } }),
-            cryptainerWith({ metadata: { a: -0, b: 7 } }),
+            cryptainerOf({ a: 0, b: 7n }),
+            cryptainerOf({ a: -0, b: 7 }),
             "numbers against bigints",
         );
     });
@@ -239,33 +262,27 @@ describe("metadata as JavaScript values", () => {
             for (let level = 1; level < levels; level++) tree = { deeper: tree };
             return tree;
         }
-        runEncryptor(create(nested(7), { cborNestingDepth: 8 }), []);
-        expectFlightboxError(() => create(nested(8), { cborNestingDepth: 8 }), "NESTING_TOO_DEEP");
+        runEncryptor(create(nested(7), { maxCborNestingDepth: 8 }), []);
+        // Built under the largest depth, the metadata meets the limit of the profile at creation
+        expectFlightboxError(() => create(nested(8), { maxCborNestingDepth: 8 }), "NESTING_TOO_DEEP");
         runEncryptor(create(nested(63)), []);
         expectFlightboxError(() => create(nested(64)), "NESTING_TOO_DEEP");
     });
 
-    it("applies the rules of the Rust library to both forms", () => {
+    it("applies the rules of the Rust library to both forms, when built", () => {
         // A map at the top, in both forms, is a rule of the library: its invalid-profile error
-        expectFlightboxError(() => create([1, 2]), "INVALID_PROFILE");
-        const profile = DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE));
-        expectFlightboxError(
-            () => createDeterministicEncryptor(profile, { metadataCbor: Uint8Array.of(0x82, 0x01, 0x02) }, SEED),
-            "INVALID_PROFILE",
-        );
-        expectFlightboxError(
-            () => createDeterministicEncryptor(profile, { metadataCbor: Uint8Array.of(0xa1, 0x61) }, SEED),
-            "DECODING_ERROR",
-        );
-        // A single-key map whose key is an Extended JSON keyword
-        expectFlightboxError(() => createDeterministicEncryptor(profile, { metadata: { inner: { $uuid: "x" } } }, SEED), "INVALID_PROFILE");
+        expectFlightboxError(() => CryptainerMetadata.of([1, 2] as never), "INVALID_PROFILE", "metadata");
+        expectFlightboxError(() => CryptainerMetadata.fromWaCbor(Uint8Array.of(0x82, 0x01, 0x02)), "INVALID_PROFILE", "metadata");
+        expectFlightboxError(() => CryptainerMetadata.fromWaCbor(Uint8Array.of(0xa1, 0x61)), "DECODING_ERROR", "metadata");
+        // A single-key map whose key is an Extended JSON keyword: refused by the WA-CBOR decoder of the library, as
+        // in the Java and Swift bindings, whose metadata is WA-CBOR too
+        expectFlightboxError(() => CryptainerMetadata.of({ inner: { $uuid: "x" } }), "DECODING_ERROR", "metadata");
         // WA-CBOR metadata gives the same bytes as its tree
         expectSameBytes(
-            cryptainerWith({ metadataCbor: Uint8Array.of(0xa1, 0x61, 0x61, 0x01) }),
-            cryptainerWith({ metadata: { a: 1 } }),
+            cryptainerWith(CryptainerMetadata.fromWaCbor(Uint8Array.of(0xa1, 0x61, 0x61, 0x01))),
+            cryptainerOf({ a: 1 }),
             "WA-CBOR against tree",
         );
-        profile.close();
     });
 
     it("has a UUID class with string and byte forms", () => {

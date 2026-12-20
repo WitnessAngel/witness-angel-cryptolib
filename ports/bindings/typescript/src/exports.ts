@@ -15,6 +15,7 @@ export {
     type CryptainerSuffix,
     type FinishedCryptainer,
 } from "./api.js";
+export { FLIGHTBOX_VERSION, getBuildInformation, type BuildInformation } from "./build_information.js";
 export {
     FLIGHTBOX_ERROR_KINDS,
     FlightboxError,
@@ -22,14 +23,14 @@ export {
     type FlightboxErrorKind,
     type FlightboxStatusName,
 } from "./errors.js";
-export { FlightboxUuid, type MetadataMap, type MetadataValue } from "./metadata.js";
+export { cryptainerFileName, normalizeCryptainerBasename } from "./file_names.js";
+export { CryptainerMetadata, FlightboxUuid, type MetadataMap, type MetadataValue } from "./metadata.js";
 export {
-    DEFAULT_LIMITS,
+    DEFAULT_ENCRYPTOR_LIMITS,
     DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE,
-    type CiphertextLocation,
     type DocumentFormat,
+    type EncryptorLimits,
     type EncryptorOptions,
-    type FlightboxLimits,
 } from "./options.js";
 export {
     OFFLOADED_PAYLOAD_SUFFIX,

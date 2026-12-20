@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DeviceProfile, initFlightbox } from "#flightbox-test-build";
-import { encryptFileToCryptainer, normalizeCryptainerBasename } from "#flightbox-test-build/node";
+import { encryptToFiles, normalizeCryptainerBasename } from "#flightbox-test-build/node";
 import { createDeterministicEncryptor } from "#flightbox-test-build/testing";
 import {
     SINGLE_LAYER_PROFILE,
@@ -62,26 +62,27 @@ describe("the file helper", () => {
                 observed.push(existsSync(payloadPath), existsSync(cryptainerPath));
             }
         }
-        const files = await encryptFileToCryptainer({
+        const files = await encryptToFiles({
             profile,
             input: chunks(),
             outputDirectory: directory,
             basename: "Clip.CRYPT",
-            options: { documentFormat: "cbor", ciphertextLocation: "offloaded" },
+            offloaded: true,
+            options: { documentFormat: "cbor" },
         });
         expect(files.cryptainerPath).toBe(cryptainerPath);
         expect(files.payloadPath).toBe(payloadPath);
         expect(observed.filter((_, index) => index % 2 === 0).every(Boolean)).toBe(true);
         expect(observed.filter((_, index) => index % 2 === 1).some(Boolean)).toBe(false);
         expect((await readdir(directory)).sort()).toEqual(["Clip.crypt.cbor", "Clip.crypt.cbor.payload"]);
-        expectSameBytes(new Uint8Array(await readFile(cryptainerPath)), files.finished.cryptainer, "cryptainer file");
+        expectSameBytes(new Uint8Array(await readFile(cryptainerPath)), files.finished.document, "cryptainer file");
         expect((await readFile(payloadPath)).length).toBeGreaterThan(payload.length);
     });
 
     it("reads a payload file and writes an inline cryptainer", async () => {
         const inputPath = join(directory, "payload.bin");
         await writeFile(inputPath, generatedPayload(100_001));
-        const files = await encryptFileToCryptainer({
+        const files = await encryptToFiles({
             profile, inputPath, outputDirectory: directory, basename: "inline.crypt.json", readChunkSize: 4096,
         });
         expect(files.payloadPath).toBeNull();
@@ -96,9 +97,9 @@ describe("the file helper", () => {
             throw new Error("the source broke");
         }
         const error = await expectRejectedWith(
-            encryptFileToCryptainer({
+            encryptToFiles({
                 profile, input: failing(), outputDirectory: directory, basename: "broken",
-                options: { ciphertextLocation: "offloaded" },
+                offloaded: true,
             }),
             "INVALID_ARGUMENT",
             "input",
@@ -109,9 +110,9 @@ describe("the file helper", () => {
 
     it("leaves no partial file when a chunk is refused", async () => {
         await expectRejectedWith(
-            encryptFileToCryptainer({
+            encryptToFiles({
                 profile, input: [generatedPayload(10), "text" as never], outputDirectory: directory, basename: "refused",
-                options: { ciphertextLocation: "offloaded", documentFormat: "cbor" },
+                offloaded: true, options: { documentFormat: "cbor" },
             }),
             "INVALID_ARGUMENT",
         );
@@ -128,9 +129,9 @@ describe("the file helper", () => {
                 yield generatedPayload(10);
             }
             const error = await expectRejectedWith(
-                encryptFileToCryptainer({
+                encryptToFiles({
                     profile, input: chunks(), outputDirectory: directory, basename: "kept",
-                    options: { documentFormat: "cbor", ciphertextLocation: "offloaded" },
+                    offloaded: true, options: { documentFormat: "cbor" },
                 }),
                 "SINK_WRITE_FAILURE",
             );
@@ -144,22 +145,22 @@ describe("the file helper", () => {
 
     it("refuses wrong parameters", async () => {
         const base = { profile, outputDirectory: directory, basename: "x" };
-        await expectRejectedWith(encryptFileToCryptainer(base), "INVALID_ARGUMENT", "inputPath");
+        await expectRejectedWith(encryptToFiles(base), "INVALID_ARGUMENT", "inputPath");
         await expectRejectedWith(
-            encryptFileToCryptainer({ ...base, input: [], inputPath: "a" }),
+            encryptToFiles({ ...base, input: [], inputPath: "a" }),
             "INVALID_ARGUMENT",
             "inputPath",
         );
         await expectRejectedWith(
-            encryptFileToCryptainer({ ...base, inputPath: join(directory, "missing.bin") }),
+            encryptToFiles({ ...base, inputPath: join(directory, "missing.bin") }),
             "INVALID_ARGUMENT",
             "inputPath",
         );
         for (const basename of ["", ".crypt", "a/b", "a\\b", ".."]) {
-            await expectRejectedWith(encryptFileToCryptainer({ ...base, basename, input: [] }), "INVALID_ARGUMENT", "basename");
+            await expectRejectedWith(encryptToFiles({ ...base, basename, input: [] }), "INVALID_ARGUMENT", "basename");
         }
         await expectRejectedWith(
-            encryptFileToCryptainer({ ...base, input: [], options: { documentFormat: "xml" as never } }),
+            encryptToFiles({ ...base, input: [], options: { documentFormat: "xml" as never } }),
             "INVALID_ARGUMENT",
             "options.documentFormat",
         );
@@ -171,34 +172,40 @@ describe("the file helper", () => {
     // the payload ciphertext, the helper reporting success
     it("creates the encryptor from the same reading of the options as the file names", async () => {
         let reads = 0;
-        const options = {
-            documentFormat: "json" as const,
-            get ciphertextLocation(): "inline" | "offloaded" {
-                reads++;
-                return reads === 1 ? "inline" : "offloaded";
+        let offloadedReads = 0;
+        const parameters = {
+            profile, input: [generatedPayload(50_000)], outputDirectory: directory, basename: "once",
+            get offloaded(): boolean {
+                offloadedReads++;
+                return offloadedReads !== 1;
+            },
+            options: {
+                get documentFormat(): "json" | "cbor" {
+                    reads++;
+                    return reads === 1 ? "json" : "cbor";
+                },
             },
         };
-        const payload = generatedPayload(50_000);
-        const files = await encryptFileToCryptainer({
-            profile, input: [payload], outputDirectory: directory, basename: "once", options,
-        });
+        const files = await encryptToFiles(parameters);
         expect(reads).toBe(1);
+        expect(offloadedReads).toBe(1);
+        expect(files.cryptainerPath).toBe(join(directory, "once.crypt.json"));
+        expect(files.finished.documentFormat).toBe("json");
         expect(files.payloadPath).toBeNull();
         expect(files.finished.remainingPayloadCiphertext.length).toBe(0);
         // The inline cryptainer holds the payload ciphertext
-        expect((await readFile(files.cryptainerPath)).length).toBeGreaterThan(payload.length);
+        expect((await readFile(files.cryptainerPath)).length).toBeGreaterThan(50_000);
     });
 
     it("follows the options as they were at the call, not as changed while it runs", async () => {
-        const options: { documentFormat: "json" | "cbor"; ciphertextLocation: "inline" | "offloaded" } = {
-            documentFormat: "json",
-            ciphertextLocation: "inline",
+        const options: { documentFormat: "json" | "cbor" } = { documentFormat: "json" };
+        const parameters = {
+            profile, input: [generatedPayload(1000)], outputDirectory: directory, basename: "asked", offloaded: false,
+            options,
         };
-        const running = encryptFileToCryptainer({
-            profile, input: [generatedPayload(1000)], outputDirectory: directory, basename: "asked", options,
-        });
+        const running = encryptToFiles(parameters);
         options.documentFormat = "cbor";
-        options.ciphertextLocation = "offloaded";
+        parameters.offloaded = true;
         const files = await running;
         expect(files.cryptainerPath).toBe(join(directory, "asked.crypt.json"));
         expect(files.payloadPath).toBeNull();
@@ -218,7 +225,7 @@ describe("the file helper", () => {
             }
         }
         await expectRejectedWith(
-            encryptFileToCryptainer({ profile, input: chunks(), outputDirectory: directory, basename: "stopped" }),
+            encryptToFiles({ profile, input: chunks(), outputDirectory: directory, basename: "stopped" }),
             "INVALID_ARGUMENT",
         );
         expect(closed).toBe(true);
@@ -227,7 +234,7 @@ describe("the file helper", () => {
 
     it.runIf(process.platform === "win32")("refuses a basename with a colon on Windows (an alternate data stream)", async () => {
         await expectRejectedWith(
-            encryptFileToCryptainer({ profile, input: [], outputDirectory: directory, basename: "x:stream" }),
+            encryptToFiles({ profile, input: [], outputDirectory: directory, basename: "x:stream" }),
             "INVALID_ARGUMENT",
             "basename",
         );
@@ -239,10 +246,10 @@ describe("Node.js buffers", () => {
     it("are encrypted as the bytes they view (spec \"Views and subclasses\")", () => {
         const payload = generatedPayload(50_000);
         const pooled = Buffer.concat([Buffer.alloc(13), Buffer.from(payload)]).subarray(13);
-        const options = { ciphertextLocation: "offloaded", documentFormat: "cbor" } as const;
-        const fromBuffer = runEncryptor(createDeterministicEncryptor(profile, options, 5n), [pooled]);
-        const fromArray = runEncryptor(createDeterministicEncryptor(profile, options, 5n), [payload]);
-        expectSameBytes(fromBuffer.finished.cryptainer, fromArray.finished.cryptainer, "cryptainer");
+        const options = { documentFormat: "cbor" } as const;
+        const fromBuffer = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, options, 5n), [pooled]);
+        const fromArray = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, options, 5n), [payload]);
+        expectSameBytes(fromBuffer.finished.document, fromArray.finished.document, "cryptainer");
         expectSameBytes(fromBuffer.payloadCiphertext, fromArray.payloadCiphertext, "payload ciphertext");
     });
 });

@@ -18,14 +18,14 @@ describe("scoped disposal", () => {
         let retainedProfile: DeviceProfile;
         {
             using profile = DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE));
-            using encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+            using encryptor = CryptainerEncryptor.createOffloaded(profile);
             encryptor.encryptChunk(generatedPayload(10_000));
             retained = encryptor;
             retainedProfile = profile;
         }
         expectFlightboxError(() => retained.encryptChunk(generatedPayload(1)), "WRONG_STATE");
-        expectFlightboxError(() => retained.finalize(), "WRONG_STATE");
-        expectFlightboxError(() => CryptainerEncryptor.create(retainedProfile), "WRONG_STATE");
+        expectFlightboxError(() => retained.finalizeCryptainer(), "WRONG_STATE");
+        expectFlightboxError(() => CryptainerEncryptor.createInline(retainedProfile), "WRONG_STATE");
         expect(typeof Symbol.dispose).toBe("symbol");
     });
 });

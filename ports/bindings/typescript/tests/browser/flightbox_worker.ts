@@ -27,7 +27,7 @@ function handle(request: Request): void {
         case "start": {
             initFlightboxSync(request.moduleBytes);
             const profile = DeviceProfile.load(new Uint8Array(request.profileBytes));
-            encryptor = CryptainerEncryptor.create(profile, request.options);
+            encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, request.options);
             profile.close();
             postMessage({ type: "started" });
             break;
@@ -38,12 +38,12 @@ function handle(request: Request): void {
             break;
         }
         case "finalize": {
-            const finished = encryptor!.finalize();
+            const finished = encryptor!.finalizeCryptainer();
             encryptor!.close();
             encryptor = undefined;
             postMessage(
                 { type: "finished", finished },
-                { transfer: [finished.cryptainer.buffer, finished.remainingPayloadCiphertext.buffer] },
+                { transfer: [finished.document.buffer, finished.remainingPayloadCiphertext.buffer] },
             );
             break;
         }

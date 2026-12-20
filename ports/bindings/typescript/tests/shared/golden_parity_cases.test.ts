@@ -7,7 +7,7 @@
 // given as a JavaScript tree.
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { DeviceProfile, initFlightbox } from "#flightbox-test-build";
+import { CryptainerMetadata, DeviceProfile, initFlightbox } from "#flightbox-test-build";
 import { createDeterministicEncryptor } from "#flightbox-test-build/testing";
 import {
     GOLDEN_CASES,
@@ -26,26 +26,26 @@ beforeAll(async () => {
 function replay(goldenCase: GoldenCase, chunkSize: number, metadataAsTree: boolean): void {
     const profile = DeviceProfile.load(decodeBase64(goldenCase.profile_cbor_base64));
     try {
-        const options = {
-            documentFormat: goldenCase.document_format,
-            ciphertextLocation: goldenCase.offloaded ? ("offloaded" as const) : ("inline" as const),
-            ...(goldenCase.metadata_cbor_base64 === null
-                ? {}
-                : metadataAsTree
-                  ? { metadata: METADATA_TREES[goldenCase.metadata_name!]!() }
-                  : { metadataCbor: decodeBase64(goldenCase.metadata_cbor_base64) }),
-        };
+        const metadata = goldenCase.metadata_cbor_base64 === null
+            ? undefined
+            : metadataAsTree
+              ? CryptainerMetadata.of(METADATA_TREES[goldenCase.metadata_name!]!())
+              : CryptainerMetadata.fromWaCbor(decodeBase64(goldenCase.metadata_cbor_base64));
         const encryptor = createDeterministicEncryptor(
             profile,
-            options,
+            goldenCase.offloaded ? "offloaded" : "inline",
+            metadata,
+            { documentFormat: goldenCase.document_format },
             BigInt(goldenCase.seed),
             BigInt(goldenCase.start_time),
         );
+        expect(encryptor.documentFormat).toBe(goldenCase.document_format);
+        expect(encryptor.isOffloaded).toBe(goldenCase.offloaded);
         const result = runEncryptor(encryptor, splitPayload(decodeBase64(goldenCase.payload_base64), chunkSize));
         const what = `${goldenCase.name}, chunks of ${chunkSize}${metadataAsTree ? ", metadata tree" : ""}`;
         expect(result.finished.documentFormat).toBe(goldenCase.document_format);
         expect(result.finished.cryptainerSuffix).toBe(`.crypt.${goldenCase.document_format}`);
-        expectSameBytes(result.finished.cryptainer, decodeBase64(goldenCase.cryptainer_base64), `${what}: cryptainer`);
+        expectSameBytes(result.finished.document, decodeBase64(goldenCase.cryptainer_base64), `${what}: cryptainer`);
         expectSameBytes(
             result.payloadCiphertext,
             decodeBase64(goldenCase.payload_ciphertext_base64),

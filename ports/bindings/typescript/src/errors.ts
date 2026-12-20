@@ -27,7 +27,11 @@ export interface FlightboxErrorDetails {
     instanceTerminated?: boolean;
 }
 
-/** Every error thrown by the package. */
+/**
+ * Every error thrown by the package. Its `message` has the layout common to every flightbox implementation,
+ * `WA_STATUS_<NAME>: <description> (at <location>): <detail>`, the location and the detail parts being left out when
+ * empty.
+ */
 export class FlightboxError extends Error {
     /** The category, the status name without its `WA_STATUS_` prefix. */
     readonly kind: FlightboxErrorKind;
@@ -44,12 +48,13 @@ export class FlightboxError extends Error {
         const statusName: FlightboxStatusName = `WA_STATUS_${kind}`;
         const description = FLIGHTBOX_ERROR_DESCRIPTIONS[kind];
         const location = details.location ?? "";
+        // The layout common to every flightbox implementation: WA_STATUS_<NAME>: <description> (at <location>): <detail>
         let message = `${statusName}: ${description}`;
         if (location !== "") {
-            message += ` at ${location}`;
+            message += ` (at ${location})`;
         }
         if (details.detail !== undefined && details.detail !== "") {
-            message += ` (${details.detail})`;
+            message += `: ${details.detail}`;
         }
         super(message, details.cause === undefined ? undefined : { cause: details.cause });
         this.name = "FlightboxError";

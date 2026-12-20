@@ -25,6 +25,7 @@
 
 extern crate alloc;
 
+pub mod build_information;
 pub mod encryptor;
 pub mod errors;
 pub mod javascript_bytes;

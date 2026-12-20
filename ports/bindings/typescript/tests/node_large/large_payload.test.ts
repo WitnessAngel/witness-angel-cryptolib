@@ -47,7 +47,7 @@ describe.skipIf(!enabled)("4 GiB and 17 bytes", () => {
         const reference = JSON.parse(await readFile(process.env["WA_LARGE_PAYLOAD_REFERENCE"]!, "utf8")) as Reference;
         await initFlightbox();
         const profile = DeviceProfile.load(new Uint8Array(await readFile(process.env["WA_LARGE_PAYLOAD_PROFILE"]!)));
-        const encryptor = createDeterministicEncryptor(profile, { documentFormat: "cbor", ciphertextLocation: "offloaded" }, 1n);
+        const encryptor = createDeterministicEncryptor(profile, "offloaded", undefined, { documentFormat: "cbor" }, 1n);
         profile.close();
         const payloadHash = createHash("sha256");
         let ciphertextLength = 0;
@@ -60,7 +60,7 @@ describe.skipIf(!enabled)("4 GiB and 17 bytes", () => {
             payloadHash.update(ciphertext);
             ciphertextLength += ciphertext.length;
         }
-        const finished = encryptor.finalize();
+        const finished = encryptor.finalizeCryptainer();
         encryptor.close();
         payloadHash.update(finished.remainingPayloadCiphertext);
         ciphertextLength += finished.remainingPayloadCiphertext.length;
@@ -72,7 +72,7 @@ describe.skipIf(!enabled)("4 GiB and 17 bytes", () => {
         );
         expect(ciphertextLength).toBe(reference.payload_ciphertext_length);
         expect(payloadHash.digest("hex")).toBe(reference.payload_ciphertext_sha256);
-        expect(finished.cryptainer.length).toBe(reference.cryptainer_length);
-        expect(createHash("sha256").update(finished.cryptainer).digest("hex")).toBe(reference.cryptainer_sha256);
+        expect(finished.document.length).toBe(reference.cryptainer_length);
+        expect(createHash("sha256").update(finished.document).digest("hex")).toBe(reference.cryptainer_sha256);
     });
 });

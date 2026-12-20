@@ -32,8 +32,8 @@ describe("a trap during a chunk", () => {
     it("terminates the instance for every object and every new load", async () => {
         await initFlightbox();
         const profile = DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE));
-        const trapping = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
-        const other = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+        const trapping = CryptainerEncryptor.createOffloaded(profile);
+        const other = CryptainerEncryptor.createOffloaded(profile);
         other.encryptChunk(new Uint8Array(100));
         triggerTrapOnNextChunk(trapping);
 
@@ -47,10 +47,10 @@ describe("a trap during a chunk", () => {
         const bytes = await readModuleBytes();
         const later = [
             thrownBy(() => other.encryptChunk(new Uint8Array(10))),
-            thrownBy(() => other.finalize()),
+            thrownBy(() => other.finalizeCryptainer()),
             thrownBy(() => trapping.encryptChunk(new Uint8Array(10))),
             thrownBy(() => DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE))),
-            thrownBy(() => CryptainerEncryptor.create(profile)),
+            thrownBy(() => CryptainerEncryptor.createInline(profile)),
             thrownBy(() => encryptPayloadInOneCall(profile, new Uint8Array(1))),
             thrownBy(() => initFlightboxSync(bytes)),
         ];

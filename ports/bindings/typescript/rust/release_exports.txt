@@ -14,6 +14,7 @@ function __wbindgen_free
 function __wbindgen_malloc
 function __wbindgen_realloc
 function __wbindgen_start
+function build_information
 function cryptainer_suffix
 function error_kind_descriptions
 function error_kind_status_names
@@ -42,6 +43,7 @@ function wasmmetadatabuilder_new
 function wasmmetadatabuilder_null
 function wasmmetadatabuilder_set_cbor
 function wasmmetadatabuilder_text
+function wasmmetadatabuilder_to_cbor
 function wasmmetadatabuilder_uuid
 function wasmprofile_cbor_nesting_depth
 function wasmprofile_close

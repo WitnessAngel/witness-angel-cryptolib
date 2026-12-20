@@ -142,7 +142,7 @@ export interface RunResult {
 export function runEncryptor(encryptor: CryptainerEncryptor, chunks: readonly Uint8Array[]): RunResult {
     try {
         const chunkOutputs = chunks.map((chunk) => encryptor.encryptChunk(chunk));
-        const finished = encryptor.finalize();
+        const finished = encryptor.finalizeCryptainer();
         return {
             payloadCiphertext: concatenate([...chunkOutputs, finished.remainingPayloadCiphertext]),
             finished,

@@ -22,7 +22,7 @@ describe("initialization", () => {
     it("is required by every other function, which then gives the wrong-state error", () => {
         expect(isFlightboxInitialized()).toBe(false);
         expectFlightboxError(() => DeviceProfile.load(goldenProfile(SINGLE_LAYER_PROFILE)), "WRONG_STATE");
-        expectFlightboxError(() => CryptainerEncryptor.create({} as never), "WRONG_STATE");
+        expectFlightboxError(() => CryptainerEncryptor.createInline({} as never), "WRONG_STATE");
         expectFlightboxError(() => encryptPayloadInOneCall({} as never, new Uint8Array(1)), "WRONG_STATE");
         // Values built without the module stay available
         expect(FlightboxUuid.fromString("12345678-1234-4234-8234-123456789abc").toBytes().length).toBe(16);

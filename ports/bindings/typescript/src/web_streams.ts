@@ -35,8 +35,8 @@ function abandonment(reason: unknown, detail: string): FlightboxError {
 }
 
 /**
- * The streams of `encryptor`, which should be offloaded (an inline one gives no ciphertext chunk, its whole
- * payload ciphertext being in the cryptainer). The adapter owns the encryptor: it closes it at the end, on success
+ * The streams of `encryptor`, which should be offloaded, from {@link CryptainerEncryptor.createOffloaded} (an inline
+ * one gives no ciphertext chunk, its whole payload ciphertext being in the cryptainer). The adapter owns the encryptor: it closes it at the end, on success
  * as on failure.
  */
 export function createEncryptionStream(encryptor: CryptainerEncryptor): EncryptionStream {
@@ -126,7 +126,7 @@ export function createEncryptionStream(encryptor: CryptainerEncryptor): Encrypti
                 }
                 let finished: FinishedCryptainer;
                 try {
-                    finished = encryptor.finalize();
+                    finished = encryptor.finalizeCryptainer();
                 } catch (error) {
                     const converted = abandonment(error, "the encryptor failed");
                     fail(converted, "encryptor");

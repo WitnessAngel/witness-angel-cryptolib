@@ -22,7 +22,7 @@ import {
 } from "./helpers.ts";
 
 const SEED = 99n;
-const OPTIONS = { documentFormat: "cbor", ciphertextLocation: "offloaded" } as const;
+const OPTIONS = { documentFormat: "cbor" } as const;
 
 beforeAll(async () => {
     await initFlightbox();
@@ -52,12 +52,12 @@ describe("the Web Streams adapter", () => {
     it("pipes 10 MiB through an offloaded encryptor (spec \"Piping a file through the stream\")", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
         const payload = generatedPayload(10 << 20);
-        const { stream, result } = createEncryptionStream(createDeterministicEncryptor(profile, OPTIONS, SEED));
+        const { stream, result } = createEncryptionStream(createDeterministicEncryptor(profile, "offloaded", undefined, OPTIONS, SEED));
         const { writable, chunks } = collector();
         await payloadStream(payload, 65536 + 3).pipeThrough(stream).pipeTo(writable);
         const finished = await result;
-        const reference = runEncryptor(createDeterministicEncryptor(profile, OPTIONS, SEED), splitPayload(payload, 1 << 20));
-        expectSameBytes(finished.cryptainer, reference.finished.cryptainer, "cryptainer");
+        const reference = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, OPTIONS, SEED), splitPayload(payload, 1 << 20));
+        expectSameBytes(finished.document, reference.finished.document, "cryptainer");
         // The collected chunks hold the remaining payload ciphertext too: the readable side ends with it
         expectSameBytes(concatenate(chunks), reference.payloadCiphertext, "payload ciphertext");
         expect(chunks.every((chunk) => chunk.length > 0)).toBe(true);
@@ -66,7 +66,7 @@ describe("the Web Streams adapter", () => {
 
     it("rejects and closes the encryptor when the writable side is aborted (spec \"Aborted stream\")", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
-        const encryptor = CryptainerEncryptor.create(profile, OPTIONS);
+        const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, OPTIONS);
         const { stream, result } = createEncryptionStream(encryptor);
         const reading = stream.readable.pipeTo(new WritableStream()).catch((error: unknown) => error);
         const writer = stream.writable.getWriter();
@@ -76,33 +76,33 @@ describe("the Web Streams adapter", () => {
         expect((error.cause as Error).message).toBe("stopped by the caller");
         expect(await reading).toBeInstanceOf(FlightboxError);
         expectFlightboxError(() => encryptor.encryptChunk(generatedPayload(1)), "WRONG_STATE");
-        expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+        expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
         profile.close();
     });
 
     it("rejects and closes the encryptor when the readable side is cancelled", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
-        const encryptor = CryptainerEncryptor.create(profile, OPTIONS);
+        const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, OPTIONS);
         const { stream, result } = createEncryptionStream(encryptor);
         const writer = stream.writable.getWriter();
         void writer.write(generatedPayload(100_000)).catch(() => undefined);
         await stream.readable.cancel("not needed");
         await expectRejectedWith(result, "WRONG_STATE");
         await expectRejectedWith(writer.closed, "WRONG_STATE");
-        expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+        expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
         profile.close();
     });
 
     it("errors both sides with the encryptor's error", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
-        const encryptor = CryptainerEncryptor.create(profile, OPTIONS);
+        const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, OPTIONS);
         const { stream, result } = createEncryptionStream(encryptor);
         const reading = stream.readable.pipeTo(new WritableStream()).catch((error: unknown) => error);
         const writer = stream.writable.getWriter();
         await expectRejectedWith(writer.write("not bytes" as never), "INVALID_ARGUMENT");
         await expectRejectedWith(result, "INVALID_ARGUMENT");
         expect((await reading as FlightboxError).kind).toBe("INVALID_ARGUMENT");
-        expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+        expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
         profile.close();
     });
 

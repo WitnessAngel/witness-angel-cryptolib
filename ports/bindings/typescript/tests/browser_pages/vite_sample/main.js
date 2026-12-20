@@ -13,7 +13,7 @@ async function encryptSample() {
     const profile = DeviceProfile.load(new Uint8Array(await response.arrayBuffer()));
     try {
         const payload = new TextEncoder().encode("A recording made in a browser.");
-        return encryptPayloadInOneCall(profile, payload, { documentFormat: "cbor" });
+        return encryptPayloadInOneCall(profile, payload, undefined, { documentFormat: "cbor" });
     } finally {
         profile.close();
     }

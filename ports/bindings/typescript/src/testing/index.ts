@@ -14,58 +14,75 @@ import {
     create_deterministic_encryptor,
     deterministic_random_draws,
 } from "../wa_flightbox_wasm.js";
-import { CryptainerEncryptor, DeviceProfile, withMetadataBuilder } from "../api.js";
-import { checkOptions, type EncryptorOptions } from "../options.js";
+import { CryptainerEncryptor, checkCreation, withMetadataBuilder, type DeviceProfile } from "../api.js";
+import { invalidArgument } from "../errors.js";
+import type { CryptainerMetadata } from "../metadata.js";
+import type { EncryptorOptions } from "../options.js";
 import { callModule, enterModule } from "../runtime.js";
 
 /** The start time of the test drivers' clock, in 1/10000 s, as with their default `--time`. */
 export const DEFAULT_START_TIME = 17_672_256_000_000n;
 
+/** Where the payload ciphertext goes, as chosen by `createInline` or `createOffloaded` in the public API. */
+export type PayloadCiphertextPlacement = "inline" | "offloaded";
+
+function isOffloaded(placement: unknown): boolean {
+    if (placement !== "inline" && placement !== "offloaded") {
+        throw invalidArgument("placement", 'one of "inline", "offloaded" is expected');
+    }
+    return placement === "offloaded";
+}
+
 /**
  * An encryptor whose randomness is the splitmix64 generator of the test drivers seeded with `seed`, and whose
- * clock starts at `startTime` and is incremented at each read, as with the drivers' `--seed` and `--time`.
+ * clock starts at `startTime` and is incremented at each read, as with the drivers' `--seed` and `--time`. The other
+ * arguments are those of `CryptainerEncryptor.createInline` or `createOffloaded`, chosen by `placement`.
  */
 export function createDeterministicEncryptor(
     profile: DeviceProfile,
+    placement: PayloadCiphertextPlacement,
+    metadata: CryptainerMetadata | undefined,
     options: EncryptorOptions | undefined,
     seed: bigint,
     startTime: bigint = DEFAULT_START_TIME,
 ): CryptainerEncryptor {
     enterModule();
-    const checked = checkOptions(options);
-    const { handle: profileHandle, cborNestingDepth } = DeviceProfile.handleOf(profile);
-    const handle = withMetadataBuilder(checked, cborNestingDepth, (builder) =>
+    const offloaded = isOffloaded(placement);
+    const { profileHandle, metadataBytes, options: checked } = checkCreation(profile, metadata, options);
+    const handle = withMetadataBuilder(metadataBytes, (builder) =>
         callModule(() =>
             create_deterministic_encryptor(
                 profileHandle,
                 builder,
                 checked.documentFormat,
                 checked.payloadProcessingSliceSize,
-                checked.offloaded,
+                offloaded,
                 seed,
                 startTime,
             )));
-    return CryptainerEncryptor.fromHandle(handle);
+    return CryptainerEncryptor.fromHandle(handle, checked.documentFormat, offloaded);
 }
 
 /** The random draws of at least 12 bytes that {@link createDeterministicEncryptor} makes for the same arguments. */
 export function deterministicRandomDraws(
     profile: DeviceProfile,
+    placement: PayloadCiphertextPlacement,
+    metadata: CryptainerMetadata | undefined,
     options: EncryptorOptions | undefined,
     seed: bigint,
     startTime: bigint = DEFAULT_START_TIME,
 ): Uint8Array[] {
     enterModule();
-    const checked = checkOptions(options);
-    const { handle: profileHandle, cborNestingDepth } = DeviceProfile.handleOf(profile);
-    const draws = withMetadataBuilder(checked, cborNestingDepth, (builder) =>
+    const offloaded = isOffloaded(placement);
+    const { profileHandle, metadataBytes, options: checked } = checkCreation(profile, metadata, options);
+    const draws = withMetadataBuilder(metadataBytes, (builder) =>
         callModule(() =>
             deterministic_random_draws(
                 profileHandle,
                 builder,
                 checked.documentFormat,
                 checked.payloadProcessingSliceSize,
-                checked.offloaded,
+                offloaded,
                 seed,
                 startTime,
             )));

@@ -11,6 +11,6 @@ import { DeviceProfile, encryptPayloadInOneCall, initFlightbox } from "../../dis
 
 await initFlightbox();
 const profile = DeviceProfile.load(new Uint8Array(await readFile(process.argv[process.argv.length - 1])));
-const cryptainer = encryptPayloadInOneCall(profile, new Uint8Array(1000), { documentFormat: "cbor" });
+const cryptainer = encryptPayloadInOneCall(profile, new Uint8Array(1000), undefined, { documentFormat: "cbor" });
 profile.close();
 console.log(JSON.stringify({ length: cryptainer.length }));

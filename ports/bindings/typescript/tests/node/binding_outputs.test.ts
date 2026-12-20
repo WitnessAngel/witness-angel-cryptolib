@@ -14,12 +14,13 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     CryptainerEncryptor,
+    CryptainerMetadata,
     DeviceProfile,
     encryptPayloadInOneCall,
     initFlightbox,
     type EncryptorOptions,
 } from "#flightbox-test-build";
-import { encryptFileToCryptainer } from "#flightbox-test-build/node";
+import { encryptToFiles } from "#flightbox-test-build/node";
 import { createEncryptionStream } from "#flightbox-test-build/web-streams";
 import {
     ALL_PAYLOAD_ALGOS_PROFILE,
@@ -73,18 +74,23 @@ async function record(
 async function writeEncryptorOutputs(
     name: string,
     profileName: string,
+    offloaded: boolean,
     options: EncryptorOptions,
     metadataName: string | null,
     payload: Uint8Array,
     chunkSize: number,
 ): Promise<void> {
     const profile = DeviceProfile.load(goldenProfile(profileName));
-    const result = runEncryptor(CryptainerEncryptor.create(profile, options), splitPayload(payload, chunkSize));
+    const metadata = metadataName === null ? undefined : CryptainerMetadata.of(METADATA_TREES[metadataName]!());
+    const encryptor = offloaded
+        ? CryptainerEncryptor.createOffloaded(profile, metadata, options)
+        : CryptainerEncryptor.createInline(profile, metadata, options);
+    const result = runEncryptor(encryptor, splitPayload(payload, chunkSize));
     profile.close();
     const cryptainerFile = `${name}${result.finished.cryptainerSuffix}`;
-    await writeFile(join(outputsDir, cryptainerFile), result.finished.cryptainer);
+    await writeFile(join(outputsDir, cryptainerFile), result.finished.document);
     let payloadFile: string | null = null;
-    if (options.ciphertextLocation === "offloaded") {
+    if (offloaded) {
         payloadFile = `${cryptainerFile}.payload`;
         await writeFile(join(outputsDir, payloadFile), result.payloadCiphertext);
     } else {
@@ -127,7 +133,8 @@ describe("outputs for the decryption by wacryptolib", () => {
                     await writeEncryptorOutputs(
                         `chunks_${profileName}_${documentFormat}_${ciphertextLocation}`,
                         profileName,
-                        { documentFormat, ciphertextLocation, metadata: METADATA_TREES[metadataName]!() },
+                        ciphertextLocation === "offloaded",
+                        { documentFormat },
                         metadataName,
                         payload,
                         4099,
@@ -142,7 +149,8 @@ describe("outputs for the decryption by wacryptolib", () => {
             await writeEncryptorOutputs(
                 `one_mebibyte_${documentFormat}`,
                 SINGLE_LAYER_PROFILE,
-                { documentFormat, ciphertextLocation: "offloaded" },
+                true,
+                { documentFormat },
                 null,
                 generatedPayload(1 << 20),
                 4096,
@@ -151,13 +159,15 @@ describe("outputs for the decryption by wacryptolib", () => {
     });
 
     it("include an empty payload", async () => {
-        await writeEncryptorOutputs("empty_payload", ALL_PAYLOAD_ALGOS_PROFILE, { ciphertextLocation: "offloaded" }, null, new Uint8Array(0), 0);
+        await writeEncryptorOutputs("empty_payload", ALL_PAYLOAD_ALGOS_PROFILE, true, {}, null, new Uint8Array(0), 0);
     });
 
     it("include a one-call cryptainer", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
         const payload = generatedPayload(33_333);
-        const cryptainer = encryptPayloadInOneCall(profile, payload, { documentFormat: "cbor", metadata: METADATA_TREES["ascii"]!() });
+        const cryptainer = encryptPayloadInOneCall(
+            profile, payload, CryptainerMetadata.of(METADATA_TREES["ascii"]!()), { documentFormat: "cbor" },
+        );
         profile.close();
         await writeFile(join(outputsDir, "one_call.crypt.cbor"), cryptainer);
         await record("one_call", ALL_PAYLOAD_ALGOS_PROFILE, "one_call.crypt.cbor", null, "ascii", payload);
@@ -167,7 +177,7 @@ describe("outputs for the decryption by wacryptolib", () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
         const payload = generatedPayload(10 << 20);
         const { stream, result } = createEncryptionStream(
-            CryptainerEncryptor.create(profile, { documentFormat: "json", ciphertextLocation: "offloaded" }),
+            CryptainerEncryptor.createOffloaded(profile, undefined, { documentFormat: "json" }),
         );
         profile.close();
         const collected: Uint8Array[] = [];
@@ -182,7 +192,7 @@ describe("outputs for the decryption by wacryptolib", () => {
             .pipeThrough(stream)
             .pipeTo(new WritableStream({ write: (chunk) => void collected.push(chunk) }));
         const finished = await result;
-        await writeFile(join(outputsDir, "web_stream.crypt.json"), finished.cryptainer);
+        await writeFile(join(outputsDir, "web_stream.crypt.json"), finished.document);
         await writeFile(join(outputsDir, "web_stream.crypt.json.payload"), concatenate(collected));
         await record("web_stream", ALL_PAYLOAD_ALGOS_PROFILE, "web_stream.crypt.json", "web_stream.crypt.json.payload", null, payload);
     });
@@ -193,15 +203,15 @@ describe("outputs for the decryption by wacryptolib", () => {
         const inputDir = await mkdtemp(join(tmpdir(), "wa-flightbox-input-"));
         const inputPath = join(inputDir, "payload.bin");
         await writeFile(inputPath, payload);
-        const offloaded = await encryptFileToCryptainer({
+        const offloaded = await encryptToFiles({
             profile, inputPath, outputDirectory: outputsDir, basename: "File_Helper.CRYPT",
-            options: { documentFormat: "cbor", ciphertextLocation: "offloaded" }, readChunkSize: 65536,
+            offloaded: true, options: { documentFormat: "cbor" }, readChunkSize: 65536,
         });
         expect(offloaded.cryptainerPath).toBe(join(outputsDir, "File_Helper.crypt.cbor"));
         await record("file_helper_offloaded", ALL_PAYLOAD_ALGOS_PROFILE, "File_Helper.crypt.cbor", "File_Helper.crypt.cbor.payload", null, payload);
-        await encryptFileToCryptainer({
+        await encryptToFiles({
             profile, input: [payload.subarray(0, 7), payload.subarray(7)], outputDirectory: outputsDir,
-            basename: "file_helper_inline", options: { metadata: METADATA_TREES["ascii"]!() },
+            basename: "file_helper_inline", metadata: CryptainerMetadata.of(METADATA_TREES["ascii"]!()),
         });
         await record("file_helper_inline", ALL_PAYLOAD_ALGOS_PROFILE, "file_helper_inline.crypt.json", null, "ascii", payload);
         profile.close();

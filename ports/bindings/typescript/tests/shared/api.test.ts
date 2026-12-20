@@ -8,15 +8,21 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
     CryptainerEncryptor,
+    CryptainerMetadata,
     DeviceProfile,
     FLIGHTBOX_ERROR_KINDS,
+    FLIGHTBOX_VERSION,
     FlightboxError,
     OFFLOADED_PAYLOAD_SUFFIX,
+    cryptainerFileName,
     encryptPayloadInOneCall,
+    getBuildInformation,
     initFlightbox,
     isFlightboxInitialized,
     isFlightboxTerminated,
+    normalizeCryptainerBasename,
 } from "#flightbox-test-build";
+import packageManifest from "../../package.json" with { type: "json" };
 import { createDeterministicEncryptor } from "#flightbox-test-build/testing";
 import {
     ALL_PAYLOAD_ALGOS_PROFILE,
@@ -87,12 +93,23 @@ describe("errors", () => {
             expect(error.description.length).toBeGreaterThan(0);
             expect(error.location).toBe("here");
             expect(error.instanceTerminated).toBe(false);
-            expect(error.message).toContain(error.statusName);
-            expect(error.message).toContain("here");
-            expect(error.message).toContain("a detail");
+            expect(error.message).toBe(`WA_STATUS_${kind}: ${error.description} (at here): a detail`);
             descriptions.add(error.description);
         }
         expect(descriptions.size).toBe(17);
+    });
+
+    it("have the text layout common to every implementation (spec \"Error message layout\")", () => {
+        const fixture = TEST_PROFILES["missing_second_key"]!;
+        const error = expectFlightboxError(() => DeviceProfile.load(decodeBase64(fixture.cbor_base64)), "MISSING_PUBLIC_KEY");
+        expect(error.message).toBe(
+            "WA_STATUS_MISSING_PUBLIC_KEY: no public key entry matches a key cipher layer "
+                + "(at cryptoconf.payload_cipher_layers[0].key_cipher_layers[1])",
+        );
+        expect(new FlightboxError("OUT_OF_MEMORY").message).toBe("WA_STATUS_OUT_OF_MEMORY: out of memory");
+        expect(new FlightboxError("WRONG_STATE", { detail: "the encryptor is closed" }).message).toBe(
+            "WA_STATUS_WRONG_STATE: call made in the wrong encryptor state: the encryptor is closed",
+        );
     });
 
     it("convert each verdict of the device profile samples, with its location", () => {
@@ -150,9 +167,14 @@ describe("the encryptor", () => {
         const profile = loadGoldenProfile(ALL_PAYLOAD_ALGOS_PROFILE);
         const payload = generatedPayload(1 << 20);
         for (const documentFormat of ["json", "cbor"] as const) {
-            const encryptor = CryptainerEncryptor.create(profile, { documentFormat, ciphertextLocation: "offloaded" });
+            const encryptor = CryptainerEncryptor.createOffloaded(profile, undefined, { documentFormat });
+            expect(encryptor.documentFormat).toBe(documentFormat);
+            expect(encryptor.isOffloaded).toBe(true);
             const result = runEncryptor(encryptor, splitPayload(payload, 4096));
-            for (const output of [...result.chunkOutputs, result.finished.remainingPayloadCiphertext, result.finished.cryptainer]) {
+            // The getters answer in every state, after finalization and close too
+            expect(encryptor.documentFormat).toBe(documentFormat);
+            expect(encryptor.isOffloaded).toBe(true);
+            for (const output of [...result.chunkOutputs, result.finished.remainingPayloadCiphertext, result.finished.document]) {
                 expect(output).toBeInstanceOf(Uint8Array);
                 expect(output.byteOffset).toBe(0);
                 expect(output.buffer.byteLength).toBe(output.length);
@@ -167,13 +189,15 @@ describe("the encryptor", () => {
 
     it("gives empty chunk outputs inline, and accepts empty chunks", () => {
         const profile = loadGoldenProfile();
-        const encryptor = CryptainerEncryptor.create(profile);
+        const encryptor = CryptainerEncryptor.createInline(profile);
+        expect(encryptor.documentFormat).toBe("json");
+        expect(encryptor.isOffloaded).toBe(false);
         expect(encryptor.encryptChunk(new Uint8Array(0)).length).toBe(0);
         expect(encryptor.encryptChunk(generatedPayload(70000)).length).toBe(0);
-        const finished = encryptor.finalize();
+        const finished = encryptor.finalizeCryptainer();
         expect(finished.remainingPayloadCiphertext.length).toBe(0);
         expect(finished.documentFormat).toBe("json");
-        expect(new TextDecoder().decode(finished.cryptainer.subarray(0, 1))).toBe("{");
+        expect(new TextDecoder().decode(finished.document.subarray(0, 1))).toBe("{");
         encryptor.close();
         profile.close();
     });
@@ -184,14 +208,14 @@ describe("the encryptor", () => {
         const backing = new Uint8Array(payload.length + 1000);
         backing.set(payload, 517);
         const view = backing.subarray(517, 517 + payload.length);
-        const options = { documentFormat: "cbor" as const, ciphertextLocation: "offloaded" as const };
-        const fromView = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [view]);
-        const fromFresh = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [payload.slice()]);
+        const options = { documentFormat: "cbor" as const };
+        const fromView = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, options, SEED), [view]);
+        const fromFresh = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, options, SEED), [payload.slice()]);
         const inPieces = runEncryptor(
-            createDeterministicEncryptor(profile, options, SEED),
+            createDeterministicEncryptor(profile, "offloaded", undefined, options, SEED),
             [view.subarray(0, 65537), view.subarray(65537, 65540), view.subarray(65540)],
         );
-        expectSameBytes(fromView.finished.cryptainer, fromFresh.finished.cryptainer, "cryptainer");
+        expectSameBytes(fromView.finished.document, fromFresh.finished.document, "cryptainer");
         expectSameBytes(fromView.payloadCiphertext, fromFresh.payloadCiphertext, "payload ciphertext");
         expectSameBytes(inPieces.payloadCiphertext, fromFresh.payloadCiphertext, "payload ciphertext in pieces");
         profile.close();
@@ -214,12 +238,11 @@ describe("the encryptor", () => {
                 throw new Error("overridden subarray");
             }
         }
-        const options = { ciphertextLocation: "offloaded" as const };
-        const expected = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [payload]);
+        const expected = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, undefined, SEED), [payload]);
         for (const chunk of [LyingLength.from(payload), OverriddenSubarray.from(payload)]) {
-            const result = runEncryptor(createDeterministicEncryptor(profile, options, SEED), [chunk]);
+            const result = runEncryptor(createDeterministicEncryptor(profile, "offloaded", undefined, undefined, SEED), [chunk]);
             expectSameBytes(result.payloadCiphertext, expected.payloadCiphertext, chunk.constructor.name);
-            expectSameBytes(result.finished.cryptainer, expected.finished.cryptainer, chunk.constructor.name);
+            expectSameBytes(result.finished.document, expected.finished.document, chunk.constructor.name);
         }
         profile.close();
     });
@@ -229,20 +252,12 @@ describe("the encryptor", () => {
         const detached = generatedPayload(64);
         structuredClone(detached.buffer, { transfer: [detached.buffer] });
         for (const wrong of [new Proxy(generatedPayload(64), {}), detached]) {
-            const encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+            const encryptor = CryptainerEncryptor.createOffloaded(profile);
             expectFlightboxError(() => encryptor.encryptChunk(wrong), "INVALID_ARGUMENT");
             expectFlightboxError(() => encryptor.encryptChunk(generatedPayload(1)), "WRONG_STATE");
             encryptor.close();
-            expectFlightboxError(
-                () => CryptainerEncryptor.create(profile, { metadata: { bytes: wrong } }),
-                "INVALID_ARGUMENT",
-                "metadata.bytes",
-            );
-            expectFlightboxError(
-                () => CryptainerEncryptor.create(profile, { metadataCbor: wrong }),
-                "INVALID_ARGUMENT",
-                "options.metadataCbor",
-            );
+            expectFlightboxError(() => CryptainerMetadata.of({ bytes: wrong }), "INVALID_ARGUMENT", "metadata.bytes");
+            expectFlightboxError(() => CryptainerMetadata.fromWaCbor(wrong), "INVALID_ARGUMENT", "bytes");
             expectFlightboxError(() => encryptPayloadInOneCall(profile, wrong), "INVALID_ARGUMENT", "payload");
             expectFlightboxError(() => DeviceProfile.load(wrong), "INVALID_ARGUMENT", "bytes");
         }
@@ -255,28 +270,67 @@ describe("the encryptor", () => {
         const profile = loadGoldenProfile();
         const bytes = generatedPayload(64);
         for (const wrong of [bytes.buffer, new DataView(bytes.buffer), new Uint16Array(32), "payload", undefined, [1]]) {
-            const encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+            const encryptor = CryptainerEncryptor.createOffloaded(profile);
             expectFlightboxError(() => encryptor.encryptChunk(wrong as never), "INVALID_ARGUMENT");
             expectFlightboxError(() => encryptor.encryptChunk(bytes), "WRONG_STATE");
-            expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+            expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
             encryptor.close();
         }
         profile.close();
     });
 
     it("refuses a profile that is not a DeviceProfile", () => {
-        expectFlightboxError(() => CryptainerEncryptor.create({} as never), "INVALID_ARGUMENT", "profile");
+        expectFlightboxError(() => CryptainerEncryptor.createInline({} as never), "INVALID_ARGUMENT", "profile");
+        expectFlightboxError(() => CryptainerEncryptor.createOffloaded({} as never), "INVALID_ARGUMENT", "profile");
+    });
+
+    it("takes the metadata as a CryptainerMetadata argument after the profile (spec \"Metadata argument\")", () => {
+        const profile = loadGoldenProfile();
+        const metadata = CryptainerMetadata.of({ device: "fb-07" });
+        for (const wrong of [{ device: "fb-07" }, Uint8Array.of(0xa0), "metadata", null]) {
+            expectFlightboxError(() => CryptainerEncryptor.createInline(profile, wrong as never), "INVALID_ARGUMENT", "metadata");
+            expectFlightboxError(() => CryptainerEncryptor.createOffloaded(profile, wrong as never), "INVALID_ARGUMENT", "metadata");
+            expectFlightboxError(() => encryptPayloadInOneCall(profile, generatedPayload(1), wrong as never), "INVALID_ARGUMENT", "metadata");
+        }
+        // One metadata object for any number of encryptors, giving the bytes of its WA-CBOR form
+        const fromTree = runEncryptor(createDeterministicEncryptor(profile, "inline", metadata, { documentFormat: "cbor" }, SEED), []);
+        const fromBytes = runEncryptor(
+            createDeterministicEncryptor(profile, "inline", CryptainerMetadata.fromWaCbor(metadata.toWaCbor()), { documentFormat: "cbor" }, SEED),
+            [],
+        );
+        expectSameBytes(fromBytes.finished.document, fromTree.finished.document, "metadata from its WA-CBOR form");
+        profile.close();
+    });
+
+    it("refuses the former location and metadata options (spec \"Location options removed\")", () => {
+        const profile = loadGoldenProfile();
+        const retired: [object, string][] = [
+            [{ ciphertextLocation: "offloaded" }, "options.ciphertextLocation"],
+            [{ ciphertextLocation: "inline" }, "options.ciphertextLocation"],
+            [{ metadata: { a: 1 } }, "options.metadata"],
+            [{ metadataCbor: Uint8Array.of(0xa0) }, "options.metadataCbor"],
+        ];
+        for (const [options, location] of retired) {
+            expectFlightboxError(() => CryptainerEncryptor.createInline(profile, undefined, options as never), "INVALID_ARGUMENT", location);
+            expectFlightboxError(() => CryptainerEncryptor.createOffloaded(profile, undefined, options as never), "INVALID_ARGUMENT", location);
+            expectFlightboxError(
+                () => encryptPayloadInOneCall(profile, generatedPayload(1), undefined, options as never),
+                "INVALID_ARGUMENT",
+                location,
+            );
+        }
+        profile.close();
     });
 });
 
 describe("the lifecycle", () => {
     it("refuses a chunk after finalization (spec \"Chunk after finalization\")", () => {
         const profile = loadGoldenProfile();
-        const encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+        const encryptor = CryptainerEncryptor.createOffloaded(profile);
         encryptor.encryptChunk(generatedPayload(100));
-        encryptor.finalize();
+        encryptor.finalizeCryptainer();
         expectFlightboxError(() => encryptor.encryptChunk(generatedPayload(1)), "WRONG_STATE");
-        expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+        expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
         encryptor.close();
         encryptor.close();
         expectFlightboxError(() => encryptor.encryptChunk(generatedPayload(1)), "WRONG_STATE");
@@ -285,43 +339,43 @@ describe("the lifecycle", () => {
 
     it("refuses every call after close, which is idempotent in every state", () => {
         const profile = loadGoldenProfile();
-        const fresh = CryptainerEncryptor.create(profile);
+        const fresh = CryptainerEncryptor.createInline(profile);
         fresh.close();
         fresh.close();
         expectFlightboxError(() => fresh.encryptChunk(generatedPayload(1)), "WRONG_STATE");
-        expectFlightboxError(() => fresh.finalize(), "WRONG_STATE");
-        const fed = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+        expectFlightboxError(() => fresh.finalizeCryptainer(), "WRONG_STATE");
+        const fed = CryptainerEncryptor.createOffloaded(profile);
         fed.encryptChunk(generatedPayload(5000));
         fed.close();
-        expectFlightboxError(() => fed.finalize(), "WRONG_STATE");
+        expectFlightboxError(() => fed.finalizeCryptainer(), "WRONG_STATE");
         profile.close();
         profile.close();
-        expectFlightboxError(() => CryptainerEncryptor.create(profile), "WRONG_STATE");
+        expectFlightboxError(() => CryptainerEncryptor.createInline(profile), "WRONG_STATE");
     });
 
     it("keeps encryptors valid after their profile is closed (spec \"Profile closed first\")", () => {
-        const options = { documentFormat: "cbor" as const, ciphertextLocation: "offloaded" as const };
+        const options = { documentFormat: "cbor" as const };
         const payload = generatedPayload(10_000);
         const openProfile = loadGoldenProfile(ALL_PAYLOAD_ALGOS_PROFILE);
-        const reference = runEncryptor(createDeterministicEncryptor(openProfile, options, SEED), [payload]);
+        const reference = runEncryptor(createDeterministicEncryptor(openProfile, "offloaded", undefined, options, SEED), [payload]);
         openProfile.close();
         const closedProfile = loadGoldenProfile(ALL_PAYLOAD_ALGOS_PROFILE);
-        const encryptor = createDeterministicEncryptor(closedProfile, options, SEED);
+        const encryptor = createDeterministicEncryptor(closedProfile, "offloaded", undefined, options, SEED);
         closedProfile.close();
         const result = runEncryptor(encryptor, [payload]);
-        expectSameBytes(result.finished.cryptainer, reference.finished.cryptainer, "cryptainer");
+        expectSameBytes(result.finished.document, reference.finished.document, "cryptainer");
         expectSameBytes(result.payloadCiphertext, reference.payloadCiphertext, "payload ciphertext");
     });
 
     it("defines [Symbol.dispose] exactly where the runtime has Symbol.dispose", () => {
         const profile = loadGoldenProfile();
-        const encryptor = CryptainerEncryptor.create(profile);
+        const encryptor = CryptainerEncryptor.createInline(profile);
         if (typeof Symbol.dispose === "symbol") {
             expect(typeof encryptor[Symbol.dispose]).toBe("function");
             encryptor[Symbol.dispose]();
-            expectFlightboxError(() => encryptor.finalize(), "WRONG_STATE");
+            expectFlightboxError(() => encryptor.finalizeCryptainer(), "WRONG_STATE");
             profile[Symbol.dispose]();
-            expectFlightboxError(() => CryptainerEncryptor.create(profile), "WRONG_STATE");
+            expectFlightboxError(() => CryptainerEncryptor.createInline(profile), "WRONG_STATE");
         } else {
             expect(Object.getOwnPropertySymbols(Object.getPrototypeOf(encryptor))).toEqual([]);
             encryptor.close();
@@ -333,38 +387,98 @@ describe("the lifecycle", () => {
 describe("the one-call helper", () => {
     it("gives the inline cryptainer of a whole payload", () => {
         const profile = loadGoldenProfile();
-        const cryptainer = encryptPayloadInOneCall(profile, generatedPayload(5000), { documentFormat: "cbor" });
-        expect(cryptainer).toBeInstanceOf(Uint8Array);
-        expect(cryptainer.length).toBeGreaterThan(5000);
-        expect(cryptainer.buffer.byteLength).toBe(cryptainer.length);
-        expectFlightboxError(
-            () => encryptPayloadInOneCall(profile, generatedPayload(1), { ciphertextLocation: "offloaded" } as never),
-            "INVALID_ARGUMENT",
-            "options.ciphertextLocation",
-        );
+        const document = encryptPayloadInOneCall(profile, generatedPayload(5000), undefined, { documentFormat: "cbor" });
+        expect(document).toBeInstanceOf(Uint8Array);
+        expect(document.length).toBeGreaterThan(5000);
+        expect(document.buffer.byteLength).toBe(document.length);
         expectFlightboxError(() => encryptPayloadInOneCall(profile, "payload" as never), "INVALID_ARGUMENT");
         profile.close();
     });
 
-    it("reads the options once, so that a second reading cannot make the encryptor offloaded", () => {
-        // Review of 2026-11-23: the options were checked, then read again to create the encryptor; an offloaded
-        // encryptor's payload ciphertext would be dropped, the cryptainer referring to a payload file never written
+    it("gives the bytes of the streaming calls (spec \"Same bytes as the streaming calls\")", () => {
+        // The test build's one-call path is the streaming one under the deterministic generator: the helper is
+        // compared, on its random-free parts, with an inline encryptor of the same arguments
+        const profile = loadGoldenProfile();
+        const metadata = CryptainerMetadata.of({ device: "fb-07" });
+        const payload = generatedPayload(5000);
+        const document = encryptPayloadInOneCall(profile, payload, metadata, { documentFormat: "json" });
+        const streamed = runEncryptor(CryptainerEncryptor.createInline(profile, metadata, { documentFormat: "json" }), [payload]);
+        const shape = (bytes: Uint8Array): unknown => {
+            const tree = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+            return [Object.keys(tree).sort(), tree["cryptainer_metadata"]];
+        };
+        expect(shape(document)).toEqual(shape(streamed.finished.document));
+        expect(document.length).toBeGreaterThan(5000);
+        profile.close();
+    });
+
+    it("reads the options once", () => {
+        // Review of 2026-11-23: the options were checked, then read again to create the encryptor
         const profile = loadGoldenProfile();
         let reads = 0;
         const options = {
-            documentFormat: "cbor" as const,
-            get ciphertextLocation(): undefined {
+            get documentFormat(): "json" | "cbor" {
                 reads++;
-                return (reads === 1 ? undefined : "offloaded") as undefined;
+                return reads === 1 ? "cbor" : "json";
             },
         };
-        const cryptainer = encryptPayloadInOneCall(profile, generatedPayload(5000), options);
+        const document = encryptPayloadInOneCall(profile, generatedPayload(5000), undefined, options);
         profile.close();
         expect(reads).toBe(1);
-        expect(cryptainer.length).toBeGreaterThan(5000);
+        expect(document[0]).not.toBe("{".charCodeAt(0));
     });
 
     it("exports the offloaded payload suffix of the library", () => {
         expect(OFFLOADED_PAYLOAD_SUFFIX).toBe(".payload");
+    });
+});
+
+describe("the profile limits", () => {
+    it("are given back by the profile (spec \"TypeScript profile limits\")", () => {
+        const bytes = goldenProfile(SINGLE_LAYER_PROFILE);
+        const byDefault = DeviceProfile.load(bytes);
+        expect(byDefault.limits).toEqual({ maxKeyCipherNestingDepth: 8, maxCborNestingDepth: 64, maxRsaModulusBits: 4096 });
+        expect(Object.isFrozen(byDefault.limits)).toBe(true);
+        const given = DeviceProfile.load(bytes, { maxKeyCipherNestingDepth: 4, maxCborNestingDepth: 32, maxRsaModulusBits: 3072 });
+        expect(given.limits).toEqual({ maxKeyCipherNestingDepth: 4, maxCborNestingDepth: 32, maxRsaModulusBits: 3072 });
+        const partial = DeviceProfile.load(bytes, { maxCborNestingDepth: 16 });
+        expect(partial.limits).toEqual({ maxKeyCipherNestingDepth: 8, maxCborNestingDepth: 16, maxRsaModulusBits: 4096 });
+        for (const profile of [byDefault, given, partial]) {
+            profile.close();
+        }
+        expect(given.limits.maxCborNestingDepth).toBe(32);
+    });
+});
+
+describe("file names", () => {
+    it("normalize a basename and give the cryptainer file name (spec \"Normalization and file name\")", () => {
+        expect(normalizeCryptainerBasename("Clip.CRYPT.JSON")).toBe("Clip");
+        expect(cryptainerFileName(normalizeCryptainerBasename("Clip.CRYPT.JSON"), "cbor")).toBe("Clip.crypt.cbor");
+        expect(normalizeCryptainerBasename("clip.crypt")).toBe("clip");
+        expect(normalizeCryptainerBasename("clip.crypt.cbor.bak")).toBe("clip.crypt.cbor.bak");
+        expect(cryptainerFileName("clip.crypt.json", "json")).toBe("clip.crypt.json");
+        expect(cryptainerFileName("clip", "json")).toBe("clip.crypt.json");
+        expectFlightboxError(() => cryptainerFileName("clip", "xml" as never), "INVALID_ARGUMENT", "documentFormat");
+        expectFlightboxError(() => normalizeCryptainerBasename(7 as never), "INVALID_ARGUMENT", "basename");
+    });
+});
+
+describe("the version and build information", () => {
+    it("give the version of the package (spec \"Version and build information\")", () => {
+        expect(FLIGHTBOX_VERSION).toBe(packageManifest.version);
+        const information = getBuildInformation();
+        expect(information).toEqual({
+            implementation: "typescript",
+            version: FLIGHTBOX_VERSION,
+            nativeLibraryVersion: information.nativeLibraryVersion,
+            backend: "RUSTCRYPTO",
+            documentFormats: ["json", "cbor"],
+            // These tests run over the test build
+            testSupport: true,
+        });
+        expect(information.nativeLibraryVersion).toMatch(/^\d+\.\d+\.\d+/);
+        expect(Object.isFrozen(information)).toBe(true);
+        expect(Object.isFrozen(information.documentFormats)).toBe(true);
+        expect(getBuildInformation()).toBe(information);
     });
 });

@@ -16,12 +16,12 @@ const MEASURED_CHUNKS = 64;
 const WARM_UP_CHUNKS = 4;
 
 function encryptChunks(profile: DeviceProfile, chunk: Uint8Array, count: number): number {
-    const encryptor = CryptainerEncryptor.create(profile, { ciphertextLocation: "offloaded" });
+    const encryptor = CryptainerEncryptor.createOffloaded(profile);
     let length = 0;
     for (let index = 0; index < count; index++) {
         length += encryptor.encryptChunk(chunk).length;
     }
-    length += encryptor.finalize().remainingPayloadCiphertext.length;
+    length += encryptor.finalizeCryptainer().remainingPayloadCiphertext.length;
     encryptor.close();
     return length;
 }

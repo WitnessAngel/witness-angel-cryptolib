@@ -10,14 +10,17 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use js_sys::Uint8Array;
+
 use wa_flightbox::{
-    EncryptorLimits, ErrorKind, Map, UUID_SIZE, Value, WA_CBOR_MAXIMUM_NESTING_DEPTH, decode_document_from_cbor,
+    DocumentFormat, EncryptorLimits, ErrorKind, Map, UUID_SIZE, Value, WA_CBOR_MAXIMUM_NESTING_DEPTH,
+    decode_document_from_cbor, write_document,
 };
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::errors::WasmError;
-use crate::javascript_bytes::{copy_from_javascript_array, expect_uint8_array};
+use crate::javascript_bytes::{copy_from_javascript_array, copy_to_new_javascript_array, expect_uint8_array};
 
 /// An open container of the tree being built.
 #[derive(Debug)]
@@ -248,6 +251,35 @@ impl MetadataTreeBuilder {
             BuilderState::Failed => Err(WasmError::new(ErrorKind::WrongState)),
         }
     }
+
+    /// The WA-CBOR bytes of the metadata, for a `CryptainerMetadata` of the TypeScript layer: the encoding of a
+    /// complete tree, or a copy of the WA-CBOR bytes given. Either is checked as an encryptor creation would check
+    /// it under the default limits: decoded by the library (the decoding errors, also for an Extended JSON keyword
+    /// map), and a map at the top (the invalid-profile error). The nesting limit of the profile is applied when an
+    /// encryptor is created. The invalid-argument error when no metadata or an incomplete tree was given.
+    pub fn to_cbor(&self) -> Result<Vec<u8>, WasmError> {
+        let cbor = match &self.state {
+            BuilderState::Complete(value) => {
+                let mut cbor = Vec::new();
+                write_document(value, DocumentFormat::Cbor, &mut cbor)?;
+                cbor
+            }
+            BuilderState::Cbor(cbor) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(cbor.len())
+                    .map_err(|_| WasmError::new(ErrorKind::OutOfMemory))?;
+                copy.extend_from_slice(cbor);
+                copy
+            }
+            BuilderState::Empty | BuilderState::Building(_) => return Err(invalid_argument()),
+            BuilderState::Failed => return Err(WasmError::new(ErrorKind::WrongState)),
+        };
+        let decoded = decode_document_from_cbor(&cbor, &EncryptorLimits::default())?;
+        if decoded.as_map().is_none() {
+            return Err(WasmError::new(ErrorKind::InvalidProfile));
+        }
+        Ok(cbor)
+    }
 }
 
 /// Builds the metadata of a cryptainer, either from a tree walked by the TypeScript layer or from WA-CBOR bytes.
@@ -330,6 +362,11 @@ impl WasmMetadataBuilder {
     pub fn set_cbor(&mut self, cbor: JsValue) -> Result<(), WasmError> {
         let cbor = copy_from_javascript_array(&expect_uint8_array(cbor)?)?;
         self.builder.set_cbor(cbor)
+    }
+
+    /// The checked WA-CBOR bytes of the metadata, in a new array (see [`MetadataTreeBuilder::to_cbor`]).
+    pub fn to_cbor(&self) -> Result<Uint8Array, WasmError> {
+        copy_to_new_javascript_array(&self.builder.to_cbor()?)
     }
 }
 
@@ -437,5 +474,45 @@ mod tests {
             kind_of(builder.metadata(&EncryptorLimits::default())),
             ErrorKind::DecodingError
         );
+    }
+
+    #[test]
+    fn metadata_is_encoded_and_checked_as_wa_cbor() {
+        let mut builder = MetadataTreeBuilder::new();
+        assert_eq!(kind_of(builder.to_cbor()), ErrorKind::InvalidArgument); // No metadata
+        builder.begin_map(2).unwrap();
+        builder.key("b".into()).unwrap();
+        builder.value(Value::Integer(1)).unwrap();
+        assert_eq!(kind_of(builder.to_cbor()), ErrorKind::InvalidArgument); // Incomplete tree
+        builder.key("a".into()).unwrap();
+        builder.value(Value::Bool(true)).unwrap();
+        builder.end().unwrap();
+        // The deterministic encoding: keys in canonical order
+        assert_eq!(builder.to_cbor().unwrap(), [0xa2, 0x61, b'a', 0xf5, 0x61, b'b', 0x01]);
+
+        // WA-CBOR bytes are copied unchanged once checked
+        let mut builder = MetadataTreeBuilder::new();
+        builder.set_cbor(alloc::vec![0xa1, 0x61, b'a', 0xf5]).unwrap();
+        assert_eq!(builder.to_cbor().unwrap(), [0xa1, 0x61, b'a', 0xf5]);
+        let mut builder = MetadataTreeBuilder::new();
+        builder.set_cbor(alloc::vec![0xa1, 0x61]).unwrap();
+        assert_eq!(kind_of(builder.to_cbor()), ErrorKind::DecodingError);
+
+        // A map at the top
+        let mut builder = MetadataTreeBuilder::new();
+        builder.begin_array(0).unwrap();
+        builder.end().unwrap();
+        assert_eq!(kind_of(builder.to_cbor()), ErrorKind::InvalidProfile);
+
+        // An Extended JSON keyword map is refused by the decoder of the library
+        let mut builder = MetadataTreeBuilder::new();
+        builder.begin_map(1).unwrap();
+        builder.key("inner".into()).unwrap();
+        builder.begin_map(1).unwrap();
+        builder.key("$uuid".into()).unwrap();
+        builder.value(Value::Text("x".into())).unwrap();
+        builder.end().unwrap();
+        builder.end().unwrap();
+        assert_eq!(kind_of(builder.to_cbor()), ErrorKind::DecodingError);
     }
 }

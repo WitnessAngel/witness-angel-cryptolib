@@ -3,17 +3,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 /**
- * Metadata as JavaScript values (design D6): the tree is walked here and built in Rust by `WasmMetadataBuilder`.
- * This layer checks types and shapes only; the encoding, the key order, duplicate keys and the Extended JSON keyword
- * rule stay in Rust.
+ * Metadata as JavaScript values (design D6), converted once into a {@link CryptainerMetadata}: the tree is walked
+ * here and built in Rust by `WasmMetadataBuilder`, which encodes it in WA-CBOR. This layer checks types and shapes
+ * only; the encoding, the key order, duplicate keys and the Extended JSON keyword rule stay in Rust.
  *
  * @module
  */
 
-import type { WasmMetadataBuilder } from "./wa_flightbox_wasm.js";
+import { WasmMetadataBuilder } from "./wa_flightbox_wasm.js";
 import { FlightboxError, invalidArgument, withLocation } from "./errors.js";
-import { isGenuineUint8Array, plainUint8Array } from "./options.js";
-import { callModule } from "./runtime.js";
+import { WA_CBOR_MAXIMUM_NESTING_DEPTH, isGenuineUint8Array, plainUint8Array } from "./options.js";
+import { callModule, enterModule, releaseModuleObject } from "./runtime.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -239,22 +239,77 @@ class MetadataWalk {
     }
 }
 
+// Metadata nests one level below the top of the cryptainer: at most one level less than WA-CBOR documents. The
+// nesting limit of the profile is applied by the Rust library when an encryptor is created.
+const MAXIMUM_METADATA_DEPTH = WA_CBOR_MAXIMUM_NESTING_DEPTH - 1;
+
+/** The checked WA-CBOR bytes of what `fill` gave to a new builder, the errors of the builder located at `metadata`. */
+function encodeWithBuilder(fill: (builder: WasmMetadataBuilder) => void): Uint8Array {
+    enterModule();
+    const builder = callModule(() => new WasmMetadataBuilder());
+    try {
+        fill(builder);
+        try {
+            return callModule(() => builder.to_cbor());
+        } catch (error) {
+            throw withLocation(error, "metadata");
+        }
+    } finally {
+        releaseModuleObject(() => builder.free());
+    }
+}
+
 /**
- * @internal Give the metadata of the options to `builder`: a tree, walked with at most `maximumDepth` nested maps and arrays
- * (the library's limit, which also stops cycles), or WA-CBOR bytes.
+ * The metadata of a cryptainer, stored in clear in its `cryptainer_metadata` field: a map converted and checked
+ * once, when the object is built, then usable by any number of encryptors. Its content is WA-CBOR bytes.
  */
-export function buildMetadata(
-    builder: WasmMetadataBuilder,
-    metadata: unknown,
-    metadataCbor: Uint8Array | undefined,
-    maximumDepth: number,
-): void {
-    if (metadataCbor !== undefined) {
-        callModule(() => builder.set_cbor(metadataCbor));
-        return;
+export class CryptainerMetadata {
+    readonly #waCbor: Uint8Array;
+
+    private constructor(waCbor: Uint8Array) {
+        this.#waCbor = waCbor;
     }
-    if (metadata === undefined) {
-        return;
+
+    /**
+     * The metadata of a tree, a `Map` with string keys or a plain object, converted at once: later changes to the
+     * tree do not change it. Its values are, recursively: `null`, booleans, safe integers, bigints in the signed
+     * 64-bit range, strings, `Uint8Array`s, {@link FlightboxUuid}s, arrays and maps of such values. A value of
+     * another type is the unsupported-type error, a malformed one the invalid-argument error, both located in the
+     * tree (`metadata.sensors[2].ratio`); a tree nested deeper than WA-CBOR allows, or cyclic, is the
+     * nesting-too-deep error. The rules of the Rust library are applied too: a map at the top (the invalid-profile
+     * error), no Extended JSON keyword map (the decoding error). The nesting limit of a profile loaded with a lower
+     * `maxCborNestingDepth` is applied when an encryptor is created.
+     */
+    static of(tree: MetadataMap): CryptainerMetadata {
+        return new CryptainerMetadata(
+            encodeWithBuilder((builder) => new MetadataWalk(builder, MAXIMUM_METADATA_DEPTH).value(tree, "metadata", 1)),
+        );
     }
-    new MetadataWalk(builder, maximumDepth).value(metadata, "metadata", 1);
+
+    /**
+     * Metadata already encoded in WA-CBOR (the bytes of a map), copied and checked at once with the decoder of the
+     * Rust library, under the largest WA-CBOR nesting depth: its decoding errors, and the invalid-profile error for
+     * a top-level item that is not a map.
+     */
+    static fromWaCbor(bytes: Uint8Array): CryptainerMetadata {
+        enterModule();
+        const plainBytes = plainUint8Array(bytes, "bytes", "the metadata");
+        return new CryptainerMetadata(encodeWithBuilder((builder) => callModule(() => builder.set_cbor(plainBytes))));
+    }
+
+    /** A copy of the WA-CBOR bytes of the metadata. */
+    toWaCbor(): Uint8Array {
+        return this.#waCbor.slice();
+    }
+
+    /** @internal The WA-CBOR bytes, not copied; the invalid-argument error for anything but a CryptainerMetadata. */
+    static bytesOf(metadata: unknown): Uint8Array {
+        if (!(metadata instanceof CryptainerMetadata)) {
+            throw invalidArgument(
+                "metadata",
+                "a CryptainerMetadata is expected (CryptainerMetadata.of(tree) or CryptainerMetadata.fromWaCbor(bytes))",
+            );
+        }
+        return metadata.#waCbor;
+    }
 }

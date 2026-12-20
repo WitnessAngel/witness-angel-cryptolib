@@ -55,11 +55,27 @@ pub enum SinkError {
 pub trait OutputSink {
     /// Take the next bytes of the output. After an error, the sink is not written to anymore.
     fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError>;
+
+    /// Write out what the sink still buffers, once the output is complete, and report a failure to do so (an
+    /// error must not be left to `Drop`, which cannot report it). [`CryptainerEncryptor::finalize`] calls it once
+    /// on an offloaded payload sink, after its last bytes and before the cryptainer is finished; nothing calls it
+    /// on a cryptainer sink, which its owner closes after [`FinishedCryptainer::write_cryptainer`]. Does nothing
+    /// by default.
+    ///
+    /// [`CryptainerEncryptor::finalize`]: crate::CryptainerEncryptor::finalize
+    /// [`FinishedCryptainer::write_cryptainer`]: crate::FinishedCryptainer::write_cryptainer
+    fn finish(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
 }
 
 impl<S: OutputSink + ?Sized> OutputSink for &mut S {
     fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
         (**self).write(bytes)
+    }
+
+    fn finish(&mut self) -> Result<(), SinkError> {
+        (**self).finish()
     }
 }
 

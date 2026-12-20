@@ -950,6 +950,72 @@ fn an_encryptor_is_unusable_after_a_failed_call() {
     }
 }
 
+/// A payload sink that keeps everything until `finish`, which fails with `finish_error` if any.
+struct DeferringSink {
+    pending_bytes: Vec<u8>,
+    finished_bytes: Vec<u8>,
+    finish_count: usize,
+    finish_error: Option<SinkError>,
+}
+
+impl OutputSink for DeferringSink {
+    fn write(&mut self, bytes: &[u8]) -> core::result::Result<(), SinkError> {
+        self.pending_bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> core::result::Result<(), SinkError> {
+        self.finish_count += 1;
+        if let Some(error) = self.finish_error {
+            return Err(error);
+        }
+        self.finished_bytes.append(&mut self.pending_bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn finalize_finishes_an_offloaded_payload_sink_and_reports_its_failure() {
+    let device_profile = load_sample("nested_all_layer_kinds");
+    let payload = build_payload(200);
+    for (finish_error, expected_kind) in [
+        (None, None),
+        (Some(SinkError::WriteFailure), Some(ErrorKind::SinkWriteFailure)),
+        (Some(SinkError::OutOfMemory), Some(ErrorKind::OutOfMemory)),
+    ] {
+        let mut sink = DeferringSink {
+            pending_bytes: Vec::new(),
+            finished_bytes: Vec::new(),
+            finish_count: 0,
+            finish_error,
+        };
+        let mut hooks = DeterministicHooks::new(80);
+        let mut encryptor = Encryptor::create_offloaded(
+            &device_profile,
+            None,
+            &EncryptorOptions::default(),
+            &mut hooks,
+            &mut sink,
+        )
+        .unwrap();
+        encryptor.encrypt_chunk(&payload).unwrap();
+        let result = encryptor.finalize_cryptainer();
+        assert_eq!(result.as_ref().err().map(|error| error.kind()), expected_kind);
+        assert_eq!(sink.finish_count, 1);
+        if finish_error.is_none() {
+            assert!(sink.pending_bytes.is_empty() && sink.finished_bytes.len() >= payload.len());
+        }
+    }
+
+    // An inline payload has no sink to finish, and the default finish does nothing
+    let mut hooks = DeterministicHooks::new(80);
+    let mut encryptor =
+        Encryptor::create_inline(&device_profile, None, &EncryptorOptions::default(), &mut hooks).unwrap();
+    encryptor.encrypt_chunk(&payload).unwrap();
+    encryptor.finalize_cryptainer().unwrap();
+    assert_eq!(OutputSink::finish(&mut Vec::new()), Ok(()));
+}
+
 /// A failure of the random hook, at each of its calls: the creation fails with the randomness error, and nothing
 /// was written anywhere.
 #[test]

@@ -174,6 +174,8 @@ the global allocator of the firmware (`alloc`). `wa_flightbox_host_tools` holds 
   (`None`, the default), those prefixes are zero, which only loses their ordering.
 - **`OutputSink::write`**: receives the serialized bytes in order, in pieces of any size. An error stops the
   operation (`ErrorKind::SinkWriteFailure`).
+- **`OutputSink::finish`**: optional, called by `finalize()` on an offloaded payload sink after its last bytes, so
+  that a sink which buffers writes them out and reports a failure, rather than leaving it to `Drop`.
 
 ## Features and limits
 

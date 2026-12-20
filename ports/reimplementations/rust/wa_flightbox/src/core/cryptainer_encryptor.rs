@@ -296,12 +296,13 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
     }
 
     /// End of step 2 and step 3: flush the cipher streams, store the payload MACs and the inline ciphertext if
-    /// any, and return the finished cryptainer. The cipher contexts and scratch buffers are released wiped. A
+    /// any, and return the finished cryptainer. The cipher contexts and scratch buffers are released wiped. An
+    /// offloaded payload sink gets its last bytes, then a call to [`OutputSink::finish`], and is dropped. A
     /// flightbox file encryptor also writes the last chunk item, if any, and the tail to its destination, then
     /// commits it.
     ///
-    /// Errors: as [`Self::encrypt_chunk`], and a failed commit as `ErrorKind::SinkWriteFailure`. The encryptor
-    /// is consumed in any case.
+    /// Errors: as [`Self::encrypt_chunk`], a failed [`OutputSink::finish`] included, and a failed commit as
+    /// `ErrorKind::SinkWriteFailure`. The encryptor is consumed in any case.
     pub fn finalize_cryptainer(mut self) -> Result<FinishedCryptainer> {
         if self.has_failed {
             return Err(Error::new(ErrorKind::WrongState));
@@ -312,7 +313,12 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         }
         let (inline_ciphertext, flightbox_file_destination) = match self.output {
             PayloadCiphertextOutput::Inline(inline_ciphertext) => (Some(inline_ciphertext), None),
-            PayloadCiphertextOutput::Offloaded(_) => (None, None),
+            PayloadCiphertextOutput::Offloaded(mut payload_ciphertext_sink) => {
+                payload_ciphertext_sink
+                    .finish()
+                    .map_err(|error| Error::new(sink_error_kind(error)))?;
+                (None, None)
+            }
             PayloadCiphertextOutput::FlightboxFile { destination, commit } => (None, Some((destination, commit))),
         };
         add_authentication_data(

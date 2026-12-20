@@ -76,20 +76,22 @@
 
 ## 6. TypeScript binding
 
-- [ ] 6.1 Replace `CryptainerEncryptor.create` and the `ciphertextLocation`, `metadata` and `metadataCbor` options with:
+- [x] 6.1 Replace `CryptainerEncryptor.create` and the `ciphertextLocation`, `metadata` and `metadataCbor` options with:
   - `CryptainerEncryptor.createInline(profile, metadata?, options?)` and `createOffloaded(profile, metadata?, options?)`;
   - a `CryptainerMetadata` class (`of(tree)`, `fromWaCbor(bytes)`) that converts and validates at construction.
 
   Rename `finalize()` to `finalizeCryptainer()` and the result field `cryptainer` to `document`. Change the one-call helper to `encryptPayloadInOneCall(profile, payload, metadata?, options?)`. Verified by the vitest suites under Node.js, Deno and Bun, the browser runs, and the golden-case replays.
-- [ ] 6.2 Rename `FlightboxLimits` to `EncryptorLimits`, with the members `maxKeyCipherNestingDepth`, `maxCborNestingDepth` and `maxRsaModulusBits`, and `DEFAULT_LIMITS` to `DEFAULT_ENCRYPTOR_LIMITS`. Add `DeviceProfile.limits`, and the `documentFormat` and `isOffloaded` getters on the encryptor. Verified by the limits and options tests (including the range refusals with their new locations, e.g. `limits.maxCborNestingDepth`).
-- [ ] 6.3 Adapt the helpers:
+- [x] 6.2 Rename `FlightboxLimits` to `EncryptorLimits`, with the members `maxKeyCipherNestingDepth`, `maxCborNestingDepth` and `maxRsaModulusBits`, and `DEFAULT_LIMITS` to `DEFAULT_ENCRYPTOR_LIMITS`. Add `DeviceProfile.limits`, and the `documentFormat` and `isOffloaded` getters on the encryptor. Verified by the limits and options tests (including the range refusals with their new locations, e.g. `limits.maxCborNestingDepth`).
+- [x] 6.3 Adapt the helpers:
   - the Web Streams adapter keeps its shape over `createOffloaded` and `finalizeCryptainer`;
   - in the Node.js entry point, rename `encryptFileToCryptainer` to `encryptToFiles`;
   - add `cryptainerFileName`.
 
   Verified by the stream and file helper tests, including an existing target file.
-- [ ] 6.4 Add `FLIGHTBOX_VERSION` and `getBuildInformation()`, and apply the error text layout (`WA_STATUS_<NAME>: <description> (at <location>): <detail>`) in `FlightboxError`. Update `src/testing/` (`createDeterministicEncryptor` takes the inline or offloaded choice and a metadata argument). Verified by unit tests and the release check that the test build is absent from `dist/`.
-- [ ] 6.5 Update `ports/bindings/typescript/README.md` and run `check_retired_api_names.py --tree typescript` on the generated `.d.ts`. Verified by the README examples run as tests (or type-checked by `tsc`) and the check passing.
+- [x] 6.4 Add `FLIGHTBOX_VERSION` and `getBuildInformation()`, and apply the error text layout (`WA_STATUS_<NAME>: <description> (at <location>): <detail>`) in `FlightboxError`. Update `src/testing/` (`createDeterministicEncryptor` takes the inline or offloaded choice and a metadata argument). Verified by unit tests and the release check that the test build is absent from `dist/`.
+- [x] 6.5 Update `ports/bindings/typescript/README.md` and run `check_retired_api_names.py --tree typescript` on the generated `.d.ts`. Verified by the README examples run as tests (or type-checked by `tsc`) and the check passing.
+
+  _2026-12-20: `build_and_test_typescript_bindings.sh` run on Windows (Git Bash), every step run and none skipped: Vitest under Node.js 26 (135 tests) and 22 (134), in Chromium, Firefox and WebKit (327), Deno (5 files, 116 steps) and Bun, the page scenarios, the package and release checks, the README samples, and the golden-case replays; `check_retired_api_names.py --tree typescript` reports 0 retired names in the 13 `.d.ts` files. The two wasm-bindgen-test steps failed there only because wasm-bindgen-test-runner 0.2.130 writes the crate's Windows path unescaped into a JavaScript string, where `\unify-encryptor-apis` is an invalid Unicode escape; the same two steps, run on a copy of the working tree under a path without `\u`, passed (profile verdicts, memory bounds, memory scan, WASM boundary, and the 64 MiB capped build)._
 
 ## 7. Java binding
 

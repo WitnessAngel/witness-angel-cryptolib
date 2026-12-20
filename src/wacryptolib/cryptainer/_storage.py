@@ -174,19 +174,22 @@ class ReadonlyCryptainerStorage:
         """
         logger.info("Decrypting cryptainer %r from storage", cryptainer_name_or_idx)
 
-        operation_report = OperationReport()
+        loading_report = OperationReport()
         cryptainer = self.load_cryptainer_from_storage(
-            cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report=operation_report
+            cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report=loading_report
         )
 
+        # Called without report, so that overrides of this method (in applications) keep their signature
         medium_content, operation_report = self._decrypt_payload_from_cryptainer(
             cryptainer,
             passphrase_mapper=passphrase_mapper,
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
-            operation_report=operation_report,
         )
+        if len(loading_report) and isinstance(operation_report, OperationReport):
+            loading_report.add_entries_of_report(operation_report)  # After the findings of the loading
+            operation_report = loading_report
         if medium_content is None:
             logger.error("Storage cryptainer %s decryption failed", cryptainer_name_or_idx)
         else:
@@ -200,7 +203,6 @@ class ReadonlyCryptainerStorage:
         verify_integrity_tags: bool,
         gateway_urls: Optional[list] = None,
         revelation_requestor_uid: Optional[uuid.UUID] = None,
-        operation_report: Optional[OperationReport] = None,
     ) -> tuple:
         return decrypt_payload_from_cryptainer(
             cryptainer,
@@ -209,7 +211,6 @@ class ReadonlyCryptainerStorage:
             verify_integrity_tags=verify_integrity_tags,
             gateway_urls=gateway_urls,
             revelation_requestor_uid=revelation_requestor_uid,
-            operation_report=operation_report,
         )  # Will fail if authorizations are not OK
 
     def check_cryptainer_sanity(self, cryptainer_name_or_idx):

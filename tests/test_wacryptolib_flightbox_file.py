@@ -1784,6 +1784,47 @@ def test_flightbox_storage_decryption_report(tmp_path):
     assert issubclass(FlightboxFileError, ValidationError)
 
 
+def test_storage_decryption_with_override_of_former_signature(tmp_path):
+    """Applications override `_decrypt_payload_from_cryptainer()` with its signature of older versions."""
+    from wacryptolib.cryptainer import CryptainerStorage, DecryptionErrorType, OperationReport
+
+    class _StorageWithFormerOverride(CryptainerStorage):
+        calls = []
+
+        def _decrypt_payload_from_cryptainer(
+            self, cryptainer, passphrase_mapper, verify_integrity_tags, gateway_urls=None, revelation_requestor_uid=None
+        ):
+            self.calls.append(cryptainer["cryptainer_state"])
+            return super()._decrypt_payload_from_cryptainer(
+                cryptainer,
+                passphrase_mapper=passphrase_mapper,
+                verify_integrity_tags=verify_integrity_tags,
+                gateway_urls=gateway_urls,
+                revelation_requestor_uid=revelation_requestor_uid,
+            )
+
+    keystore_pool = InMemoryKeystorePool()
+    payload = b"recorded data" * 100
+    path, _cryptainer = _make_flightbox_file(tmp_path, name="x.flightbox", payload=payload, keystore_pool=keystore_pool)
+    storage = _StorageWithFormerOverride(tmp_path, keystore_pool=keystore_pool)
+
+    result, operation_report = storage.decrypt_cryptainer_from_storage("x.flightbox")
+    assert result == payload and isinstance(operation_report, OperationReport)
+    assert not [e for e in operation_report.get_all_entries() if e["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR]
+    entry_count = len(operation_report)
+
+    # The findings of the loading still come first in the report, before the entries of the decryption
+    _rewrite_head(path, cryptainer_metadata=dict(a="forged"))
+    result, operation_report = storage.decrypt_cryptainer_from_storage("x.flightbox")
+    assert result == payload
+    entries = operation_report.get_all_entries()
+    assert len(entries) == entry_count + 1
+    assert entries[0]["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR
+    assert "cryptainer_metadata" in entries[0]["entry_message"]
+    assert DecryptionErrorType.FLIGHTBOX_FILE_ERROR not in [entry["entry_type"] for entry in entries[1:]]
+    assert storage.calls == ["FINISHED", "FINISHED"]
+
+
 def test_flightbox_storage_unfinished_file(tmp_path):
     from wacryptolib.cryptainer import CryptainerStorage
     from wacryptolib.exceptions import SchemaValidationError

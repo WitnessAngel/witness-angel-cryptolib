@@ -7,10 +7,10 @@
 
 ## 2. CPython cryptainer storage
 
-- [ ] 2.1 Normalize `filename_base` in `CryptainerStorage._get_new_cryptainer_filepath()`, before suffixes are appended, so that every writer (`encrypt_file`, `enqueue_file_for_encryption`, `create_cryptainer_encryption_stream`, sensors) creates NFC names. Verify with storage tests: an NFD basename gives an NFC `*.crypt.json` (and `.payload`, and `~` temporary) name, and an existing NFD cryptainer is not renamed by listing, decrypting or deleting it.
-- [ ] 2.2 Compare NFC forms in the warning about a cryptainer with the same basename in another format (cryptainer-file-naming). Verify with a test where `Café.crypt` (NFD) exists and `Café` (NFC) is encrypted: the warning names the NFD file and both files remain.
-- [ ] 2.3 Resolve names that match no listed cryptainer exactly by NFC form, in the storage lookups by name (load, decrypt, delete, and what the CLI uses), per design D6. Verify with tests: an NFD file is found under its NFC name, the error lists both files when two files are NFC-equivalent and the name matches neither exactly (skipped where the file system can't hold both, e.g. macOS), and an absent name keeps the current error.
-- [ ] 2.4 Add a test, run on Linux, that a storage opened on an NFD-named directory reads and writes inside it (requirement "Paths of existing files are used as given").
+- [x] 2.1 Normalize `filename_base` in `CryptainerStorage._get_new_cryptainer_filepath()`, before suffixes are appended, so that every writer (`encrypt_file`, `enqueue_file_for_encryption`, `create_cryptainer_encryption_stream`, sensors) creates NFC names. Verify with storage tests: an NFD basename gives an NFC `*.crypt.json` (and `.payload`, and `~` temporary) name, and an existing NFD cryptainer is not renamed by listing, decrypting or deleting it.
+- [x] 2.2 Compare NFC forms in the warning about a cryptainer with the same basename in another format (cryptainer-file-naming). Verify with a test where `Café.crypt` (NFD) exists and `Café` (NFC) is encrypted: the warning names the NFD file and both files remain.
+- [x] 2.3 Resolve names that match no listed cryptainer exactly by NFC form, in the storage lookups by name (load, decrypt, delete, and what the CLI uses), per design D6. Verify with tests: an NFD file is found under its NFC name, the error lists both files when two files are NFC-equivalent and the name matches neither exactly (skipped where the file system can't hold both, e.g. macOS), and an absent name keeps the current error.
+- [x] 2.4 Add a test, run on Linux, that a storage opened on an NFD-named directory reads and writes inside it (requirement "Paths of existing files are used as given").
 
 ## 3. CPython CLI and sensors
 

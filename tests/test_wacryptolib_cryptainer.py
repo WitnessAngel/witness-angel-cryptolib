@@ -10,9 +10,11 @@ import os
 import random
 import re
 import shutil
+import sys
 import tempfile
 import textwrap
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 from itertools import product
@@ -98,6 +100,7 @@ from wacryptolib.exceptions import (
     KeyLoadingError,
     AlgorithmNotSupported,
     AuthorizationError,
+    AmbiguousCryptainerNameError,
 )
 from wacryptolib.jsonrpc_client import JsonRpcProxy, status_slugs_response_error_handler
 from wacryptolib.keygen import generate_keypair, load_asymmetric_key_from_pem_bytestring
@@ -109,6 +112,7 @@ from wacryptolib.keystore import (
     generate_keypair_for_storage,
 )
 from wacryptolib.cryptainer._encryptor import FlightboxUtilitiesImpl
+from wacryptolib.cryptainer import FLIGHTBOX_FILE_FORMAT
 from wacryptolib.trustee import TrusteeApi
 from wacryptolib.utilities import (
     MAX_SHARED_SECRET_SHARD_COUNT,
@@ -5981,6 +5985,204 @@ def test_cryptainer_storage_warning_on_same_basename_in_another_format(tmp_path,
     assert storage.decrypt_cryptainer_from_storage("video.mp4.crypt")[0] == b"old"
     assert storage.decrypt_cryptainer_from_storage("video.mp4.crypt.cbor")[0] == b"newer"
     assert storage.decrypt_cryptainer_from_storage("video.mp4.crypt.json")[0] == b"newest"
+
+
+
+# Names whose NFC and NFD forms differ: "Cafe" with an acute accent ends with U+00E9 in NFC, with "e" and U+0301 in NFD
+_NFC_CAFE = "Caf\u00e9"
+_NFD_CAFE = "Cafe\u0301"
+
+
+def _filesystem_distinguishes_normalization_forms(directory):
+    """True if the filesystem of this directory can hold two files whose names differ only by their Unicode
+    normalization form (e.g. ext4 and NTFS, unlike APFS and HFS+ which resolve both forms to the same file)."""
+    probe_dir = Path(directory) / "nfc_probe"
+    probe_dir.mkdir()
+    try:
+        (probe_dir / _NFC_CAFE).write_bytes(b"")
+        (probe_dir / _NFD_CAFE).write_bytes(b"")
+        return len(os.listdir(probe_dir)) == 2
+    finally:
+        shutil.rmtree(probe_dir)
+
+
+def _has_decomposed_name(directory):
+    return any("\u0301" in name for name in os.listdir(directory))
+
+
+def test_cryptainer_storage_creates_nfc_names(tmp_path):
+    assert _NFC_CAFE != _NFD_CAFE and unicodedata.normalize("NFC", _NFD_CAFE) == _NFC_CAFE
+
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path
+    )
+    cryptainer_name = storage.encrypt_file(_NFD_CAFE + ".mp4", payload=b"sync", cryptainer_metadata=None)
+    assert cryptainer_name == _NFC_CAFE + ".mp4.crypt.json"
+    assert _get_sorted_filenames(tmp_path) == [_NFC_CAFE + ".mp4.crypt.json", _NFC_CAFE + ".mp4.crypt.json.payload"]
+
+    storage.enqueue_file_for_encryption(_NFD_CAFE + ".wav", payload=b"async", cryptainer_metadata=None)
+    storage.wait_for_idle_state()
+    assert _NFC_CAFE + ".wav.crypt.json" in _get_sorted_filenames(tmp_path)
+
+    # The temporary name of an encryption stream is in NFC too, for every storage format
+    for cryptainer_file_format, suffix in [(DocumentFormat.JSON, ".crypt.json"), (FLIGHTBOX_FILE_FORMAT, ".flightbox")]:
+        stream_storage = CryptainerStorage(
+            keystore_pool=DUMMY_KEYSTORE_POOL,
+            default_cryptoconf=SIMPLE_CRYPTOCONF,
+            cryptainer_dir=tmp_path,
+            cryptainer_file_format=cryptainer_file_format,
+        )
+        cryptainer_encryption_stream = stream_storage.create_cryptainer_encryption_stream(
+            _NFD_CAFE + ".avi", cryptainer_metadata=None, signature_policy=None
+        )
+        cryptainer_encryption_stream.encrypt_chunk(b"stream")
+        assert _NFC_CAFE + ".avi" + suffix + CRYPTAINER_TEMP_SUFFIX in _get_sorted_filenames(tmp_path)
+        cryptainer_encryption_stream.finalize_cryptainer()
+        assert _NFC_CAFE + ".avi" + suffix in _get_sorted_filenames(tmp_path)
+
+    assert not _has_decomposed_name(tmp_path)
+    assert storage.decrypt_cryptainer_from_storage(_NFC_CAFE + ".mp4.crypt.json")[0] == b"sync"
+    assert storage.decrypt_cryptainer_from_storage(_NFC_CAFE + ".wav.crypt.json")[0] == b"async"
+    assert storage.decrypt_cryptainer_from_storage(_NFC_CAFE + ".avi.flightbox")[0] == b"stream"
+
+    # NFC, not NFKC: compatibility characters are kept in names
+    assert storage.encrypt_file("\ufb01le\xb2", payload=b"x", cryptainer_metadata=None) == "\ufb01le\xb2.crypt.json"
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS and HFS+ don't accept names which aren't valid UTF-8")
+def test_cryptainer_storage_keeps_undecodable_names(tmp_path):
+    latin1_basename = b"Caf\xe9".decode("utf8", "surrogateescape")  # Lone surrogate, kept as given
+    if sys.platform == "win32":
+        latin1_basename = "Caf\udce9"  # Unpaired UTF-16 code unit, which NTFS accepts too
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path
+    )
+    cryptainer_name = storage.encrypt_file(latin1_basename, payload=b"latin1", cryptainer_metadata=None)
+    assert cryptainer_name == latin1_basename + ".crypt.json"
+    if sys.platform != "win32":
+        assert b"Caf\xe9.crypt.json" in os.listdir(os.fsencode(tmp_path))  # Raw byte 0xE9, as before
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"latin1"
+
+
+def test_cryptainer_storage_keeps_and_finds_nfd_names(tmp_path):
+    cryptainer = encrypt_payload_into_cryptainer(
+        keystore_pool=DUMMY_KEYSTORE_POOL, payload=b"copied", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
+    )
+    nfd_name = _NFD_CAFE + ".crypt.json"
+    nfc_name = _NFC_CAFE + ".crypt.json"
+    dump_cryptainer_to_filesystem(tmp_path / nfd_name, cryptainer=cryptainer)  # E.g. copied from another system
+    snapshot = {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)}
+    assert sorted(snapshot) == [nfd_name, nfd_name + ".payload"]
+
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, cryptainer_dir=tmp_path)
+
+    # Listings return the actual names
+    assert storage.list_cryptainer_names() == [Path(nfd_name)]
+    assert [entry["name"] for entry in storage.list_cryptainer_properties(with_size=True)] == [Path(nfd_name)]
+
+    # Lookups find the NFD cryptainer under both forms
+    for name in (nfd_name, nfc_name, Path(nfc_name)):
+        assert storage.is_valid_cryptainer_name(name)
+        assert storage.load_cryptainer_from_storage(name, include_payload_ciphertext=False)["cryptainer_uid"]
+        assert storage.decrypt_cryptainer_from_storage(name)[0] == b"copied"
+        storage.check_cryptainer_sanity(name)
+
+    # Nothing got created, renamed or modified
+    assert {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)} == snapshot
+
+    # An absent name keeps the usual error
+    assert not storage.is_valid_cryptainer_name("Caf\xe8.crypt.json")
+    with pytest.raises(FileNotFoundError):
+        storage.load_cryptainer_from_storage("Caf\xe8.crypt.json")
+
+    # Deletion under the NFC name removes the NFD cryptainer and its payload file
+    storage.delete_cryptainer(nfc_name)
+    assert _get_sorted_filenames(tmp_path) == []
+
+
+def test_cryptainer_storage_ambiguous_nfc_lookup(tmp_path):
+    if not _filesystem_distinguishes_normalization_forms(tmp_path):
+        pytest.skip("This filesystem can't hold two names which differ only by their normalization form")
+
+    # "\xc9t\xe9" in NFD, in NFC, and with its "\xc9" precomposed and its "\xe9" decomposed
+    nfd_name = unicodedata.normalize("NFD", "\xc9t\xe9.crypt.json")
+    nfc_name = unicodedata.normalize("NFC", nfd_name)
+    mixed_name = "\xc9te\u0301.crypt.json"
+    assert len({nfd_name, nfc_name, mixed_name}) == 3
+
+    for name, payload in [(nfd_name, b"nfd"), (nfc_name, b"nfc")]:
+        cryptainer = encrypt_payload_into_cryptainer(
+            keystore_pool=DUMMY_KEYSTORE_POOL, payload=payload, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
+        )
+        dump_cryptainer_to_filesystem(tmp_path / name, cryptainer=cryptainer, offload_payload_ciphertext=False)
+    snapshot = {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)}
+
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, cryptainer_dir=tmp_path)
+    assert sorted(storage.list_cryptainer_names()) == sorted([Path(nfd_name), Path(nfc_name)])
+
+    # Exact names keep their fast path
+    assert storage.decrypt_cryptainer_from_storage(nfd_name)[0] == b"nfd"
+    assert storage.decrypt_cryptainer_from_storage(nfc_name)[0] == b"nfc"
+
+    # A name matching neither exactly fails, naming both files
+    for lookup in (
+        lambda: storage.load_cryptainer_from_storage(mixed_name),
+        lambda: storage.decrypt_cryptainer_from_storage(mixed_name),
+        lambda: storage.delete_cryptainer(mixed_name),
+        lambda: storage.is_valid_cryptainer_name(mixed_name),
+    ):
+        with pytest.raises(AmbiguousCryptainerNameError) as exc_info:
+            lookup()
+        assert repr(nfd_name) in str(exc_info.value)
+        assert repr(nfc_name) in str(exc_info.value)
+
+    assert {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)} == snapshot
+
+
+def test_cryptainer_storage_warning_on_same_basename_in_another_normalization_form(tmp_path, log_records):
+    caplog = log_records
+    cryptainer = encrypt_payload_into_cryptainer(
+        keystore_pool=DUMMY_KEYSTORE_POOL, payload=b"old", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
+    )
+    nfd_legacy_name = _NFD_CAFE + ".crypt"
+    dump_cryptainer_to_filesystem(tmp_path / nfd_legacy_name, cryptainer=cryptainer)  # Legacy cryptainer, in NFD
+    legacy_snapshot = {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)}
+
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path
+    )
+    caplog.clear()
+    assert storage.encrypt_file(_NFC_CAFE, payload=b"new", cryptainer_metadata=None) == _NFC_CAFE + ".crypt.json"
+    (warning,) = _get_same_basename_warnings(caplog)
+    assert "Cryptainer %s.crypt.json " % _NFC_CAFE in warning
+    assert "existing cryptainer %s," % nfd_legacy_name in warning  # Its actual name
+
+    for name, content in legacy_snapshot.items():
+        assert (tmp_path / name).read_bytes() == content  # Both files remain, untouched
+    assert storage.decrypt_cryptainer_from_storage(nfd_legacy_name)[0] == b"old"
+    assert storage.decrypt_cryptainer_from_storage(_NFC_CAFE + ".crypt.json")[0] == b"new"
+
+    # An NFD basename gives the same warning, once
+    caplog.clear()
+    storage.encrypt_file(_NFD_CAFE, payload=b"newer", cryptainer_metadata=None, cryptoconf=SIMPLE_CRYPTOCONF)
+    (warning,) = _get_same_basename_warnings(caplog)
+    assert "existing cryptainer %s," % nfd_legacy_name in warning
+
+
+def test_cryptainer_storage_in_nfd_named_directory(tmp_path):
+    if not _filesystem_distinguishes_normalization_forms(tmp_path):
+        pytest.skip("This filesystem resolves both normalization forms of a name to the same directory")
+    nfd_dir = tmp_path / _NFD_CAFE
+    nfd_dir.mkdir()
+
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=nfd_dir
+    )
+    cryptainer_name = storage.encrypt_file("clip.mp4", payload=b"inside", cryptainer_metadata=None)
+    assert os.listdir(tmp_path) == [_NFD_CAFE]  # No directory created in NFC
+    assert sorted(os.listdir(nfd_dir)) == ["clip.mp4.crypt.json", "clip.mp4.crypt.json.payload"]
+    assert storage.list_cryptainer_names() == [Path(cryptainer_name)]
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"inside"
 
 
 def _seed_storage_with_legacy_corpus_cryptainer(tmp_path):

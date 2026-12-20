@@ -37,6 +37,10 @@ class KeystoreMetadataDoesNotExist(KeystoreDoesNotExist):
     # No KeystoreMetadataAlreadyExists needed for now
 
 
+class AmbiguousCryptainerNameError(ExistenceError):
+    pass  # E.g. a name matching no cryptainer exactly, but several ones in another Unicode normalization form
+
+
 # ---
 
 

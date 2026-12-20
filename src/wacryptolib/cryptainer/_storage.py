@@ -19,9 +19,10 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
     OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format
 from wacryptolib.cryptainer._filesystem import _is_flightbox_filename
-from wacryptolib.exceptions import FlightboxFileError
+from wacryptolib.exceptions import FlightboxFileError, AmbiguousCryptainerNameError
 from wacryptolib.keystore import KeystorePoolBase
-from wacryptolib.utilities import get_utc_now_date, is_file_basename, catch_and_log_exception, synchronized,     DocumentFormat
+from wacryptolib.utilities import get_utc_now_date, is_file_basename, catch_and_log_exception, synchronized, \
+    DocumentFormat, get_nfc_file_name
 
 
 class ReadonlyCryptainerStorage:
@@ -124,12 +125,45 @@ class ReadonlyCryptainerStorage:
         return result
 
     def is_valid_cryptainer_name(self, cryptainer_name):
-        cryptainer_path = self._make_absolute(cryptainer_name)
+        """Return True if the name designates an existing cryptainer file, possibly through its NFC form (see
+        `_resolve_cryptainer_name()`, whose AmbiguousCryptainerNameError is raised)."""
+        cryptainer_path = self._make_absolute(self._resolve_cryptainer_name(cryptainer_name))
         return cryptainer_path.is_file()
 
     def _make_absolute(self, cryptainer_name):
         assert is_file_basename(cryptainer_name), cryptainer_name
         return self._cryptainer_dir.joinpath(cryptainer_name)
+
+    def _resolve_cryptainer_name(self, cryptainer_name) -> Path:
+        """Return the actual name of the cryptainer designated by `cryptainer_name`, as a relative Path.
+
+        A name designating an existing file is returned as given (the filesystem decides, e.g. about letter case).
+        Otherwise, its Unicode NFC form is compared with those of the listed cryptainers, finished or not, so that
+        e.g. a cryptainer named in NFD on another system is found under its NFC name: a single match is returned
+        under its actual name, several matches raise AmbiguousCryptainerNameError, and without match the name is
+        returned as given (so that the usual error occurs when it is used). No file is ever renamed."""
+        cryptainer_name = Path(cryptainer_name)
+        if os.path.lexists(self._make_absolute(cryptainer_name)):
+            return cryptainer_name
+        normalized_name = get_nfc_file_name(cryptainer_name.name)
+        matching_names = [
+            listed_name
+            for listed_name in self.list_cryptainer_names(as_sorted_list=True, as_absolute_paths=False, finished=None)
+            if get_nfc_file_name(listed_name.name) == normalized_name
+        ]
+        if len(matching_names) > 1:
+            raise AmbiguousCryptainerNameError(
+                "Cryptainer name %r matches no file exactly, but several ones in another Unicode normalization form: %s"
+                % (cryptainer_name.name, ", ".join(repr(listed_name.name) for listed_name in matching_names))
+            )
+        if matching_names:
+            logger.debug(
+                "Cryptainer name %r resolved to the file %r, of the same NFC form",
+                cryptainer_name.name,
+                matching_names[0].name,
+            )
+            return matching_names[0]
+        return cryptainer_name
 
     def load_cryptainer_from_storage(
         self, cryptainer_name_or_idx, include_payload_ciphertext=True, operation_report: Optional[OperationReport] = None
@@ -141,6 +175,8 @@ class ReadonlyCryptainerStorage:
         Integer indexes only reach FINISHED cryptainers, but an unfinished one (its name ending with "~") can be
         loaded by its name, e.g. for a best-effort decryption with `allow_unfinished=True`.
 
+        A name which matches no file exactly is looked up by its Unicode NFC form, see `_resolve_cryptainer_name()`.
+
         The findings of the loading of a flightbox file are always logged, and added to `operation_report` if given.
         """
         if isinstance(cryptainer_name_or_idx, int):
@@ -148,7 +184,8 @@ class ReadonlyCryptainerStorage:
             cryptainer_name = cryptainer_names[cryptainer_name_or_idx]  # Will break if idx is out of bounds
         else:
             assert isinstance(cryptainer_name_or_idx, (Path, str)), repr(cryptainer_name_or_idx)
-            cryptainer_name = Path(cryptainer_name_or_idx)
+            assert not Path(cryptainer_name_or_idx).is_absolute(), cryptainer_name_or_idx
+            cryptainer_name = self._resolve_cryptainer_name(cryptainer_name_or_idx)
         assert not cryptainer_name.is_absolute(), cryptainer_name
 
         logger.info(
@@ -319,8 +356,10 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         delete_cryptainer_from_filesystem(cryptainer_filepath)
 
     def delete_cryptainer(self, cryptainer_name):
+        """Delete a cryptainer and its offloaded payload; a name which matches no file exactly is looked up by its
+        Unicode NFC form, see `_resolve_cryptainer_name()`."""
         logger.info("Intentionally deleting cryptainer %s" % cryptainer_name)
-        self._delete_cryptainer(cryptainer_name=cryptainer_name)
+        self._delete_cryptainer(cryptainer_name=self._resolve_cryptainer_name(cryptainer_name))
 
     def purge_exceeding_cryptainers(self) -> int:  # FIXME test this shortcut
         logger.info("Intentionally purging cryptainers")
@@ -424,20 +463,35 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         )
 
     def _get_new_cryptainer_filepath(self, filename_base) -> Path:
-        """Return the path of a new cryptainer, in the format of this storage, and warn about existing cryptainers
-        having the same basename in other formats (which are left untouched)."""
+        """Return the path of a new cryptainer, in the format of this storage, its name being in Unicode NFC
+        (unless the basename isn't valid Unicode), and warn about existing cryptainers having the same basename in
+        other formats, whatever their normalization form (they are left untouched)."""
+        filename_base = get_nfc_file_name(filename_base)  # Before suffixes, which are ASCII
         cryptainer_filepath = self._make_absolute(filename_base + self._cryptainer_suffix)
-        for suffix in CRYPTAINER_SUFFIXES:
-            if suffix == self._cryptainer_suffix:
+        sibling_names = [  # Already in NFC, like their basename
+            filename_base + suffix for suffix in CRYPTAINER_SUFFIXES if suffix != self._cryptainer_suffix
+        ]
+
+        def _warn_about_sibling(sibling_name):
+            logger.warning(
+                "Cryptainer %s is being written next to the existing cryptainer %s, which has the same basename"
+                " in another format",
+                cryptainer_filepath.name,
+                sibling_name,
+            )
+
+        reported_sibling_names = set()  # NFC forms
+        with os.scandir(self._cryptainer_dir) as entries:  # Actual names, e.g. in NFD
+            for entry in entries:
+                normalized_entry_name = get_nfc_file_name(entry.name)
+                if normalized_entry_name in sibling_names and normalized_entry_name not in reported_sibling_names:
+                    _warn_about_sibling(entry.name)
+                    reported_sibling_names.add(normalized_entry_name)
+        for sibling_name in sibling_names:
+            if sibling_name in reported_sibling_names:
                 continue
-            sibling_filepath = self._make_absolute(filename_base + suffix)
-            if sibling_filepath.exists():  # The filesystem decides whether letter case matters
-                logger.warning(
-                    "Cryptainer %s is being written next to the existing cryptainer %s, which has the same basename"
-                    " in another format",
-                    cryptainer_filepath.name,
-                    sibling_filepath.name,
-                )
+            if self._make_absolute(sibling_name).exists():  # The filesystem decides whether letter case matters
+                _warn_about_sibling(sibling_name)
         return cryptainer_filepath
 
     def _do_encrypt_payload_and_dump_cryptainer(self, filename_base, payload, cryptainer_metadata, cryptoconf) -> str:

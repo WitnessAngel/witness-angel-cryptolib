@@ -1058,27 +1058,10 @@ def validate_cryptainer(ctx, cryptainer_name):
     """
     try:
         cryptainer_storage = _get_cryptainer_storage(ctx)
-        operation_report = OperationReport()
-        cryptainer = cryptainer_storage.load_cryptainer_from_storage(
-            cryptainer_name, include_payload_ciphertext=True, operation_report=operation_report
-        )
-        _raise_on_flightbox_file_error(operation_report)
-        check_cryptainer_sanity(cryptainer)
+        cryptainer_storage.check_cryptainer_sanity(cryptainer_name)  # Fails on an error finding of a flightbox file
         logger.info("Cryptainer file '%s' is valid" % cryptainer_name)
     except ValidationError as exc:
         raise click.UsageError("Cryptainer file '%s' is invalid: %r" % (cryptainer_name, exc))
-
-
-def _raise_on_flightbox_file_error(operation_report):
-    from wacryptolib.cryptainer import DecryptionErrorCriticity, DecryptionErrorType
-    from wacryptolib.exceptions import FlightboxFileError
-
-    for entry in operation_report.get_error_entries():
-        if (
-            entry["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR
-            and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
-        ):
-            raise FlightboxFileError(entry["entry_message"])
 
 
 @cryptainer_group.command("summarize")

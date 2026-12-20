@@ -494,7 +494,8 @@ fn cryptoconf_cases() -> Vec<(String, Option<ErrorKind>, String)> {
         (shared_secret_layer("-1", &shard(rsa)), ".key_shared_secret_threshold"),
         (shared_secret_layer("3", &two_shards), ".key_shared_secret_threshold"),
         (shared_secret_layer("'1'", &shard(rsa)), ".key_shared_secret_threshold"),
-        (shared_secret_layer("1", ""), ".key_shared_secret_threshold"),
+        // An empty list is the fault, whatever the threshold, as in the C library (C-17)
+        (shared_secret_layer("1", ""), ".key_shared_secret_shards"),
         (
             format!(
                 "{{'key_cipher_algo': '[SHARED_SECRET]', 'key_shared_secret_shards': [{}]}}",

@@ -572,6 +572,14 @@ def _add_escaped_key_samples(collector):
                   "WA_STATUS_INVALID_PROFILE", ENTRY_0 + r".cl\xC3\xA9\xE2\x80\xA8\x20a\x2Eb\x5B0\x5D\x5C")
 
 
+def _add_empty_shard_list_samples(collector):
+    # An empty shard list is the fault, at the list, whatever the threshold
+    for name, threshold in [("shard_list_empty", 1), ("shard_list_empty_threshold_zero", 0)]:
+        collector.add(name, helpers.encode_cbor_item(helpers.build_raw_device_profile(
+            _cryptoconf(_payload_layer([_shared_secret_layer(threshold)])))),
+            "WA_STATUS_INVALID_PROFILE", KEY_LAYER_0 + ".key_shared_secret_shards")
+
+
 def _c_string(text):
     assert '"' not in text and text.isascii() and text.isprintable()
     return '"%s"' % text.replace("\\", "\\\\")
@@ -588,6 +596,7 @@ def collect_device_profile_samples() -> list:
     _add_constraint_samples(collector)
     _add_cryptoconf_samples(collector)
     _add_escaped_key_samples(collector)
+    _add_empty_shard_list_samples(collector)
     return collector.samples
 
 

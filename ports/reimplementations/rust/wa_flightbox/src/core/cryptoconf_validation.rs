@@ -217,8 +217,9 @@ fn validate_shared_secret_layer(
         .and_then(Value::as_array)
         .ok_or(ErrorKind::InternalError)?;
     let previous_length = location.push_key("key_shared_secret_shards");
-    // Section 3.7: at most 30 shards, checked before the shards themselves
-    if shards.len() > MAX_SHARED_SECRET_SHARD_COUNT {
+    // An empty list is the fault, whatever the threshold, as in the C library; section 3.7 allows at most 30 shards,
+    // checked before the shards themselves
+    if shards.is_empty() || shards.len() > MAX_SHARED_SECRET_SHARD_COUNT {
         return Err(ErrorKind::InvalidProfile);
     }
     for (shard_index, shard) in shards.iter().enumerate() {

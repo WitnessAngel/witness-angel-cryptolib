@@ -2748,6 +2748,24 @@ static const char *const wa_device_profile_sample_147_hex[] = {
     "6f66696c655f312e30",
     NULL};
 
+static const char *const wa_device_profile_sample_148_hex[] = {
+    "a36a63727970746f636f6e66a26c6b6579636861696e5f756964d825500d0d0d0d000040008000000000000001757061796c6f61645f6369",
+    "706865725f6c617965727381a3716b65795f6369706865725f6c617965727381a36f6b65795f6369706865725f616c676f6f5b5348415245",
+    "445f5345435245545d78186b65795f7368617265645f7365637265745f73686172647380781b6b65795f7368617265645f7365637265745f",
+    "7468726573686f6c6401737061796c6f61645f6369706865725f616c676f674145535f434243781d7061796c6f61645f6369706865727465",
+    "78745f7369676e6174757265738073747275737465655f7075626c69635f6b65797380756465766963655f70726f66696c655f666f726d61",
+    "74781c666c69676874626f785f6465766963655f70726f66696c655f312e30",
+    NULL};
+
+static const char *const wa_device_profile_sample_149_hex[] = {
+    "a36a63727970746f636f6e66a26c6b6579636861696e5f756964d825500d0d0d0d000040008000000000000001757061796c6f61645f6369",
+    "706865725f6c617965727381a3716b65795f6369706865725f6c617965727381a36f6b65795f6369706865725f616c676f6f5b5348415245",
+    "445f5345435245545d78186b65795f7368617265645f7365637265745f73686172647380781b6b65795f7368617265645f7365637265745f",
+    "7468726573686f6c6400737061796c6f61645f6369706865725f616c676f674145535f434243781d7061796c6f61645f6369706865727465",
+    "78745f7369676e6174757265738073747275737465655f7075626c69635f6b65797380756465766963655f70726f66696c655f666f726d61",
+    "74781c666c69676874626f785f6465766963655f70726f66696c655f312e30",
+    NULL};
+
 static const wa_device_profile_sample_t wa_device_profile_samples[] = {
     {"corpus_2026_current_01", wa_device_profile_sample_0_hex, WA_STATUS_OK, WA_STATUS_OK, "", 1},
     {"corpus_2026_current_05", wa_device_profile_sample_1_hex, WA_STATUS_OK, WA_STATUS_OK, "", 3},
@@ -2897,6 +2915,8 @@ static const wa_device_profile_sample_t wa_device_profile_samples[] = {
     {"invalid_corpus_unknown_trustee_type", wa_device_profile_sample_145_hex, WA_STATUS_INVALID_PROFILE, WA_STATUS_OK, NULL, 0},
     {"entry_unknown_key_control_characters", wa_device_profile_sample_146_hex, WA_STATUS_INVALID_PROFILE, WA_STATUS_OK, "trustee_public_keys[0].\\x1B\\x5B31m\\x7F", 0},
     {"entry_unknown_key_non_ascii_and_path_syntax", wa_device_profile_sample_147_hex, WA_STATUS_INVALID_PROFILE, WA_STATUS_OK, "trustee_public_keys[0].cl\\xC3\\xA9\\xE2\\x80\\xA8\\x20a\\x2Eb\\x5B0\\x5D\\x5C", 0},
+    {"shard_list_empty", wa_device_profile_sample_148_hex, WA_STATUS_INVALID_PROFILE, WA_STATUS_OK, "cryptoconf.payload_cipher_layers[0].key_cipher_layers[0].key_shared_secret_shards", 0},
+    {"shard_list_empty_threshold_zero", wa_device_profile_sample_149_hex, WA_STATUS_INVALID_PROFILE, WA_STATUS_OK, "cryptoconf.payload_cipher_layers[0].key_cipher_layers[0].key_shared_secret_shards", 0},
 };
 
 #endif /* WA_DEVICE_PROFILE_SAMPLES_H */

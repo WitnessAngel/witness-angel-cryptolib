@@ -73,6 +73,12 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: ports/reimplementations/rust
       - run: rustup toolchain install nightly --profile minimal
+      # The minimum supported Rust version (rust-version of the workspace): the default members, the test driver
+      # included, still build with it
+      - run: |
+          rustup toolchain install 1.87 --profile minimal
+          cargo +1.87 check --locked --all-targets --features wa_flightbox_host_tools/test-driver
+        working-directory: ports/reimplementations/rust
       - run: cargo install --locked cargo-fuzz cargo-deny
       - run: python -m pip install tox
       - run: python -m tox -e rust_flightbox

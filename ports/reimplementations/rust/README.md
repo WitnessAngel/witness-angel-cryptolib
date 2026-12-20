@@ -265,7 +265,7 @@ randomness. Both backends produce byte-identical cryptainers for identical rando
 `wa_flightbox_backend_rustcrypto`, over `aes` 0.9, `chacha20` 0.10, `poly1305` 0.9, `sha2` 0.11, `hmac` 0.13,
 `x25519-dalek` 3.0, `crypto-bigint` 0.7 and `ml-kem` 0.3 (exact versions in `Cargo.lock`). The minimum Rust
 version is 1.87, the highest one these crates require; the workspace is developed with the toolchain pinned in
-`rust-toolchain.toml`.
+`rust-toolchain.toml`, and the CI checks that the default members still build with 1.87.
 
 - No C code, no `unsafe` code of ours; the crates have their own, reviewed upstream.
 - The software AES of the `aes` crate is constant-time (fixsliced), not table-based.

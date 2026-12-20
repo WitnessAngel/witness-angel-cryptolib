@@ -311,7 +311,8 @@ def _retrieve_keystore_passphrase():
         logger.info("Using passphrase specified as WA_PASSPHRASE environment variable")
     else:
         keystore_passphrase = click.prompt("Please enter a passphrase for the authenticator", hide_input=True)
-    assert keystore_passphrase, keystore_passphrase  # MUST be non-empty now
+    if not keystore_passphrase.strip():  # Not an assert (python -O), which would also print the passphrase
+        raise click.UsageError("The passphrase must not be empty, nor only made of whitespace")
 
     return keystore_passphrase
 

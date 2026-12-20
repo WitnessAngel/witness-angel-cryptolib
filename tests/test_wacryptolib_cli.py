@@ -289,6 +289,16 @@ def test_cli_authenticator_management(tmp_path):
         assert "A non-empty passphrase hint must be provided" in result.stderr
         assert not authenticator_path.exists()
 
+    for blank_passphrase in ["  ", "\t"]:  # Refused cleanly, without printing it in an AssertionError
+        result = runner.invoke(
+            cli,
+            ["authenticator", "create", str(authenticator_path), "--owner", "Donald", "--passphrase-hint", "somehint"],
+            env=dict(WA_PASSPHRASE=blank_passphrase),
+        )
+        assert result.exit_code == 2
+        assert "The passphrase must not be empty, nor only made of whitespace" in result.stderr
+        assert not authenticator_path.exists()
+
     result = runner.invoke(cli, ["authenticator", "delete", str(tmp_path)])
     assert result.exit_code == 1
     assert "not an initialized authenticator" in result.stderr

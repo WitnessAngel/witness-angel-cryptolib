@@ -282,6 +282,10 @@ Development
 * `TrusteeApi.decrypt_with_private_key()` now calls `_check_keypair_authorization()` before loading the private key,
   like `request_decryption_authorization()`, so that subclasses gating decryption there are no longer bypassed; the
   decryptor reports the `AuthorizationError` as an ASYMMETRIC_DECRYPTION_ERROR entry
+* `generate_keypair()` raises `ValueError` for a passphrase which is empty once stripped and normalized (e.g. only
+  whitespace), and for a passphrase given with `serialize=False`, instead of an `AssertionError`, which under
+  `python -O` let the private key be exported unencrypted; `flightbox authenticator create` refuses such a passphrase
+  (from `WA_PASSPHRASE` or the prompt) with a usage error, instead of an `AssertionError` printing it
 
 
 Version 0.12

@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+from unittest import mock
+
 import pytest
 import unicodedata
 
@@ -22,6 +24,7 @@ from wacryptolib.keygen import (
     SUPPORTED_SYMMETRIC_KEY_ALGOS,
     _encode_passphrase,
     check_symkey_dict_sanity,
+    _serialize_key_object_to_pem_bytestring,
     generate_symkey,
 )
 from wacryptolib.signature import SUPPORTED_SIGNATURE_ALGOS
@@ -183,6 +186,23 @@ def test_generate_and_load_passphrase_protected_asymmetric_key(key_algo):
             load_asymmetric_key_from_pem_bytestring(
                 key_pem=keypair["private_key"], key_algo=key_algo, passphrase=None  # Missing passphrase
             )
+
+
+def test_generate_keypair_refuses_empty_passphrases():
+    # Not asserts, which vanish under python -O and then left the private key unencrypted
+    with mock.patch("wacryptolib._crypto_backend.generate_rsa_keypair", side_effect=AssertionError("Generated")):
+        for empty_passphrase in ["", "   ", "\t\n", "　", b""]:  # NFKC turns the ideographic space into a space
+            with pytest.raises(ValueError, match="Passphrase is empty after normalization"):
+                wacryptolib.keygen.generate_keypair(key_algo="RSA_OAEP", passphrase=empty_passphrase)
+
+    with pytest.raises(ValueError, match="requires serialize=True"):
+        wacryptolib.keygen.generate_keypair(key_algo="RSA_OAEP", serialize=False, passphrase="abc")
+
+    keypair = wacryptolib.keygen.generate_keypair(key_algo="RSA_OAEP", serialize=False)
+    with pytest.raises(ValueError, match="Passphrase is empty after normalization"):
+        _serialize_key_object_to_pem_bytestring(keypair["private_key"], key_algo="RSA_OAEP", passphrase=b"")
+    with pytest.raises(TypeError, match="Passphrase must be bytes here, not str"):
+        _serialize_key_object_to_pem_bytestring(keypair["private_key"], key_algo="RSA_OAEP", passphrase="abc")
 
 
 @pytest.mark.parametrize(

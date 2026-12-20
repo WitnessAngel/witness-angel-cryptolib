@@ -22,6 +22,13 @@ def _encode_passphrase(passphrase: str):
     return unicodedata.normalize("NFKC", passphrase.strip()).encode("utf8")
 
 
+def _check_passphrase_not_empty(passphrase: Optional[bytes]):
+    """Raise ValueError for an empty (encoded) passphrase, e.g. a str made only of whitespace, which would else leave
+    a private key unprotected (python-schema asserts vanish under python -O)."""
+    if passphrase is not None and not passphrase:
+        raise ValueError("Passphrase is empty after normalization")
+
+
 def generate_symkey(cipher_algo: str) -> dict:
     """
     Generate the strongest dict of keys/initializers possible for the wanted symmetric cipher,
@@ -89,10 +96,12 @@ def generate_keypair(
 
 # Intermediate function to help monkey-patching in tests
 def _do_generate_keypair(key_algo, serialize, key_length_bits, curve, passphrase):
-    assert serialize or passphrase is None
+    if not serialize and passphrase is not None:  # Not an assert (python -O)
+        raise ValueError("A passphrase requires serialize=True, since it protects the exported private key")
 
     if isinstance(passphrase, str):
         passphrase = _encode_passphrase(passphrase)
+    _check_passphrase_not_empty(passphrase)  # Before generating anything
 
     potential_params = dict(key_length_bits=key_length_bits, curve=curve)
 
@@ -195,9 +204,9 @@ def _serialize_key_object_to_pem_bytestring(key, key_algo: str, passphrase: Opti
 
     If a passphrase is provided, the key (which must be PRIVATE) is encrypted with it.
     The exact encryption of the key depends on its key_algo."""
-    assert passphrase is None or (isinstance(passphrase, bytes) and passphrase), type(
-        passphrase
-    )  # No implicit encoding here
+    if passphrase is not None and not isinstance(passphrase, bytes):  # No implicit encoding here
+        raise TypeError("Passphrase must be bytes here, not %s" % type(passphrase).__name__)
+    _check_passphrase_not_empty(passphrase)  # Not an assert (python -O), else the key would be exported in clear
     pem_export_function = ASYMMETRIC_KEY_ALGOS_REGISTRY[key_algo]["pem_export_function"]
     key_pem = pem_export_function(key, passphrase=passphrase)
     if isinstance(key_pem, str):

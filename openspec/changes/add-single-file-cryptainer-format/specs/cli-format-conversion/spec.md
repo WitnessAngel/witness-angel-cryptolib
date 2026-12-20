@@ -83,10 +83,59 @@ The `encrypt` command SHALL accept `--format flightbox`. It SHALL then write the
 - **WHEN** `flightbox cryptainer summarize x.flightbox` is run on a flightbox file of 1 GiB
 - **THEN** the summary of its last document is printed, and the content of its chunks is not read
 
+### Requirement: Source and target formats of convert-format
+The source format of `convert-format` SHALL be recognized as specified by the document file format recognition rules, and by the recognition rules of flightbox files. The target format SHALL be the one given by the extension of `TARGET`, which SHALL be `.json`, `.cbor` or `.flightbox` in any letter case, normalized per the typed names requirement (any other extension is a usage error), or, without `-o`, the format opposite to the source's, WA-CBOR being the opposite of a flightbox file.
+
+#### Scenario: Cryptainer to flightbox file
+- **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run on a valid finished cryptainer
+- **THEN** `x.flightbox` is a flightbox file holding this cryptainer, and `x.crypt.cbor` is unchanged
+
+### Requirement: Writing of the convert-format target
+The target of `convert-format` SHALL be written at the path given, once normalized, by the library's default writer of its format.
+
+#### Scenario: WA-CBOR target written by the default writer
+- **WHEN** `flightbox convert-format conf.json -o Out.CBOR` is run on a valid Extended JSON cryptoconf
+- **THEN** `Out.cbor` holds the bytes that the library's default WA-CBOR writer gives for this cryptoconf
+
+### Requirement: Payload file of a packed or unpacked document
+Flightbox files have no payload file; when `convert-format` packs or unpacks a flightbox file, packing SHALL read, and unpacking SHALL write, the payload file of the document.
+
+#### Scenario: No payload file for a flightbox target
+- **WHEN** an offloaded cryptainer `x.crypt.json` is packed into `x.flightbox`
+- **THEN** no `x.flightbox.payload` file is written
+
+### Requirement: File format of a generated cryptoconf
+For `cryptoconf generate-simple`, the format SHALL default to the one given by the `-o` file extension (`.json` or `.cbor`), and to `json` otherwise, the extension being matched in any letter case and normalized to lowercase in the created file name; a `--format` contradicting the `-o` extension SHALL be a usage error; CBOR output to STDOUT SHALL be written as raw bytes.
+
+#### Scenario: CBOR cryptoconf written to STDOUT
+- **WHEN** `flightbox cryptoconf generate-simple --format cbor add-payload-cipher-layer ...` is run without `-o`
+- **THEN** the WA-CBOR bytes of the cryptoconf are written to STDOUT as raw bytes
+
+### Requirement: Display format option of listing and viewing commands
+On listing and viewing commands, `--format plain|json` SHALL keep its meaning of display format, and the `--help` of each command SHALL make clear whether its `--format` is a display format or a file format.
+
+#### Scenario: Display format of a listing
+- **WHEN** `flightbox cryptainer list --format json` is run
+- **THEN** the cryptainers are listed in JSON, and the `--help` of `cryptainer list` presents its `--format` as a display format, while that of `encrypt` presents its `--format` as a file format
+
+### Requirement: Cryptainer suffix stripped from the encrypt basename
+When `encrypt -o` is given a basename ending with one of the `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes, matched in any letter case, the suffix SHALL be stripped, and the lowercase suffix of the requested format appended.
+
+#### Scenario: Premature flightbox suffix stripped
+- **WHEN** `flightbox encrypt video.mp4 -o Clip.FLIGHTBOX --format cbor` is run
+- **THEN** the storage receives `Clip.crypt.cbor`, on every platform
+
+### Requirement: Default output name of cryptainer decrypt
+When `cryptainer decrypt` derives its default output filename, it SHALL strip whichever of the `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes the cryptainer name ends with, matched in any letter case; a temporary `~` name ends with none of them, and keeps getting the `.decrypted` extension.
+
+#### Scenario: Flightbox file decrypted
+- **WHEN** `flightbox cryptainer decrypt video.mp4.flightbox` is run without `-o`
+- **THEN** the decrypted payload is written to `video.mp4`
+
 ## MODIFIED Requirements
 
 ### Requirement: convert-format command
-The CLI SHALL provide a `convert-format SOURCE` command, with an optional `-o/--output TARGET` path and a `--force` flag (long form only), that converts any Extended JSON or WA-CBOR document file (cryptoconf, cryptainer, cipherdict, keystore metadata...) without validating it against a cryptostructure schema, and that packs and unpacks flightbox files as their own requirements specify. The source format SHALL be recognized as specified by the document file format recognition rules, and by the recognition rules of flightbox files. The target format SHALL be the one given by the extension of `TARGET`, which SHALL be `.json`, `.cbor` or `.flightbox` in any letter case, normalized per the typed names requirement (any other extension is a usage error), or, without `-o`, the format opposite to the source's, WA-CBOR being the opposite of a flightbox file. The target SHALL be written at the path given, once normalized, by the library's default writer of its format. The source file, and its payload file if any, SHALL never be modified, moved or deleted.
+The CLI SHALL provide a `convert-format SOURCE` command, with an optional `-o/--output TARGET` path and a `--force` flag (long form only), that converts any Extended JSON or WA-CBOR document file (cryptoconf, cryptainer, cipherdict, keystore metadata...) without validating it against a cryptostructure schema, and that packs and unpacks flightbox files as their own requirements specify. The source file, and its payload file if any, SHALL never be modified, moved or deleted.
 
 #### Scenario: Cryptoconf to CBOR
 - **WHEN** `flightbox convert-format conf.json -o other.cbor` is run on a valid Extended JSON cryptoconf
@@ -103,10 +152,6 @@ The CLI SHALL provide a `convert-format SOURCE` command, with an optional `-o/--
 #### Scenario: Same-format normalization
 - **WHEN** `flightbox convert-format old.crypt -o old.crypt.json` is run on a legacy cryptainer in CANONICAL Extended JSON
 - **THEN** `old.crypt.json` holds the same tree in the library's default RELAXED Extended JSON
-
-#### Scenario: Cryptainer to flightbox file
-- **WHEN** `flightbox convert-format x.crypt.cbor -o x.flightbox` is run on a valid finished cryptainer
-- **THEN** `x.flightbox` is a flightbox file holding this cryptainer, and `x.crypt.cbor` is unchanged
 
 ### Requirement: Derived target name
 Without `-o`, the target path SHALL be derived from the source path: a final `.json` extension is replaced by `.cbor`, a final `.cbor` extension is replaced by `.json`, a final `.flightbox` extension is replaced by `.crypt.cbor`, extensions being matched in any letter case, and any other name gets the extension of the opposite format appended. The extension added by the command SHALL be lowercase, and the rest of the source name SHALL be kept as is.
@@ -132,7 +177,7 @@ Without `-o`, the target path SHALL be derived from the source path: a final `.j
 - **THEN** the targets are `video.mp4.crypt.cbor` and `video.mp4.crypt.cbor.payload`
 
 ### Requirement: Offloaded payload is copied
-When the converted document is a map whose `payload_ciphertext_struct` field equals the offloaded payload marker, and neither the source nor the target is a flightbox file, `convert-format` SHALL copy the source's payload file, named per the offloaded payload filename rule, to the payload filename of the target. If the source payload file is missing, the command SHALL fail without writing anything. Flightbox files have no payload file; packing reads, and unpacking writes, the payload file of the document.
+When the converted document is a map whose `payload_ciphertext_struct` field equals the offloaded payload marker, and neither the source nor the target is a flightbox file, `convert-format` SHALL copy the source's payload file, named per the offloaded payload filename rule, to the payload filename of the target. If the source payload file is missing, the command SHALL fail without writing anything.
 
 #### Scenario: Offloaded cryptainer converted
 - **WHEN** `flightbox convert-format x.crypt.json` is run on a cryptainer whose payload is offloaded in `x.crypt.json.payload`
@@ -142,12 +187,8 @@ When the converted document is a map whose `payload_ciphertext_struct` field equ
 - **WHEN** the source cryptainer declares an offloaded payload but its payload file does not exist
 - **THEN** the command fails with an error naming the missing payload file, and neither target file is written
 
-#### Scenario: No payload file for a flightbox target
-- **WHEN** an offloaded cryptainer `x.crypt.json` is packed into `x.flightbox`
-- **THEN** no `x.flightbox.payload` file is written
-
 ### Requirement: Output format option of writing commands
-The `encrypt` and `cryptoconf generate-simple` commands SHALL accept a `--format` option, in long form only like every option of the CLI, choosing the format of the file they write: `json|cbor|flightbox` for `encrypt`, `json|cbor` for `cryptoconf generate-simple`. For `encrypt`, the default SHALL be `json`, and the cryptainer SHALL be written with the suffix of its format. For `cryptoconf generate-simple`, the format SHALL default to the one given by the `-o` file extension (`.json` or `.cbor`), and to `json` otherwise, the extension being matched in any letter case and normalized to lowercase in the created file name; a `--format` contradicting the `-o` extension SHALL be a usage error; CBOR output to STDOUT SHALL be written as raw bytes. On listing and viewing commands, `--format plain|json` SHALL keep its meaning of display format, and the `--help` of each command SHALL make clear whether its `--format` is a display format or a file format.
+The `encrypt` and `cryptoconf generate-simple` commands SHALL accept a `--format` option, in long form only like every option of the CLI, choosing the format of the file they write: `json|cbor|flightbox` for `encrypt`, `json|cbor` for `cryptoconf generate-simple`. For `encrypt`, the default SHALL be `json`, and the cryptainer SHALL be written with the suffix of its format.
 
 #### Scenario: Encrypt to CBOR
 - **WHEN** `flightbox encrypt video.mp4 --format cbor` is run
@@ -174,7 +215,7 @@ The `encrypt` and `cryptoconf generate-simple` commands SHALL accept a `--format
 - **THEN** the command fails with a usage error, and no file is written
 
 ### Requirement: CLI reads both formats
-Every CLI command reading a cryptoconf (`encrypt -c`, `cryptoconf validate`, `cryptoconf summarize`) SHALL accept Extended JSON and WA-CBOR files, including from STDIN, per the document file format recognition rules. Every cryptainer command SHALL accept cryptainers named with any of the `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes. Suffixes SHALL be matched in any letter case, per the typed names requirement. When `encrypt -o` is given a basename ending with one of these suffixes, the suffix SHALL be stripped, and the lowercase suffix of the requested format appended. When `cryptainer decrypt` derives its default output filename, it SHALL strip whichever of these suffixes the cryptainer name ends with; a temporary `~` name ends with none of them, and keeps getting the `.decrypted` extension.
+Every CLI command reading a cryptoconf (`encrypt -c`, `cryptoconf validate`, `cryptoconf summarize`) SHALL accept Extended JSON and WA-CBOR files, including from STDIN, per the document file format recognition rules. Every cryptainer command SHALL accept cryptainers named with any of the `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes. Suffixes SHALL be matched in any letter case, per the typed names requirement.
 
 #### Scenario: CBOR cryptoconf validated
 - **WHEN** `flightbox cryptoconf validate conf.cbor` is run on a valid WA-CBOR cryptoconf
@@ -191,14 +232,6 @@ Every CLI command reading a cryptoconf (`encrypt -c`, `cryptoconf validate`, `cr
 #### Scenario: Premature suffix in another letter case
 - **WHEN** `flightbox encrypt video.mp4 -o Clip.CRYPT` is run
 - **THEN** the storage receives `Clip.crypt.json`, on every platform
-
-#### Scenario: Flightbox file decrypted
-- **WHEN** `flightbox cryptainer decrypt video.mp4.flightbox` is run without `-o`
-- **THEN** the decrypted payload is written to `video.mp4`
-
-#### Scenario: Premature flightbox suffix stripped
-- **WHEN** `flightbox encrypt video.mp4 -o Clip.FLIGHTBOX --format cbor` is run
-- **THEN** the storage receives `Clip.crypt.cbor`, on every platform
 
 ### Requirement: Recognized extensions in typed names
 The CLI SHALL match the extensions `.crypt`, `.json`, `.cbor` and `.flightbox`, and the suffixes `.crypt.json` and `.crypt.cbor`, in any letter case and on every platform, in the names given on its command line. Before deriving a name from a typed name, or creating a file at a typed path, it SHALL normalize such a trailing extension to lowercase, keeping the rest of the name as typed. It SHALL open existing files at their exact typed names.

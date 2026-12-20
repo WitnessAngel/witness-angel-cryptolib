@@ -33,10 +33,38 @@ The corpus SHALL contain flightbox files whose documents disagree (other metadat
 - **WHEN** a flightbox file fixture whose sidecar expects rejection is loaded
 - **THEN** loading fails, as its sidecar expects
 
+### Requirement: Cryptainer fixtures named by format and generation
+Cryptainer assets SHALL be named with the suffix the library uses for their format and generation: `.crypt` for generations produced before the WA-CBOR change, `.crypt.json` or `.crypt.cbor` afterwards, and `.flightbox` for flightbox files.
+
+#### Scenario: Suffixes of cryptainer fixtures
+- **WHEN** the cryptainer assets of the corpus are listed
+- **THEN** those of generations produced before the WA-CBOR change end with `.crypt`, the later Extended JSON and WA-CBOR ones with `.crypt.json` and `.crypt.cbor`, and flightbox files with `.flightbox`
+
+### Requirement: Cryptainer fixtures with WA-CBOR key ciphertexts
+Among its cryptainer generations, the corpus SHALL contain cryptainers with WA-CBOR key ciphertexts (`key_ciphertext_format: "cbor"`) in both file formats, covering every asymmetric cipher algorithm, a shared secret and a nested symmetric key layer, and cryptainers mixing Extended JSON and WA-CBOR key ciphertexts in one cryptainer.
+
+#### Scenario: Coverage of WA-CBOR key ciphertexts
+- **WHEN** the cryptainer fixtures having `key_ciphertext_format: "cbor"` are listed
+- **THEN** they include Extended JSON and WA-CBOR files, every asymmetric cipher algorithm, a shared secret and a nested symmetric key layer, and a cryptainer mixing Extended JSON and WA-CBOR key ciphertexts
+
+### Requirement: Decryption scenarios of cryptainer fixtures
+Each cryptainer sidecar SHALL reference its keystore pool and its original plaintext (or carry it inline when small), and SHALL list decryption scenarios, except for unfinished cryptainers and fixtures expected to be refused. A scenario gives a set of trustee passphrases and an expected outcome: success with the expected plaintext, possibly with expected non-fatal warnings, or failure.
+
+#### Scenario: Sidecar of a finished cryptainer
+- **WHEN** the sidecar of a finished cryptainer fixture which is not expected to be refused is read
+- **THEN** it references its keystore pool and its original plaintext, or carries the plaintext inline, and lists decryption scenarios, each giving trustee passphrases and an expected outcome
+
+### Requirement: Threshold scenarios of shared-secret cryptainer fixtures
+Cryptainers using a Shamir shared secret SHALL include both a threshold-satisfying scenario and a below-threshold scenario.
+
+#### Scenario: Scenarios of a shared-secret cryptainer
+- **WHEN** the sidecar of a cryptainer fixture using a Shamir shared secret is read
+- **THEN** it lists a scenario whose passphrases satisfy the threshold, and a scenario whose passphrases are below the threshold
+
 ## MODIFIED Requirements
 
 ### Requirement: Fixtures use the library's own wire formats
-Each fixture asset SHALL be stored exactly in the form wacryptolib reads or writes it: raw bytes for plaintexts, extended-JSON or WA-CBOR files for cipherdicts, signatures, cryptoconfs and cryptainers (with the offloaded payload file next to its cryptainer when the payload is offloaded), flightbox files, PEM files inside keystore directory trees laid out as a filesystem keystore pool. Cryptainer assets SHALL be named with the suffix the library uses for their format and generation: `.crypt` for generations produced before the WA-CBOR change, `.crypt.json` or `.crypt.cbor` afterwards, and `.flightbox` for flightbox files. Assets SHALL NOT be wrapped, re-encoded or normalized for the corpus.
+Each fixture asset SHALL be stored exactly in the form wacryptolib reads or writes it: raw bytes for plaintexts, extended-JSON or WA-CBOR files for cipherdicts, signatures, cryptoconfs and cryptainers (with the offloaded payload file next to its cryptainer when the payload is offloaded), flightbox files, PEM files inside keystore directory trees laid out as a filesystem keystore pool. Assets SHALL NOT be wrapped, re-encoded or normalized for the corpus.
 
 #### Scenario: Cryptainer fixture loads with the standard loader
 - **WHEN** a cryptainer fixture is loaded with the library's filesystem cryptainer loader
@@ -55,7 +83,7 @@ Each fixture asset SHALL be stored exactly in the form wacryptolib reads or writ
 - **THEN** it loads without any corpus-specific conversion, and without any payload file
 
 ### Requirement: Cryptainer generations stay decryptable
-The corpus SHALL contain cryptainers of several generations, at least: produced by wacryptolib releases 0.9, 0.10 and 0.11; using the legacy `payload_signatures` field name; serialized in CANONICAL and in RELAXED extended JSON; serialized in WA-CBOR; named with the legacy `.crypt` suffix and with the `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes; with inline and with offloaded payload; with cryptainer metadata; with plaintext signatures; protected by the post-quantum hybrid stack; with WA-CBOR key ciphertexts (`key_ciphertext_format: "cbor"`) in both file formats, covering every asymmetric cipher algorithm, a shared secret and a nested symmetric key layer; and mixing Extended JSON and WA-CBOR key ciphertexts in one cryptainer. Each cryptainer sidecar SHALL reference its keystore pool and its original plaintext (or carry it inline when small), and SHALL list decryption scenarios, except for unfinished cryptainers and fixtures expected to be refused. A scenario gives a set of trustee passphrases and an expected outcome: success with the expected plaintext, possibly with expected non-fatal warnings, or failure. Cryptainers using a Shamir shared secret SHALL include both a threshold-satisfying scenario and a below-threshold scenario.
+The corpus SHALL contain cryptainers of several generations, at least: produced by wacryptolib releases 0.9, 0.10 and 0.11; using the legacy `payload_signatures` field name; serialized in CANONICAL and in RELAXED extended JSON; serialized in WA-CBOR; named with the legacy `.crypt` suffix and with the `.crypt.json`, `.crypt.cbor` and `.flightbox` suffixes; with inline and with offloaded payload; with cryptainer metadata; with plaintext signatures; protected by the post-quantum hybrid stack.
 
 #### Scenario: Cryptainer passes validation
 - **WHEN** a finished cryptainer fixture whose sidecar expects neither rejection nor load error is loaded and validated

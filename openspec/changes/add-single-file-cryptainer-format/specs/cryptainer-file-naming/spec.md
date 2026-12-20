@@ -26,10 +26,24 @@ A cryptainer storage set to the flightbox format SHALL write every cryptainer as
 - **WHEN** an encryption stream is created on a storage set to the flightbox format, fed with chunks, and finalized
 - **THEN** the storage holds one finished flightbox file, which decrypts to the chunks given
 
+### Requirement: Cryptainers written to an explicit path
+Library functions that write a cryptainer to an explicit path given by the caller SHALL write it to that path, in the format implied by its name once a temporary `~` suffix is removed: a flightbox file for a name ending with `.flightbox`, WA-CBOR for a name ending with `.cbor` (both compared per the letter case requirement), Extended JSON otherwise (legacy `.crypt` paths, `.json` paths, and paths without any of these suffixes, as accepted today).
+
+#### Scenario: Explicit flightbox path
+- **WHEN** a cryptainer is dumped to the filesystem at an explicit path `x.flightbox`, outside any storage
+- **THEN** it is written to `x.flightbox` as a flightbox file, no payload file is written, and it loads back with the filesystem cryptainer loader
+
+### Requirement: Actual file names of cryptainers
+Listings of cryptainers SHALL return the actual file names, and payload files SHALL be opened at the exact cryptainer filename followed by `.payload`, the filesystem resolving letter case.
+
+#### Scenario: Listed name and payload file of a mixed-case cryptainer
+- **WHEN** a storage directory holds `d.Crypt.Cbor` and its offloaded payload file `d.Crypt.Cbor.payload`
+- **THEN** listing returns `d.Crypt.Cbor`, and the payload is read from `d.Crypt.Cbor.payload`
+
 ## MODIFIED Requirements
 
 ### Requirement: Cryptainer filenames by format
-When a cryptainer storage or the CLI chooses the name of a new cryptainer, it SHALL be `<basename>.crypt.json` for an Extended JSON cryptainer, `<basename>.crypt.cbor` for a WA-CBOR cryptainer and `<basename>.flightbox` for a flightbox file, never the legacy `<basename>.crypt`. Library functions that write a cryptainer to an explicit path given by the caller SHALL write it to that path, in the format implied by its name once a temporary `~` suffix is removed: a flightbox file for a name ending with `.flightbox`, WA-CBOR for a name ending with `.cbor` (both compared per the letter case requirement), Extended JSON otherwise (legacy `.crypt` paths, `.json` paths, and paths without any of these suffixes, as accepted today).
+When a cryptainer storage or the CLI chooses the name of a new cryptainer, it SHALL be `<basename>.crypt.json` for an Extended JSON cryptainer, `<basename>.crypt.cbor` for a WA-CBOR cryptainer and `<basename>.flightbox` for a flightbox file, never the legacy `<basename>.crypt`.
 
 #### Scenario: Explicit legacy path
 - **WHEN** a cryptainer is dumped to the filesystem at an explicit path `x.crypt`, outside any storage
@@ -51,12 +65,8 @@ When a cryptainer storage or the CLI chooses the name of a new cryptainer, it SH
 - **WHEN** a file `video.mp4` is encrypted into a cryptainer storage set to the flightbox format
 - **THEN** the cryptainer is written as `video.mp4.flightbox`, as a flightbox file
 
-#### Scenario: Explicit flightbox path
-- **WHEN** a cryptainer is dumped to the filesystem at an explicit path `x.flightbox`, outside any storage
-- **THEN** it is written to `x.flightbox` as a flightbox file, no payload file is written, and it loads back with the filesystem cryptainer loader
-
 ### Requirement: Letter case of cryptainer suffixes
-The cryptainer suffixes (`.crypt`, `.crypt.json`, `.crypt.cbor`, `.flightbox`), the offloaded payload suffix `.payload` and the temporary suffix `~` SHALL be written in lowercase. When listing cryptainers, inferring their format or stripping their suffix, the suffixes `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` SHALL be matched in any letter case, on every platform. Listings SHALL return the actual file names, and payload files SHALL be opened at the exact cryptainer filename followed by `.payload`, the filesystem resolving letter case.
+The cryptainer suffixes (`.crypt`, `.crypt.json`, `.crypt.cbor`, `.flightbox`), the offloaded payload suffix `.payload` and the temporary suffix `~` SHALL be written in lowercase. When listing cryptainers, inferring their format or stripping their suffix, the suffixes `.crypt`, `.crypt.json`, `.crypt.cbor` and `.flightbox` SHALL be matched in any letter case, on every platform.
 
 #### Scenario: Suffix in another letter case
 - **WHEN** a storage directory holds `a.CRYPT.JSON` and `b.crypt.json`

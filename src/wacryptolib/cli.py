@@ -48,7 +48,7 @@ from wacryptolib.cryptainer import (
     write_flightbox_file,
     _get_cryptainer_inline_ciphertext_value,
 )
-from wacryptolib.cryptainer._filesystem import _is_flightbox_file
+from wacryptolib.cryptainer._filesystem import _get_final_cryptainer_filename, _is_flightbox_file
 from wacryptolib.exceptions import (
     ValidationError,
     DecryptionError,
@@ -1313,7 +1313,9 @@ _PACKING_REFUSAL = "only finished cryptainers can be written as flightbox files"
 
 
 def _derive_unpacked_cryptainer_path(source):
-    """Replace a final .flightbox extension (in any letter case) by .crypt.cbor, else append .cbor."""
+    """Replace a final .flightbox extension (in any letter case) by .crypt.cbor, else append .cbor, after removing
+    the temporary suffix "~" of a source such as "x.flightbox~" (which then gives "x.crypt.cbor")."""
+    source = source.with_name(_get_final_cryptainer_filename(source))
     if get_recognized_extension(source.name) == FLIGHTBOX_FILE_EXTENSION:
         return source.with_name(source.name[: -len(FLIGHTBOX_FILE_EXTENSION)] + get_cryptainer_suffix(DocumentFormat.CBOR))
     return _derive_converted_document_path(source, target_format=DocumentFormat.CBOR)

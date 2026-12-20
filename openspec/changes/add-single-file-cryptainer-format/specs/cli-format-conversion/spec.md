@@ -7,6 +7,10 @@ When its source is a flightbox file, `convert-format` SHALL write the cryptainer
 - **WHEN** `flightbox convert-format x.flightbox` is run on a finished flightbox file written by the library
 - **THEN** `x.crypt.cbor` holds the bytes of the last document of the file, `x.crypt.cbor.payload` holds the content of its chunks, and `x.flightbox` is unchanged
 
+#### Scenario: Unpacking a finished file under its temporary name
+- **WHEN** `flightbox convert-format x.flightbox~` is run on a finished flightbox file left under its temporary name
+- **THEN** the default targets are `x.crypt.cbor` and `x.crypt.cbor.payload`, the temporary suffix `~` being removed before the extension is replaced
+
 #### Scenario: Unpacking to Extended JSON
 - **WHEN** `flightbox convert-format x.flightbox -o x.crypt.json` is run
 - **THEN** `x.crypt.json` and `x.crypt.json.payload` are written, and `x.crypt.json` decrypts to the same payload as the flightbox file

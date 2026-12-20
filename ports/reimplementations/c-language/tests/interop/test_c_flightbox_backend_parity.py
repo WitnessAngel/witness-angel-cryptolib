@@ -4,7 +4,7 @@
 
 """
 Parity of the builds (task 9.7): with the same deterministic random source and clock, the builds given, which
-differ by their implementation (C, Rust or Go) or by their crypto backend (Mbed TLS, wolfCrypt, RustCrypto, Go), give
+differ by their implementation (C, Rust, Go or Java) or by their crypto backend (Mbed TLS, wolfCrypt, RustCrypto, Go), give
 byte-identical cryptainers and payload files, in each format; and chunking does not change the output, one-shot and
 chunked encryptions giving the same payload ciphertext.
 """
@@ -28,10 +28,10 @@ PARITY_PROFILE_NAMES = (
 
 def _get_builds_to_compare():
     """One build per (implementation, backend), in the order given: each one is compared with the first."""
-    builds = get_c_builds_by_identity()
+    builds = get_c_builds_by_identity("encrypt-cryptainer")
     if len(builds) < 2:
         pytest.skip(
-            "Parity needs builds of two implementations or backends, with both formats (got %s)" % sorted(builds)
+            "Parity needs builds of two implementations or backends, with both formats and encrypt-cryptainer (got %s)" % sorted(builds)
         )
     return list(builds.values())
 

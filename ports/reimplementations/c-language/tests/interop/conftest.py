@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 """
-Interoperability tests of the flightbox encryptors, C, Rust and Go, and of the Java bindings, against wacryptolib
-(design D13).
+Interoperability tests of the flightbox encryptors, C, Rust and Go, and of the Java and Swift bindings, against
+wacryptolib (design D13).
 
 They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_encrypt_file_cli) of the builds
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): CMake build directories of the C library
 configured with -DWA_BUILD_TOOLS=ON, cargo output directories of the Rust host tools
 (ports/reimplementations/rust/target/debug), output directories of the Go tools (go build -o DIR/ ./cmd/... in
-ports/reimplementations/go) and the bin directory of the Java host tools (gradlew :flightbox-host-tools:installDist in
-ports/bindings/java), which follow the same command-line protocol. Each build reports its implementation (C when
+ports/reimplementations/go), the bin directory of the Java host tools (gradlew :flightbox-host-tools:installDist in
+ports/bindings/java) and that of the Swift host tools (swift build in ports/bindings/swift/host_tools), which follow the same command-line protocol. Each build reports its implementation (C when
 absent), crypto backend, document formats and driver subcommands (all when absent) ("build-info" driver subcommand). The
 tests are skipped when no build is given, except those marked "without_builds", which check the support module itself.
 

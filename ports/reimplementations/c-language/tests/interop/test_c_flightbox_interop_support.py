@@ -67,6 +67,22 @@ def test_missing_tools_are_reported(tmp_path):
         CBuild(tmp_path)
 
 
+def test_builds_without_a_subcommand_do_not_prevent_the_comparison_of_the_others(monkeypatch):
+    def make_build(implementation, subcommands, document_formats=("json", "cbor")):
+        c_build = CBuild.__new__(CBuild)
+        c_build.implementation, c_build.backend, c_build.target_architecture = implementation, "FAKE", "native"
+        c_build.document_formats, c_build.subcommands = document_formats, subcommands
+        return c_build
+
+    swift_build = make_build("swift", ("build-info",))
+    c_build = make_build("c", None)
+    java_build = make_build("java", ("build-info", "encrypt-cryptainer"))
+    json_build = make_build("rust", None, document_formats=("json",))
+    monkeypatch.setattr(support, "get_c_builds", lambda: (swift_build, c_build, java_build, json_build))
+    assert list(support.get_c_builds_by_identity("encrypt-cryptainer").values()) == [c_build, java_build]
+    assert list(support.get_c_builds_by_identity("build-info").values()) == [swift_build, c_build, java_build]
+
+
 def _make_unrun_build(tmp_path, subcommands):
     """A build whose driver cannot run: a test that reaches it fails instead of being skipped."""
     c_build = CBuild.__new__(CBuild)

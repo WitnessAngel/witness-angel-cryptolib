@@ -11,13 +11,14 @@ listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): dire
 that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, cargo target directories of
 the Rust tools (such as ports/reimplementations/rust/target/debug), output directories of the Go tools (built by
 "go build -o DIR/ ./cmd/..." in ports/reimplementations/go), directories of the wasm32-wasip1 build of the Rust tools
-beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"), or the bin directory of the Java
+beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"), the bin directory of the Java
 host tools (ports/bindings/java/flightbox-host-tools/build/install/flightbox-host-tools/bin, start scripts run by the
-JVM of JAVA_HOME, as <tool>.bat on Windows). Each build reports its implementation ("c" when it does not say, "rust",
-"go" or "java"), its crypto backend, its document formats, its target architecture ("native" when it does not say) and
+JVM of JAVA_HOME, as <tool>.bat on Windows), or the SwiftPM bin directory of the Swift host tools
+(ports/bindings/swift/host_tools). Each build reports its implementation ("c" when it does not say, "rust",
+"go", "java" or "swift"), its crypto backend, its document formats, its target architecture ("native" when it does not say) and
 the driver subcommands it offers (all of them when it does not say), through the "build-info" driver subcommand. A test
 needing a subcommand that a build does not offer is skipped for that build (the Java driver offers only build-info,
-load-profile and encrypt-cryptainer). A driver listing the "batch" subcommand (the Java one) runs all the calls of a
+load-profile and encrypt-cryptainer, the Swift one only build-info). A driver listing the "batch" subcommand (the Java one) runs all the calls of a
 build after its build-info in one process, kept for the session, whose responses are those of single runs
 (DriverBatchProcess); WA_FLIGHTBOX_NO_BATCH=1 runs one process per call instead. Every test is skipped when no build is
 given.
@@ -237,8 +238,8 @@ class DriverBatchProcess:
 
 
 class CBuild:
-    """A build directory of the C library, or of the Rust, Go or Java tools, with its tools, implementation ("c",
-    "rust", "go" or "java"), crypto backend, enabled document formats and driver subcommands."""
+    """A build directory of the C library, or of the Rust, Go, Java or Swift tools, with its tools, implementation ("c",
+    "rust", "go", "java" or "swift"), crypto backend, enabled document formats and driver subcommands."""
 
     # The process running the driver calls of a build offering the batch mode, started by the first of them
     _batch_process = None
@@ -276,7 +277,8 @@ class CBuild:
         raise RuntimeError(
             "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools; Go: "
             "go build -o DIR/ ./cmd/... in ports/reimplementations/go; Java: gradlew "
-            ":flightbox-host-tools:installDist in ports/bindings/java)"
+            ":flightbox-host-tools:installDist in ports/bindings/java; Swift: swift build in "
+            "ports/bindings/swift/host_tools)"
             % (name, self.build_dir)
         )
 
@@ -405,12 +407,13 @@ def get_c_builds() -> tuple:
     return tuple(CBuild(Path(build_dir).resolve()) for build_dir in value.split(os.pathsep) if build_dir.strip())
 
 
-def get_c_builds_by_identity() -> dict:
+def get_c_builds_by_identity(subcommand) -> dict:
     """The first build of each identity (implementation and target architecture, backend) having both document
-    formats."""
+    formats and offering a driver subcommand: a build without it (the Swift one) would have the running test skipped
+    for the others too."""
     builds = {}
     for c_build in get_c_builds():
-        if set(c_build.document_formats) == set(DOCUMENT_FORMATS):
+        if set(c_build.document_formats) == set(DOCUMENT_FORMATS) and c_build.has_subcommand(subcommand):
             builds.setdefault(c_build.identity, c_build)
     return builds
 

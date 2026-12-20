@@ -13,11 +13,13 @@
 
 ## 2. Rust library
 
-- [ ] 2.1 In `wa_flightbox`, rename `CryptainerEncryptor::create` to `create_inline`, `encrypt_payload_chunk` to `encrypt_chunk`, `finalize` to `finalize_cryptainer`, and `FinishedCryptainer::write_cryptainer` to `write_to`. Update every caller in the workspace: host tools, conformance crate, footprint probe, fuzz targets and tests. Verified by `build_and_test_all_backends.sh` passing, with the test vectors unchanged.
-- [ ] 2.2 Add `document_format()` and `is_offloaded()` to `CryptainerEncryptor`, and `cryptainer_suffix()` to `FinishedCryptainer`. Verified by unit tests on an inline JSON and an offloaded CBOR encryptor, before and after `finalize_cryptainer`.
-- [ ] 2.3 Add `wa_flightbox::VERSION`, the associated constant `CryptoBackend::NAME` (`RUSTCRYPTO`, `WOLFCRYPT`) and `build_information::<B>()`, which returns the common fields (`implementation` `rust`, `version`, `backend`, `document_formats`, `test_support`). Make the `build-info` subcommand of `wa_flightbox_test_driver` print them. Verified by unit tests under each cargo feature combination, and by the interop suite's `build-info` parsing.
-- [ ] 2.4 Make `Display` of `Error` follow the layout `WA_STATUS_<NAME>: <description> (at <location>)`. Verified by unit tests with and without a location.
-- [ ] 2.5 Update `ports/reimplementations/rust/README.md` (API section, examples, the trait constant in the backend section) and run `check_retired_api_names.py --tree rust`. Verified by the README examples compiling as doctests or an example target, and the check passing.
+- [x] 2.1 In `wa_flightbox`, rename `CryptainerEncryptor::create` to `create_inline`, `encrypt_payload_chunk` to `encrypt_chunk`, `finalize` to `finalize_cryptainer`, and `FinishedCryptainer::write_cryptainer` to `write_to`. Update every caller in the workspace: host tools, conformance crate, footprint probe, fuzz targets and tests. Verified by `build_and_test_all_backends.sh` passing, with the test vectors unchanged.
+- [x] 2.2 Add `document_format()` and `is_offloaded()` to `CryptainerEncryptor`, and `cryptainer_suffix()` to `FinishedCryptainer`. Verified by unit tests on an inline JSON and an offloaded CBOR encryptor, before and after `finalize_cryptainer`.
+- [x] 2.3 Add `wa_flightbox::VERSION`, the associated constant `CryptoBackend::NAME` (`RUSTCRYPTO`, `WOLFCRYPT`) and `build_information::<B>()`, which returns the common fields (`implementation` `rust`, `version`, `backend`, `document_formats`, `test_support`). Make the `build-info` subcommand of `wa_flightbox_test_driver` print them. Verified by unit tests under each cargo feature combination, and by the interop suite's `build-info` parsing.
+- [x] 2.4 Make `Display` of `Error` follow the layout `WA_STATUS_<NAME>: <description> (at <location>)`. Verified by unit tests with and without a location.
+- [x] 2.5 Update `ports/reimplementations/rust/README.md` (API section, examples, the trait constant in the backend section) and run `check_retired_api_names.py --tree rust`. Verified by the README examples compiling as doctests or an example target, and the check passing.
+
+  _2026-12-20: `tox -e rust_flightbox` passed in WSL Ubuntu 24.04 with `WA_REQUIRE_ALL_STEPS=1` (every build of `build_and_test_all_backends.sh`, with the README example run as a doctest of `wa_flightbox_host_tools` and `check_retired_api_names.py --tree rust` reporting 0 retired names), then the interop suite: 2170 passed, 44 skipped; `ports/reimplementations/rust/test_vectors/` unchanged._
 
 ## 3. Bindings' internal layers over Rust
 
@@ -30,7 +32,7 @@
   - `cargo test` in both workspaces;
   - the header freshness check, the header declaring no `wa_ffi_encryptor_finish`;
   - the golden-case replay tests of the three bindings.
-- [ ] 3.2 Rename the build information key `library` to `implementation` in `wa_flightbox_ffi`'s build information, and add `native_library_version`. Verified by the updated `the_build_information_is_a_json_object_of_the_enabled_features` test.
+- [x] 3.2 Rename the build information key `library` to `implementation` in `wa_flightbox_ffi`'s build information, and add `native_library_version`. Verified by the updated `the_build_information_is_a_json_object_of_the_enabled_features` test.
 
 ## 4. C library
 

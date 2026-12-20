@@ -312,8 +312,11 @@ def test_non_ascii_paths(c_build, document_format, tmp_path):
     process = c_build.run_cli(*arguments, "--force", cwd=tmp_path)  # And replaced
     assert process.returncode == 0, process.stderr
     assert len((tmp_path / payload_name).read_bytes()) > len(old_payload)
-    # The JVM of macOS creates files under decomposed names (NFD), which the file system keeps as they are
-    file_names = sorted(unicodedata.normalize("NFC", name) for name in _list_files(tmp_path / directory_name))
+    file_names = _list_files(tmp_path / directory_name)
+    if c_build.implementation == "java":
+        # The JVM of macOS creates files under decomposed names (NFD), which the file system keeps as they are; the
+        # names written by the other tools are compared as given, so that a tool writing decomposed names is caught
+        file_names = sorted(unicodedata.normalize("NFC", name) for name in file_names)
     assert file_names == sorted(
         name.split("/")[1] for name in [input_name, profile_name, metadata_name, cryptainer_name, payload_name]
     )

@@ -85,8 +85,14 @@ struct HostToolsTests {
             try JSONSerialization.jsonObject(with: Data(driverBuildInformation().utf8)) as? [String: Any]
         )
         #expect(information["implementation"] as? String == "swift")
+        #expect(information["version"] as? String == FlightboxLibrary.version)
+        let nativeLibraryVersion = information["native_library_version"] as? String
+        #expect(nativeLibraryVersion == FlightboxLibrary.buildInformation.nativeLibraryVersion)
+        #expect(nativeLibraryVersion?.isEmpty == false)
         #expect(information["backend"] as? String == "RUSTCRYPTO")
         #expect(information["document_formats"] as? [String] == ["json", "cbor"])
+        // The tools are linked with the test-support native library
+        #expect(information["test_support"] as? Bool == true)
         #expect(information["subcommands"] as? [String] == ["build-info"])
         #expect(information["status"] as? String == "WA_STATUS_OK")
         #expect(runTestDriverCommandLine(["load-profile"]) == 2)

@@ -59,7 +59,7 @@ func parseDocumentFormat(_ name: String) -> DocumentFormat? {
 /// The path of the cryptainer file of an output basename: a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any
 /// case, is replaced by the lowercase suffix of the format. Nil when nothing is left to name the file.
 func buildCryptainerPath(_ basename: String, documentFormat: DocumentFormat) -> String? {
-    let stem = CryptainerFiles.normalizedBasename(basename)
+    let stem = CryptainerFiles.normalizedCryptainerBasename(basename)
     guard let lastByte = stem.utf8.last, lastByte != UInt8(ascii: "/"), lastByte != UInt8(ascii: "\\") else {
         return nil
     }

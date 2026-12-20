@@ -38,7 +38,7 @@ extension WAFlightboxTests {
                 #expect(status.statusDescription == String(cString: wa_ffi_status_description(nativeValue)))
                 let error = FlightboxError(status: status, location: "here")
                 #expect(error.statusName == name)
-                #expect(error.description == "\(name): \(status.statusDescription) at here")
+                #expect(error.description == "\(name): \(status.statusDescription) (at here)")
                 #expect(error.errorDescription == error.description)
                 #expect(FlightboxError(status: status).description == "\(name): \(status.statusDescription)")
             }
@@ -48,12 +48,48 @@ extension WAFlightboxTests {
             #expect(String(cString: wa_ffi_status_name(WA_FFI_STATUS_OK)) == "WA_STATUS_OK")
         }
 
+        @Test func errorTextsHaveTheLayoutOfEveryImplementation() throws {
+            let sample = try #require(DeviceProfileSample.all.first { $0.name == "format_version_2" })
+            let error = #expect(throws: FlightboxError.self) { try DeviceProfile(cbor: sample.cborBytes) }
+            let description = FlightboxStatus.unsupportedFormat.statusDescription
+            let expectedText = "WA_STATUS_UNSUPPORTED_FORMAT: \(description) (at device_profile_format)"
+            #expect(error?.description == expectedText)
+            #expect(error?.errorDescription == expectedText)
+            #expect(error?.localizedDescription == expectedText)
+            let thrownError = try #require(error)
+            #expect("\(thrownError)" == expectedText)
+            #expect(FlightboxError(status: .wrongState).description
+                == "WA_STATUS_WRONG_STATE: \(FlightboxStatus.wrongState.statusDescription)")
+        }
+
         @Test func buildInformationIsThatOfTheTestSupportLibrary() throws {
             let information = try JSONSerialization.jsonObject(
                 with: Data(String(cString: wa_ffi_build_information()).utf8)
             )
             let fields = try #require(information as? [String: Any])
             #expect(fields["test_support"] as? Bool == true)
+
+            let buildInformation = FlightboxLibrary.buildInformation
+            #expect(buildInformation.implementation == "swift")
+            #expect(buildInformation.version == FlightboxLibrary.version)
+            #expect(buildInformation.nativeLibraryVersion == fields["native_library_version"] as? String)
+            #expect(!buildInformation.nativeLibraryVersion.isEmpty)
+            #expect(buildInformation.backend == "RUSTCRYPTO")
+            #expect(buildInformation.documentFormats == [.extendedJson, .cbor])
+            #expect(buildInformation.testSupport)
+            #expect(FlightboxLibrary.buildInformation == buildInformation)
+        }
+
+        @Test func versionIsTheOneStatedInTheReadme() throws {
+            let readmeFile = TestFixtures.repositoryDirectory.appendingPathComponent("ports/bindings/swift/README.md")
+            let readme = try String(contentsOf: readmeFile, encoding: .utf8)
+            let prefix = "Library version: `"
+            let versionLines = readme.components(separatedBy: "\n").filter { $0.hasPrefix(prefix) }
+            #expect(versionLines.count == 1)
+            let versionLine = try #require(versionLines.first)
+            let statedVersion = versionLine.dropFirst(prefix.count).prefix { $0 != "`" }
+            #expect(String(statedVersion) == FlightboxLibrary.version)
+            #expect(FlightboxLibrary.version.split(separator: ".").count == 3)
         }
     }
 
@@ -115,7 +151,90 @@ extension WAFlightboxTests {
             profile = nil
             #expect(TestFixtures.liveHandleCounts.profiles == before.profiles)
             try encryptor.encrypt(chunk: Data("payload".utf8))
-            _ = try encryptor.finish()
+            _ = try encryptor.finalizeCryptainer()
+            #expect(TestFixtures.liveHandleCounts == before)
+        }
+
+        @Test func closedProfilesRefuseNewEncryptors() throws {
+            let before = TestFixtures.liveHandleCounts
+            let profile = try TestFixtures.singleLayerProfile()
+            let earlierEncryptor = try CryptainerEncryptor(inline: profile)
+            #expect(TestFixtures.liveHandleCounts.profiles == before.profiles + 1)
+            profile.close()
+            #expect(TestFixtures.liveHandleCounts.profiles == before.profiles)
+            profile.close()
+            #expect(profile.limits == EncryptorLimits())
+
+            let wrongState = FlightboxError(status: .wrongState)
+            #expect(throws: wrongState) { try CryptainerEncryptor(inline: profile) }
+            #expect(throws: wrongState) { try CryptainerEncryptor(offloaded: profile) { _ in } }
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let payloadFile = directory.appendingPathComponent("payload")
+            #expect(FileManager.default.createFile(atPath: payloadFile.path, contents: nil))
+            let payloadHandle = try FileHandle(forWritingTo: payloadFile)
+            defer { try? payloadHandle.close() }
+            #expect(throws: wrongState) { try CryptainerEncryptor(offloaded: profile, payloadFileHandle: payloadHandle) }
+            #expect(throws: wrongState) {
+                try CryptainerEncryptor.encryptPayloadInOneCall(profile: profile, payload: Data(count: 10))
+            }
+            #expect(throws: wrongState) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, offloaded: true, directory: directory, basename: "clip"
+                ) { nil }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["payload"])
+
+            // An encryptor created before the close is not affected
+            try earlierEncryptor.encrypt(chunk: Data("payload".utf8))
+            _ = try earlierEncryptor.finalizeCryptainer()
+            #expect(TestFixtures.liveHandleCounts == before)
+        }
+
+        @Test func profileClosedDuringACreationIsReleasedAfterIt() throws {
+            let before = TestFixtures.liveHandleCounts
+            let profile = try TestFixtures.singleLayerProfile()
+            let encryptor = try CryptainerEncryptor(
+                profile: profile, metadata: nil, options: EncryptorOptions(), payloadDestination: nil
+            ) { nativeProfile, metadataCbor, metadataCborLength, hasMetadata, options, offloaded, encryptorOut,
+                location, capacity in
+                // As a close() from another thread during the native call: the native profile stays alive
+                profile.close()
+                #expect(TestFixtures.liveHandleCounts.profiles == before.profiles + 1)
+                return wa_ffi_encryptor_create(
+                    nativeProfile, metadataCbor, metadataCborLength, hasMetadata, options, offloaded, encryptorOut,
+                    location, capacity
+                )
+            }
+            #expect(TestFixtures.liveHandleCounts.profiles == before.profiles)
+            #expect(throws: FlightboxError(status: .wrongState)) { try CryptainerEncryptor(inline: profile) }
+            _ = try encryptor.finalizeCryptainer()
+            #expect(TestFixtures.liveHandleCounts == before)
+        }
+
+        @Test func profilesAreClosedConcurrentlyWithCreations() async throws {
+            let before = TestFixtures.liveHandleCounts
+            let profile = try TestFixtures.singleLayerProfile()
+            await withTaskGroup(of: Void.self) { group in
+                for index in 0..<16 {
+                    group.addTask {
+                        if index == 8 {
+                            profile.close()
+                        }
+                        // Either created from the open profile, or refused with the wrong-state error
+                        do {
+                            _ = try CryptainerEncryptor.encryptPayloadInOneCall(
+                                profile: profile, payload: Data(count: 100)
+                            )
+                        } catch let error as FlightboxError {
+                            #expect(error.status == .wrongState)
+                        } catch {
+                            Issue.record("unexpected error \(error)")
+                        }
+                    }
+                }
+            }
+            #expect(throws: FlightboxError(status: .wrongState)) { try CryptainerEncryptor(inline: profile) }
             #expect(TestFixtures.liveHandleCounts == before)
         }
     }

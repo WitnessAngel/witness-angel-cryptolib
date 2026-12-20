@@ -29,7 +29,7 @@ extension WAFlightboxTests {
                     payloadDestination: destination, seed: goldenCase.seed, startTime: goldenCase.startTime
                 )
                 try encryptInChunks(encryptor, payload: goldenCase.payload, chunkSize: chunkSize)
-                let finished = try encryptor.finish()
+                let finished = try encryptor.finalizeCryptainer()
                 #expect(finished.document == goldenCase.cryptainer, "chunk size \(chunkSize)")
                 #expect(collector.bytes == goldenCase.payloadCiphertext, "chunk size \(chunkSize)")
                 #expect(finished.documentFormat == goldenCase.options.documentFormat)
@@ -56,7 +56,7 @@ extension WAFlightboxTests {
                 seed: goldenCase.seed, startTime: goldenCase.startTime
             )
             try encryptInChunks(encryptor, payload: goldenCase.payload, chunkSize: 4099)
-            try encryptor.finish().write(to: cryptainerHandle)
+            try encryptor.finalizeCryptainer().write(to: cryptainerHandle)
             // The handles stay open: the layer never closes a handle it was given
             try payloadHandle.write(contentsOf: Data())
             try cryptainerHandle.write(contentsOf: Data())

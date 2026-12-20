@@ -27,8 +27,20 @@ extension WAFlightboxTests {
                 ("", ""),
             ]
             for (basename, expected) in cases {
-                #expect(CryptainerFiles.normalizedBasename(basename) == expected, "\(basename)")
+                #expect(CryptainerFiles.normalizedCryptainerBasename(basename) == expected, "\(basename)")
             }
+        }
+
+        @Test func cryptainerFileNamesEndWithTheSuffixOfTheFormat() {
+            let basename = CryptainerFiles.normalizedCryptainerBasename("Clip.CRYPT.JSON")
+            #expect(basename == "Clip")
+            #expect(CryptainerFiles.cryptainerFileName(basename: basename, format: .cbor) == "Clip.crypt.cbor")
+            #expect(CryptainerFiles.cryptainerFileName(basename: "Clip.CRYPT.JSON", format: .cbor) == "Clip.crypt.cbor")
+            #expect(CryptainerFiles.cryptainerFileName(basename: "Clip", format: .extendedJson) == "Clip.crypt.json")
+            #expect(CryptainerFiles.cryptainerFileName(basename: "clip.crypt.json.crypt", format: .extendedJson)
+                == "clip.crypt.json.crypt.json")
+            #expect(CryptainerFiles.cryptainerFileName(basename: "IMG_0001.MOV", format: .cbor)
+                == "IMG_0001.MOV.crypt.cbor")
         }
 
         @Test func offloadedFilesAreWrittenInOrderAndNamedFromTheBasename() throws {

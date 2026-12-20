@@ -61,10 +61,17 @@ public struct FlightboxError: Error, LocalizedError, CustomStringConvertible, Se
     /// The description of the status by the Rust library.
     public var statusDescription: String { status.statusDescription }
 
+    /// The same text as `description`.
     public var errorDescription: String? { description }
 
+    /// The text of the error, in the layout of every flightbox implementation, `WA_STATUS_<NAME>: <description>`
+    /// followed by ` (at <location>)` when there is a location, such as
+    /// `WA_STATUS_UNSUPPORTED_FORMAT: <description> (at device_profile_format)`. The `: <detail>` part of that layout
+    /// never appears: errors of a caller's closure, file handle or payload source are propagated unchanged instead
+    /// of being wrapped.
     public var description: String {
-        location.isEmpty ? "\(statusName): \(statusDescription)" : "\(statusName): \(statusDescription) at \(location)"
+        let text = "\(statusName): \(statusDescription)"
+        return location.isEmpty ? text : "\(text) (at \(location))"
     }
 }
 

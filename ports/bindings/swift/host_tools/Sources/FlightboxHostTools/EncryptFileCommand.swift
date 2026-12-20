@@ -156,7 +156,7 @@ private func encryptPayload(
         }
     }
     do {
-        return try encryptor.finish()
+        return try encryptor.finalizeCryptainer()
     } catch {
         printStatusError("finalization failed", status(of: error))
         return nil

@@ -113,7 +113,7 @@ extension WAFlightboxTests {
                             ) { collector.append($0) }
                         }
                         try encryptInChunks(encryptor, payload: payload, chunkSize: 4099)
-                        let finished = try encryptor.finish()
+                        let finished = try encryptor.finalizeCryptainer()
                         try payloadHandle?.close()
                         if offloaded && documentFormat == .cbor {
                             try collector.bytes.write(to: directory.appendingPathComponent(
@@ -143,7 +143,7 @@ extension WAFlightboxTests {
                 )
                 try encryptInChunks(encryptor, payload: largePayload, chunkSize: 4096)
                 let cryptainerHandle = try writer.newFileHandle(named: cryptainerName)
-                try encryptor.finish().write(to: cryptainerHandle)
+                try encryptor.finalizeCryptainer().write(to: cryptainerHandle)
                 try payloadHandle.close()
                 try cryptainerHandle.close()
                 writer.record(name: name, profileName: singleLayerProfileName, cryptainerName: cryptainerName,
@@ -151,13 +151,13 @@ extension WAFlightboxTests {
             }
 
             // An empty payload, and the one-call operation
-            let emptyDocument = try CryptainerEncryptor.encryptInOneCall(
+            let emptyDocument = try CryptainerEncryptor.encryptPayloadInOneCall(
                 profile: singleLayerProfile, payload: Data(), options: EncryptorOptions(documentFormat: .cbor)
             )
             try emptyDocument.write(to: directory.appendingPathComponent("empty_payload.crypt.cbor"))
             writer.record(name: "empty_payload", profileName: singleLayerProfileName,
                           cryptainerName: "empty_payload.crypt.cbor", offloaded: false, metadataName: nil, payload: Data())
-            let oneCallDocument = try CryptainerEncryptor.encryptInOneCall(
+            let oneCallDocument = try CryptainerEncryptor.encryptPayloadInOneCall(
                 profile: singleLayerProfile, payload: payload,
                 metadata: CryptainerMetadata(TestFixtures.asciiMetadataTree)
             )
@@ -174,7 +174,7 @@ extension WAFlightboxTests {
                 ) { collector.append($0) }
             }.value
             try await Task.detached { try encryptInChunks(encryptor, payload: payload, chunkSize: 1000) }.value
-            let finished = try await Task.detached { try encryptor.finish() }.value
+            let finished = try await Task.detached { try encryptor.finalizeCryptainer() }.value
             try finished.document.write(to: directory.appendingPathComponent("several_tasks.crypt.cbor"))
             try collector.bytes.write(to: directory.appendingPathComponent("several_tasks.crypt.cbor.payload"))
             writer.record(name: "several_tasks", profileName: singleLayerProfileName,

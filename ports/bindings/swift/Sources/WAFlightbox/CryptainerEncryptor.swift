@@ -48,9 +48,9 @@ typealias NativeEncryptorCreation = (
 ///
 /// Every call is synchronous and CPU-bound, and runs on the caller's thread: move long encryptions off the main
 /// actor (a detached task, or a queue of the app). Calls are serialized by a lock, so an encryptor can be used from
-/// any thread or task, `close()` included. A chunk call after `finish()`, after `close()` or after a failed call
-/// throws the wrong-state error. Calling the encryptor from inside its own payload closure throws the wrong-state
-/// error too.
+/// any thread or task, `close()` included. A chunk call after `finalizeCryptainer()`, after `close()` or after a
+/// failed call throws the wrong-state error. Calling the encryptor from inside its own payload closure throws the
+/// wrong-state error too, as does creating one from a closed profile.
 ///
 /// `@unchecked Sendable`: every stored property that changes is read and written under `lock`, and the native
 /// encryptor is used only under it, so that no call overlaps another and none runs while it is released.
@@ -70,8 +70,11 @@ public final class CryptainerEncryptor: @unchecked Sendable {
     private var state: State
     private var isDeliveringPayloadCiphertext = false
     private let payloadDestination: PayloadDestination?
-    /// The document format of the cryptainer.
+    /// The document format of the cryptainer, available in every state.
     public let documentFormat: DocumentFormat
+    /// Whether the payload ciphertext is offloaded, delivered to the destination given at creation, rather than
+    /// stored in the cryptainer; available in every state.
+    public let isOffloaded: Bool
 
     /// An encryptor whose payload ciphertext is stored in the cryptainer.
     public convenience init(
@@ -121,12 +124,13 @@ public final class CryptainerEncryptor: @unchecked Sendable {
         let metadataBytes = try metadata?.encodedBytes()
         let offloaded = payloadDestination != nil
         var handle: OpaquePointer?
-        // The profile must outlive the native call that reads it
-        let (status, location) = withExtendedLifetime(profile) {
+        // The native profile cannot be released by a concurrent close() during the native call that reads it; a
+        // closed profile gives the wrong-state error
+        let (status, location) = try profile.withNativeProfile { nativeProfile in
             withMetadataPointer(metadataBytes) { metadataPointer, metadataLength in
                 withErrorLocationBuffer { locationBuffer, locationCapacity in
                     nativeCreation(
-                        profile.handle,
+                        nativeProfile,
                         metadataPointer,
                         metadataLength,
                         metadataBytes != nil,
@@ -149,6 +153,7 @@ public final class CryptainerEncryptor: @unchecked Sendable {
         self.state = .open
         self.payloadDestination = payloadDestination
         self.documentFormat = options.documentFormat
+        self.isOffloaded = offloaded
     }
 
     deinit {
@@ -181,7 +186,7 @@ public final class CryptainerEncryptor: @unchecked Sendable {
 
     /// End step 2 and run step 3: deliver the remaining payload ciphertext of an offloaded encryptor, and return the
     /// finished cryptainer. Allowed once; the native encryptor is then released, its secrets wiped.
-    public func finish() throws -> FinishedCryptainer {
+    public func finalizeCryptainer() throws -> FinishedCryptainer {
         lock.lock()
         defer { lock.unlock() }
         let handle = try openHandle()
@@ -218,7 +223,7 @@ public final class CryptainerEncryptor: @unchecked Sendable {
     }
 
     /// Encrypt a whole payload into an inline cryptainer document.
-    public static func encryptInOneCall(
+    public static func encryptPayloadInOneCall(
         profile: DeviceProfile,
         payload: some ContiguousBytes,
         metadata: CryptainerMetadata? = nil,
@@ -227,7 +232,7 @@ public final class CryptainerEncryptor: @unchecked Sendable {
         let encryptor = try CryptainerEncryptor(inline: profile, metadata: metadata, options: options)
         defer { encryptor.close() }
         try encryptor.encrypt(chunk: payload)
-        return try encryptor.finish().document
+        return try encryptor.finalizeCryptainer().document
     }
 
     /// Run `body` with the native encryptor under the lock, for the tests of the test-support entry points.

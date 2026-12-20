@@ -22,7 +22,7 @@ func encryptRecording(profileBytes: Data, chunks: [Data], payloadFile: FileHandl
     for chunk in chunks {
         try encryptor.encrypt(chunk: chunk)
     }
-    try encryptor.finish().write(to: cryptainerFile)
+    try encryptor.finalizeCryptainer().write(to: cryptainerFile)
 }
 // README example end
 

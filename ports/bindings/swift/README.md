@@ -12,14 +12,20 @@ profile, all payload and asymmetric ciphers, Shamir shared secrets, nested layer
 by chunks of any size, and both document formats. Device profiles are exported from a cryptoconf and a keystore
 pool by `scripts/flightbox/export_device_profile.py`.
 
+Library version: `0.1.0` (the `FlightboxLibrary.version` constant, which a test compares with this line).
+
+Its API follows the names shared by every flightbox encryptor (capability `flightbox-encryptor-api`, OpenSpec change
+`unify-flightbox-encryptor-apis`), in Swift's idioms: `init(inline:)` and `init(offloaded:)`, `encrypt(chunk:)`,
+`finalizeCryptainer()`, `encryptPayloadInOneCall`, `CryptainerFiles.encryptToFiles`.
+
 ## Status
 
 | Part | State |
 |---|---|
-| Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3 on x86_64, and 6.4.4 on arm64, 2026-12-20; Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
+| Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3 on x86_64, and 6.4.4 on arm64, 2026-12-20; Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs. With the API of `unify-flightbox-encryptor-apis`: 61 tests pass on Linux (Swift 6.4.3, x86_64, 2026-12-20), also under the Thread Sanitizer, with the trap lint, the retired API names check and the wacryptolib decryption |
 | `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | built with Xcode 27.3, release and test-support; fails as it must on a missing slice and on another minimum OS |
-| `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. Not run on a physical iPhone |
-| `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 and on Linux (Ubuntu 24.04), both arm64 (2026-12-20) |
+| `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass for the API before `unify-flightbox-encryptor-apis`: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. To be run again with the current API. Not run on a physical iPhone |
+| `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 and on Linux (Ubuntu 24.04), both arm64 (2026-12-20); with the API of `unify-flightbox-encryptor-apis`, on Linux x86_64 (2026-12-20) |
 | `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report is blank, no data being collected (see the audit below) |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
@@ -43,7 +49,7 @@ func encryptRecording(profileBytes: Data, chunks: [Data], payloadFile: FileHandl
     for chunk in chunks {
         try encryptor.encrypt(chunk: chunk)
     }
-    try encryptor.finish().write(to: cryptainerFile)
+    try encryptor.finalizeCryptainer().write(to: cryptainerFile)
 }
 ```
 
@@ -54,7 +60,9 @@ are the same).
 
 - **`DeviceProfile(cbor:limits:)`** loads a device profile from any contiguous bytes (`Data`, `[UInt8]`,
   `UnsafeRawBufferPointer`), read in place. A profile is immutable, shared freely, and not needed by the encryptors
-  created from it.
+  created from it. `limits` gives the limits it was loaded with. `close()` releases it early, idempotently, and
+  `deinit` otherwise; creating an encryptor from a closed profile throws the wrong-state error, while the encryptors
+  created before are not affected.
 - **`CryptainerEncryptor`**:
   - `init(inline:metadata:options:)`, the payload ciphertext being stored in the cryptainer;
   - `init(offloaded:metadata:options:payloadSink:)`, the payload ciphertext being passed as `Data` to a throwing
@@ -62,22 +70,37 @@ are the same).
   - `init(offloaded:metadata:options:payloadFileHandle:)`, the payload ciphertext being written to a `FileHandle`
     without a copy;
   - `encrypt(chunk:)`, for chunks of any length, read in place, `Data` slices included;
-  - `finish()`, which ends step 2, runs step 3, delivers the remaining payload ciphertext and returns a
+  - `finalizeCryptainer()`, which ends step 2, runs step 3, delivers the remaining payload ciphertext and returns a
     `FinishedCryptainer` (`document`, `documentFormat`, `cryptainerSuffix`, `write(to:)`);
   - `close()`, allowed in any state; `deinit` does the same. Both wipe the secrets of an unfinished cryptainer;
-  - `encryptInOneCall(profile:payload:metadata:options:)`, for a whole payload into an inline document.
-- **`EncryptorLimits`** and **`EncryptorOptions`** are structs whose `init()` gives the defaults of the native
-  layer (limits 8, 64 and 4096; Extended JSON and slices of 4096 bytes). The native layer checks their ranges.
+  - `documentFormat` and `isOffloaded`, which answer in every state, closed included;
+  - `encryptPayloadInOneCall(profile:payload:metadata:options:)`, for a whole payload into an inline document.
+- **`EncryptorLimits`** (`maxKeyCipherNestingDepth`, `maxCborNestingDepth`, `maxRsaModulusBits`) and
+  **`EncryptorOptions`** (`documentFormat`, `payloadProcessingSliceSize`) are structs whose `init()` gives the
+  defaults of the native layer (limits 8, 64 and 4096; Extended JSON and slices of 4096 bytes). The native layer
+  checks their ranges.
+- **Constants:** `DocumentFormat.cryptainerSuffix` (`.crypt.json`, `.crypt.cbor`) and `offloadedPayloadSuffix`
+  (`.payload`).
 - **`CryptainerMetadata`** is a `MetadataValue` tree (null, boolean, `Int64`, text, bytes, `UUID`, array, map with
   `String` keys), written with Swift literals, or WA-CBOR `Data` given as it is. Trees are encoded to deterministic
   WA-CBOR, the bytes of wacryptolib; every rule on metadata (a map at the top, no Extended JSON keyword map,
   nesting) is applied by the native layer. Of keys given twice in a literal, the last value is kept.
-- **`CryptainerFiles.encryptToFiles`** writes a cryptainer file, and its payload file when offloaded, into a
-  directory from a basename and a payload source (a closure returning chunks, or a `FileHandle`): a trailing
-  `.crypt`, `.crypt.json` or `.crypt.cbor` of the basename, in any letter case, is replaced by the lowercase suffix
-  of the format, with `.payload` after it for the payload file; files are created with `O_EXCL`, never
-  overwriting; the payload file is synchronized and closed before the cryptainer file is created; on any failure,
-  the files created are removed.
+- **`CryptainerFiles`**:
+  - `encryptToFiles` writes a cryptainer file, and its payload file when offloaded, into a directory from a
+    basename and a payload source (a closure returning chunks, or a `FileHandle`), and returns an `EncryptedFiles`
+    naming them (`cryptainerFile`, and `payloadFile`, nil for an inline cryptainer). The cryptainer file is named
+    `cryptainerFileName(basename:format:)`, with `.payload` after it for the payload file. Files are created with
+    `O_EXCL`: an existing file is never overwritten, the helper throwing the POSIX `EEXIST` error (an `NSError` of
+    `NSPOSIXErrorDomain`) and leaving the file unchanged. The payload file is synchronized and closed before the
+    cryptainer file is created. On any failure, the files created are removed;
+  - `normalizedCryptainerBasename(_:)` removes a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any letter
+    case, once: `Clip.CRYPT.JSON` gives `Clip`;
+  - `cryptainerFileName(basename:format:)` appends the lowercase suffix of the format to the normalized basename:
+    `Clip` and `Clip.CRYPT.JSON` both give `Clip.crypt.cbor` in WA-CBOR.
+- **`FlightboxLibrary`**: `version`, the version of the Swift layer above, and `buildInformation`, a
+  `BuildInformation` read from the native library: `implementation` (`swift`), `version`, `nativeLibraryVersion`
+  (that of the Rust library), `backend` (`RUSTCRYPTO`), `documentFormats` (Extended JSON and WA-CBOR) and
+  `testSupport` (false for the release libraries that apps link).
 
 ### Errors
 
@@ -85,6 +108,11 @@ Every error of the native layer is a `FlightboxError`, a `LocalizedError` with:
 - `status`, a `FlightboxStatus` with one case per category of the native layer;
 - `statusName` (such as `WA_STATUS_INVALID_PROFILE`) and `statusDescription`, those of the native layer;
 - `location`, the faulty item of the profile or the metadata, empty when there is none.
+
+Its text (`description`, `errorDescription`, hence `localizedDescription`) has the layout of every flightbox
+implementation, `WA_STATUS_<NAME>: <description>`, followed by ` (at <location>)` when there is a location, such as
+`WA_STATUS_UNSUPPORTED_FORMAT: <description> (at device_profile_format)`. The `: <detail>` part of that layout never
+appears in Swift, which wraps no other error.
 
 An error thrown by a caller's closure, file handle or payload source is propagated unchanged. An error of a closure
 or file handle, or of the native layer other than an invalid argument, puts the encryptor in the failed state,
@@ -103,7 +131,9 @@ Every call is synchronous and CPU-bound, and runs on the caller's thread: move l
 yourself, with a detached task or a queue of the app. The layer starts no thread or task of its own. Profiles,
 limits, options, metadata, errors and finished cryptainers are `Sendable`. An encryptor is `Sendable` too: its calls
 are serialized by a lock, `close()` included, so that it can be created in one task, fed in a second and finished in
-a third. A call made from inside its own payload closure throws the wrong-state error instead of deadlocking.
+a third. A call made from inside its own payload closure throws the wrong-state error instead of deadlocking. A
+profile can be closed from any thread: a creation already using it completes, and the native profile is released
+after it.
 
 ## Building and testing
 
@@ -151,6 +181,9 @@ For instance, `wa_flightbox_encrypt_file_cli -p profile.cbor --format cbor recor
 
 `wa_flightbox_test_driver`, next to it, only has the subcommand `build-info`, by which the interoperability suite of
 `ports/reimplementations/c-language/tests/interop` identifies the build; the suite skips the tests needing another one.
+It prints `FlightboxLibrary.buildInformation` under the keys of every implementation (`implementation`, `version`,
+`native_library_version`, `backend`, `document_formats`, `test_support`, true for this tool), with `subcommands` and
+`status`.
 As the Rust and Java tools, and unlike the C one, the tool gives a replaced file the default permissions.
 
 ## Privacy manifest

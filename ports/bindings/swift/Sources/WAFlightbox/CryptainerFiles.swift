@@ -27,8 +27,9 @@ public enum CryptainerFiles {
     /// The default size of the reads of a payload file handle, 1 MiB.
     public static let defaultReadChunkSize = 1 << 20
 
-    /// The basename without a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any letter case.
-    public static func normalizedBasename(_ basename: String) -> String {
+    /// The basename without a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any letter case, removed once:
+    /// `Clip.CRYPT.JSON` gives `Clip`, `Clip.crypt.crypt` gives `Clip.crypt`, and `Clip.mp4` is unchanged.
+    public static func normalizedCryptainerBasename(_ basename: String) -> String {
         let basenameBytes = Array(basename.utf8)
         for suffix in cryptainerSuffixesToStrip {
             let suffixBytes = Array(suffix.utf8)
@@ -42,14 +43,23 @@ public enum CryptainerFiles {
         return basename
     }
 
+    /// The cryptainer file name of a basename: the normalized basename (`normalizedCryptainerBasename(_:)`) followed
+    /// by the lowercase cryptainer suffix of `format`. `Clip` and `Clip.CRYPT.JSON` both give `Clip.crypt.cbor` in
+    /// WA-CBOR. The basename is not checked to be a file name; `encryptToFiles` checks it.
+    public static func cryptainerFileName(basename: String, format: DocumentFormat) -> String {
+        normalizedCryptainerBasename(basename) + format.cryptainerSuffix
+    }
+
     /// Encrypt the chunks returned by `nextChunk`, until it returns nil, into a cryptainer file of `directory`
-    /// named from `basename`, and its payload file when `offloaded`.
+    /// named `cryptainerFileName(basename:format:)`, and its payload file, the same name followed by `.payload`,
+    /// when `offloaded`. The result names both files.
     ///
-    /// Existing files are never overwritten: they are refused before anything is encrypted, and every file is
-    /// created exclusively. The payload file is synchronized and closed before the cryptainer file is created. On
-    /// any failure, the files created are removed and the error is thrown: an error of `nextChunk` or of a file
-    /// unchanged, the error of a file that cannot be created in the `NSPOSIXErrorDomain` domain, a basename that is
-    /// not a file name as the invalid-argument error.
+    /// Existing files are never overwritten: they are refused with the POSIX `EEXIST` error (an `NSError` of the
+    /// `NSPOSIXErrorDomain` domain) before anything is encrypted, and every file is created exclusively. The payload
+    /// file is synchronized and closed before the cryptainer file is created. On any failure, the files created are
+    /// removed and the error is thrown: an error of `nextChunk` or of a file unchanged, the error of a file that
+    /// cannot be created in the `NSPOSIXErrorDomain` domain, a basename that is not a file name as the
+    /// invalid-argument error, a closed profile as the wrong-state error.
     public static func encryptToFiles(
         profile: DeviceProfile,
         metadata: CryptainerMetadata? = nil,
@@ -59,14 +69,14 @@ public enum CryptainerFiles {
         basename: String,
         nextChunk: () throws -> Data?
     ) throws -> EncryptedFiles {
-        let stem = normalizedBasename(basename)
+        let stem = normalizedCryptainerBasename(basename)
         guard !stem.isEmpty, stem != ".", stem != "..", !stem.contains("/"), !stem.contains("\0") else {
             throw FlightboxError(status: .invalidArgument, location: "basename")
         }
-        let cryptainerFile = directory.appendingPathComponent(stem + options.documentFormat.cryptainerSuffix)
-        let payloadFile = offloaded
-            ? directory.appendingPathComponent(stem + options.documentFormat.cryptainerSuffix + offloadedPayloadSuffix)
-            : nil
+        // From the basename, not the stem: the suffix is removed once (clip.crypt.json.crypt names clip.crypt.json)
+        let fileName = cryptainerFileName(basename: basename, format: options.documentFormat)
+        let cryptainerFile = directory.appendingPathComponent(fileName)
+        let payloadFile = offloaded ? directory.appendingPathComponent(fileName + offloadedPayloadSuffix) : nil
         for file in [payloadFile, cryptainerFile].compactMap({ $0 }) {
             // An early refusal only: the exclusive creation below is what guarantees that nothing is overwritten
             if FileManager.default.fileExists(atPath: file.path) {
@@ -92,7 +102,7 @@ public enum CryptainerFiles {
             while let chunk = try nextChunk() {
                 try encryptor.encrypt(chunk: chunk)
             }
-            let finished = try encryptor.finish()
+            let finished = try encryptor.finalizeCryptainer()
             if let payloadFileHandle {
                 try payloadFileHandle.synchronize()
                 try payloadFileHandle.close()

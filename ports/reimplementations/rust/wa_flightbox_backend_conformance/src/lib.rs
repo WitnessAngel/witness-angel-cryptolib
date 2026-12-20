@@ -29,7 +29,10 @@ use wa_flightbox::crypto_backend::{
     AES_BLOCK_SIZE, Aes256Encryptor, ChaCha20Poly1305Encryptor, CryptoBackend, ML_KEM_768_CIPHERTEXT_SIZE,
     ML_KEM_768_SHARED_SECRET_SIZE,
 };
-use wa_flightbox::{CryptainerEncryptor, DeviceProfile, EncryptorLimits, EncryptorOptions, ErrorKind};
+use wa_flightbox::{
+    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind, Value,
+    decode_document_from_cbor, write_document,
+};
 
 use crate::test_support::{
     DeterministicHooks, device_profile_sample, enabled_document_formats, encode_hex, hex_array_field, hex_field, items,
@@ -383,8 +386,9 @@ pub fn check_rsa_public_operation<B: CryptoBackend>() {
 }
 
 /// The largest RSA modulus that the backend declares: at least the 4096 bits of the vectors above, and computed with
-/// (the inputs 0 and 1 of an all-ones modulus of that size). An encryptor accepts a device profile loaded with that
-/// `max_rsa_modulus_bits`, and refuses one loaded with a larger value, before any random draw.
+/// (the inputs 0 and 1 of an all-ones modulus of that size). An encryptor accepts a device profile whose RSA keys
+/// are within that size, even when loaded with a larger `max_rsa_modulus_bits`, and refuses one holding a longer
+/// RSA key with `ErrorKind::KeyConstraintViolation` at its entry, before any random draw.
 pub fn check_maximum_rsa_modulus_size<B: CryptoBackend>() {
     let maximum_bits = B::maximum_rsa_modulus_bits();
     assert!(maximum_bits >= 4096, "largest RSA modulus of {maximum_bits} bits");
@@ -410,24 +414,47 @@ pub fn check_maximum_rsa_modulus_size<B: CryptoBackend>() {
         ..EncryptorOptions::default()
     };
     let profile_bytes = device_profile_sample("minimal_rsa_authenticator");
-    let create = |max_rsa_modulus_bits: usize, hooks: &mut DeterministicHooks| {
-        let limits = EncryptorLimits::new(
-            EncryptorLimits::DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
-            EncryptorLimits::DEFAULT_MAX_CBOR_NESTING_DEPTH,
-            max_rsa_modulus_bits,
-        )
-        .expect("limits");
-        let profile = DeviceProfile::load_from_cbor(&profile_bytes, &limits).expect("device profile");
+    // EncryptorLimits takes multiples of 8 up to 8192 bits: the largest allows RSA keys beyond most backends
+    let limits = EncryptorLimits::new(
+        EncryptorLimits::DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+        EncryptorLimits::DEFAULT_MAX_CBOR_NESTING_DEPTH,
+        8192,
+    )
+    .expect("limits");
+    let create = |profile_bytes: &[u8], hooks: &mut DeterministicHooks| {
+        let profile = DeviceProfile::load_from_cbor(profile_bytes, &limits).expect("device profile");
         CryptainerEncryptor::<B>::create(&profile, None, &options, hooks).map(drop)
     };
-    // EncryptorLimits takes multiples of 8 up to 8192 bits
     let mut hooks = DeterministicHooks::new(1);
-    create(maximum_bits.min(8192) / 8 * 8, &mut hooks).expect("an encryptor within the backend's RSA size");
-    if maximum_bits < 8192 {
+    create(&profile_bytes, &mut hooks).expect(
+        "an encryptor for RSA keys within the backend's size, whatever the max_rsa_modulus_bits of the profile",
+    );
+    if maximum_bits < 8192 && DocumentFormat::Cbor.is_enabled() {
+        // An all-ones modulus one byte longer than the backend's, coprime with 65537 unless its size in bits is a
+        // multiple of 32 (the order of 2 modulo 65537): one more byte then
+        let mut modulus_length = maximum_bits / 8 + 1;
+        if modulus_length % 4 == 0 {
+            modulus_length += 1;
+        }
+        let mut document = decode_document_from_cbor(&profile_bytes, &limits).expect("device profile document");
+        let public_key = document
+            .as_map_mut()
+            .and_then(|root| root.get_mut("trustee_public_keys"))
+            .and_then(Value::as_array_mut)
+            .and_then(|entries| entries.first_mut())
+            .and_then(Value::as_map_mut)
+            .and_then(|entry| entry.get_mut("public_key"))
+            .and_then(Value::as_map_mut)
+            .expect("an RSA public key in the first entry of the sample");
+        public_key.set("modulus", Value::Bytes(vec![0xff; modulus_length]));
+        public_key.set("public_exponent", Value::Bytes(vec![1, 0, 1]));
+        let mut longer_key_profile_bytes = Vec::new();
+        write_document(&document, DocumentFormat::Cbor, &mut longer_key_profile_bytes).expect("device profile bytes");
         let mut hooks = DeterministicHooks::new(1);
-        let error = create(maximum_bits / 8 * 8 + 8, &mut hooks)
-            .expect_err("a profile allowing RSA keys beyond the backend's must be refused");
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        let error = create(&longer_key_profile_bytes, &mut hooks)
+            .expect_err("a profile holding an RSA key beyond the backend's must be refused");
+        assert_eq!(error.kind(), ErrorKind::KeyConstraintViolation);
+        assert_eq!(error.location(), "trustee_public_keys[0]");
         assert_eq!(hooks.random_call_count, 0, "refused before any random draw");
     }
 }

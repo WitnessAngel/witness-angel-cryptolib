@@ -229,9 +229,10 @@ pub trait CryptoBackend {
 
     /// The size in bits of the largest modulus that [`Self::rsa_compute_public_operation`] computes with (a larger
     /// one may give `ErrorKind::InvalidArgument`): 8192 by default, the largest `max_rsa_modulus_bits` of
-    /// [`EncryptorLimits`](crate::EncryptorLimits). Encryptors refuse a device profile loaded with a larger
-    /// `max_rsa_modulus_bits`, with `ErrorKind::InvalidArgument` before any random draw, rather than fail at the
-    /// RSA operation of a larger key.
+    /// [`EncryptorLimits`](crate::EncryptorLimits). Encryptors refuse a device profile holding a longer RSA key,
+    /// with `ErrorKind::KeyConstraintViolation` located at its entry and before any random draw, rather than fail
+    /// at the RSA operation; a profile whose RSA keys are within reach is accepted whatever its
+    /// `max_rsa_modulus_bits`.
     fn maximum_rsa_modulus_bits() -> usize {
         8192
     }

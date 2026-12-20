@@ -89,6 +89,37 @@ impl DeviceProfile {
         self.key_entries.len()
     }
 
+    /// Refuse an RSA key of the profile longer than `maximum_modulus_bits` (the reach of a crypto backend), with
+    /// `ErrorKind::KeyConstraintViolation` located at its entry, as the key constraints checked at load time.
+    /// Profiles without RSA keys, or whose RSA keys are within reach, pass whatever their `max_rsa_modulus_bits`.
+    pub(crate) fn check_rsa_keys_within(&self, maximum_modulus_bits: usize) -> Result<()> {
+        for (entry_index, (key_entry_map, key_entry)) in
+            self.key_entry_maps().iter().zip(self.key_entries.iter()).enumerate()
+        {
+            let Some(AsymmetricPublicKey::RsaOaep { modulus, .. }) =
+                borrow_public_key(key_entry_map, key_entry.cipher_algo)
+            else {
+                continue;
+            };
+            // Without leading zero byte: checked at load time
+            let modulus_bits = match modulus.first() {
+                Some(&first) => modulus
+                    .len()
+                    .saturating_sub(1)
+                    .saturating_mul(8)
+                    .saturating_add(8usize.saturating_sub(first.leading_zeros() as usize)),
+                None => 0,
+            };
+            if modulus_bits > maximum_modulus_bits {
+                let mut location = ErrorLocationPath::new();
+                location.push_key("trustee_public_keys");
+                location.push_index(entry_index);
+                return Err(location.into_error(ErrorKind::KeyConstraintViolation));
+            }
+        }
+        Ok(())
+    }
+
     fn key_entry_maps(&self) -> &[Value] {
         self.document
             .get("trustee_public_keys")

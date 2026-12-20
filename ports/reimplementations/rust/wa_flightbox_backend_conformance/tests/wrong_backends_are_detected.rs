@@ -19,6 +19,8 @@ trait Fault {
     const FORGETS_BLOCK_MODE_STATE: bool = false;
     /// Accept an RSA input not below the modulus (computing with the input reduced)
     const ACCEPTS_LARGE_RSA_INPUT: bool = false;
+    /// Declare RSA moduli of up to 4096 bits only, as wolfCrypt in its default settings (not a fault)
+    const DECLARES_4096_BIT_RSA_REACH: bool = false;
 }
 
 struct FaultyBackend<F: Fault>(core::marker::PhantomData<F>);
@@ -146,6 +148,14 @@ impl<F: Fault> CryptoBackend for FaultyBackend<F> {
         Ok(())
     }
 
+    fn maximum_rsa_modulus_bits() -> usize {
+        if F::DECLARES_4096_BIT_RSA_REACH {
+            4096
+        } else {
+            RustCryptoBackend::maximum_rsa_modulus_bits()
+        }
+    }
+
     fn ml_kem_768_encapsulate_derandomized(
         public_key: &[u8; ML_KEM_768_PUBLIC_KEY_SIZE],
         coins: &[u8; ML_KEM_768_COINS_SIZE],
@@ -176,12 +186,24 @@ impl Fault for LargeRsaInputAccepted {
     const ACCEPTS_LARGE_RSA_INPUT: bool = true;
 }
 
+struct Rsa4096BitReach;
+impl Fault for Rsa4096BitReach {
+    const DECLARES_4096_BIT_RSA_REACH: bool = true;
+}
+
 type Corrupted = FaultyBackend<CorruptedOutputs>;
 
 /// The wrapper itself is transparent: the failures below come from the faults.
 #[test]
 fn the_wrapper_without_fault_passes() {
     conformance::check_all::<FaultyBackend<NoFault>>();
+}
+
+/// A backend computing with RSA moduli of up to 4096 bits: profiles loaded with a larger `max_rsa_modulus_bits`
+/// are taken when their keys are within reach, and a longer key is refused at its entry
+#[test]
+fn a_smaller_rsa_reach_refuses_only_longer_keys() {
+    conformance::check_maximum_rsa_modulus_size::<FaultyBackend<Rsa4096BitReach>>();
 }
 
 #[test]

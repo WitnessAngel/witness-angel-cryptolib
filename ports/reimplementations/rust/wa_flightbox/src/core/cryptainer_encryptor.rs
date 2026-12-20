@@ -118,6 +118,8 @@ impl<B: CryptoBackend> CryptainerEncryptor<B, NoPayloadSink> {
     /// library takes a map or a NULL pointer in the same way). All the randomness of the
     /// cryptainer is drawn here from `hooks`, which are not kept. Errors: `ErrorKind::InvalidArgument` for
     /// invalid options, `ErrorKind::UnsupportedFeature` for a document format that is not built in,
+    /// `ErrorKind::KeyConstraintViolation`, located at the entry of `trustee_public_keys`, for an RSA key of the
+    /// profile longer than the backend computes with ([`CryptoBackend::maximum_rsa_modulus_bits`]),
     /// `ErrorKind::InvalidProfile` or `ErrorKind::NestingTooDeep` for unusable metadata (all before any random
     /// draw), then those of the random hook and of the crypto backend.
     pub fn create(
@@ -165,10 +167,8 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         output: PayloadCiphertextOutput<S>,
     ) -> Result<Self> {
         let format = check_options(options)?;
-        // Every RSA key that the profile may hold must be within the reach of the backend
-        if device_profile.limits().max_rsa_modulus_bits() > B::maximum_rsa_modulus_bits() {
-            return Err(Error::new(ErrorKind::InvalidArgument));
-        }
+        // Every RSA key of the profile must be within the reach of the backend
+        device_profile.check_rsa_keys_within(B::maximum_rsa_modulus_bits())?;
         check_cryptainer_metadata(device_profile, cryptainer_metadata)?; // Before any key generation
         let is_offloaded = matches!(output, PayloadCiphertextOutput::Offloaded(_));
         let base = generate_cryptainer_base::<B>(hooks, device_profile, cryptainer_metadata, format, is_offloaded)?;

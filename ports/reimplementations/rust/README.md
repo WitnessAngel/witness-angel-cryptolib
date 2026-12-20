@@ -241,8 +241,9 @@ that `bindgen` generates at build time from the headers being compiled. Its buil
 | `LIBCLANG_PATH`, `BINDGEN_EXTRA_CLANG_ARGS` | For `bindgen`: where libclang is, and, when cross-compiling, the include paths of the target's C library |
 
 The required wolfCrypt options are those of the C README; a missing one stops the build by its name. `SP_INT_BITS`
-must also cover the `max_rsa_modulus_bits` in use (4096 in the default settings): a larger key is refused with
-`ErrorKind::InvalidArgument`. The crate is
+must also cover the RSA keys of the profiles in use (4096 bits in the default settings): an encryptor refuses a
+profile holding a longer key with `ErrorKind::KeyConstraintViolation` at its entry of `trustee_public_keys`, before
+any random draw, whatever the profile's `max_rsa_modulus_bits`. The crate is
 a member of the workspace but not one of its default members: plain `cargo build` and `cargo test` leave it out,
 `--workspace` and `-p wa_flightbox_backend_wolfcrypt` need the variables above. The host tools select it with
 `--no-default-features --features backend-wolfcrypt,extended-json,wa-cbor`.

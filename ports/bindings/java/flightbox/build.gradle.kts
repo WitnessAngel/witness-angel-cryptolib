@@ -106,6 +106,8 @@ fun Test.configureJvmTests(javaVersion: Int, variant: String, checkJni: Boolean)
     inputs.files(readme, readmeExample).withPropertyName("readmeAndExample")
     systemProperty("wa.flightbox.readme", readme.absolutePath)
     systemProperty("wa.flightbox.readme.example", readmeExample.absolutePath)
+    // FlightboxLibrary.getVersion() must be the version of the Gradle build, as well as the one stated by the README
+    systemProperty("wa.flightbox.gradle.version", project.version.toString())
     val launcher = javaLauncher
     val nativesJar = desktopNatives
     val testRuntimeClasspath = sourceSets.test.get().runtimeClasspath

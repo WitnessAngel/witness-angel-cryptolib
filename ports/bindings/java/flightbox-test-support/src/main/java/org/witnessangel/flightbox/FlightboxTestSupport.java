@@ -18,15 +18,18 @@ public final class FlightboxTestSupport {
 
     private FlightboxTestSupport() {}
 
-    /** The build information of the native library, a JSON object. */
-    public static String buildInformation() {
-        NativeLibraryLoader.ensureLoaded();
-        return NativeBridge.buildInformation();
+    /**
+     * The build information of the wrapper and its native library, as {@link FlightboxLibrary#getBuildInformation()}
+     * gives it, for the test drivers: {@link BuildInformation#isTestSupport()} tells whether the test-support natives
+     * are bound.
+     */
+    public static BuildInformation buildInformation() {
+        return FlightboxLibrary.getBuildInformation();
     }
 
     /** Whether the native library is a test-support build, whose test-support natives are bound. */
     public static boolean isTestSupportBuild() {
-        return buildInformation().replace(" ", "").contains("\"test_support\":true");
+        return FlightboxLibrary.getBuildInformation().isTestSupport();
     }
 
     /** An encryptor with an inline payload ciphertext, drawing from the deterministic generator. */

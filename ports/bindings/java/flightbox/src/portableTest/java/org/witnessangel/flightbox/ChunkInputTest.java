@@ -55,7 +55,7 @@ public class ChunkInputTest {
                 ? FlightboxTestSupport.createDeterministicOffloaded(profile, null, options, payloadStream, SEED, startTime)
                 : FlightboxTestSupport.createDeterministicInline(profile, null, options, SEED, startTime)) {
             feeder.feed(encryptor, payload);
-            return new byte[][] {encryptor.finish().toByteArray(), payloadStream.toByteArray()};
+            return new byte[][] {encryptor.finalizeCryptainer().toByteArray(), payloadStream.toByteArray()};
         }
     }
 
@@ -158,7 +158,7 @@ public class ChunkInputTest {
                 CryptainerEncryptor encryptor = CryptainerEncryptor.createInline(profile, null, EncryptorOptions.defaults())) {
             encryptor.encryptChunk(readOnlyBuffer(payload, 0, payload.length));
             encryptor.encryptAll(new java.io.ByteArrayInputStream(payload));
-            encryptor.finish();
+            encryptor.finalizeCryptainer();
         }
         assertEquals(2, windows.size());
         assertEquals(CryptainerEncryptor.WINDOW_SIZE, windows.get(0).length);

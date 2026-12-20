@@ -14,7 +14,7 @@ public final class LoaderProbe {
     public static void main(String[] arguments) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try (DeviceProfile profile = DeviceProfile.load(TestData.goldenProfile("current_05_shamir_authenticators"))) {
-                byte[] document = CryptainerEncryptor.encryptInOneCall(
+                byte[] document = CryptainerEncryptor.encryptPayloadInOneCall(
                         profile, null, EncryptorOptions.defaults(), new byte[] {1, 2, 3});
                 System.out.println("CREATED " + document.length);
                 return;

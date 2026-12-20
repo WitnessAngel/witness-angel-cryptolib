@@ -20,6 +20,18 @@ final class TestEnvironment {
         return "Dalvik".equals(System.getProperty("java.vm.name"));
     }
 
+    /** Whether java.nio.file exists: on every JVM, and on Android from API level 26 (read by reflection). */
+    static boolean hasJavaNioFile() {
+        if (!isAndroid()) {
+            return true;
+        }
+        try {
+            return Class.forName("android.os.Build$VERSION").getField("SDK_INT").getInt(null) >= 26;
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     static synchronized boolean isTestSupportBuild() {
         if (testSupportBuild == null) {
             testSupportBuild = FlightboxTestSupport.isTestSupportBuild();
@@ -60,7 +72,7 @@ final class TestEnvironment {
                 : FlightboxTestSupport.createDeterministicInline(
                         profile, metadata, options, seed, FlightboxTestSupport.DEFAULT_START_TIME)) {
             feedInChunks(encryptor, payload, chunkSize);
-            byte[] document = encryptor.finish().toByteArray();
+            byte[] document = encryptor.finalizeCryptainer().toByteArray();
             return new byte[][] {document, payloadStream.toByteArray()};
         }
     }

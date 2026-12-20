@@ -45,7 +45,7 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
                 CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream).use { encryptor ->
                     // Blocking and CPU-bound: not on the Android main thread for large payloads
                     recordingFile.inputStream().use { recording -> encryptor.encryptAll(recording) }
-                    val cryptainer = encryptor.finish()
+                    val cryptainer = encryptor.finalizeCryptainer()
                     // The payload file is complete and on storage before the cryptainer file is written
                     payloadStream.fd.sync()
                     FileOutputStream(cryptainerFile).use { output ->

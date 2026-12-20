@@ -69,8 +69,10 @@ public class DeviceProfileTest {
         assertEquals("WA_STATUS_UNSUPPORTED_SIGNATURE", error.getStatusName());
         assertNotNull(error.getErrorLocation());
         assertEquals("cryptoconf.payload_cipher_layers[0].payload_ciphertext_signatures", error.getErrorLocation());
-        assertTrue(error.getMessage(), error.getMessage().endsWith(
-                "[WA_STATUS_UNSUPPORTED_SIGNATURE] at cryptoconf.payload_cipher_layers[0].payload_ciphertext_signatures"));
+        assertEquals(
+                "WA_STATUS_UNSUPPORTED_SIGNATURE: " + FlightboxStatus.UNSUPPORTED_SIGNATURE.getDescription()
+                        + " (at cryptoconf.payload_cipher_layers[0].payload_ciphertext_signatures)",
+                error.getMessage());
     }
 
     @Test
@@ -135,7 +137,7 @@ public class DeviceProfileTest {
                 () -> CryptainerEncryptor.createInline(profile, null, EncryptorOptions.defaults())).getStatus());
         try (CryptainerEncryptor open = encryptor) {
             open.encryptChunk(new byte[] {1, 2, 3});
-            assertTrue(open.finish().getDocumentLength() > 0);
+            assertTrue(open.finalizeCryptainer().getDocumentLength() > 0);
         }
     }
 

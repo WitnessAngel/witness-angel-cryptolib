@@ -46,7 +46,7 @@ final class ReadmeExample {
                 try (InputStream recording = new FileInputStream(recordingFile)) {
                     encryptor.encryptAll(recording);
                 }
-                FinishedCryptainer cryptainer = encryptor.finish();
+                FinishedCryptainer cryptainer = encryptor.finalizeCryptainer();
                 // The payload file is complete and on storage before the cryptainer file is written
                 payloadStream.getFD().sync();
                 try (FileOutputStream output = new FileOutputStream(cryptainerFile)) {

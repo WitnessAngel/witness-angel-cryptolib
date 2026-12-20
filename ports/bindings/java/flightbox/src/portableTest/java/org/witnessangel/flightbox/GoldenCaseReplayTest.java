@@ -105,7 +105,7 @@ public class GoldenCaseReplayTest {
                             encryptor.encryptChunk(java.nio.ByteBuffer.wrap(goldenCase.payload).asReadOnlyBuffer());
                         }
                         assertArrayEquals(goldenCase.name + " form " + form, goldenCase.cryptainer,
-                                encryptor.finish().toByteArray());
+                                encryptor.finalizeCryptainer().toByteArray());
                     }
                     assertArrayEquals(goldenCase.name + " form " + form, goldenCase.payloadCiphertext,
                             payloadStream.toByteArray());

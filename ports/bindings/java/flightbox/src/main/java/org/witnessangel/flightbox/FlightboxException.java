@@ -8,9 +8,11 @@ package org.witnessangel.flightbox;
  * An error of the native layer: an invalid or unsupported device profile or metadata, a call in the wrong state, or
  * a failure of the encryptor.
  *
- * <p>Callers switch on {@link #getStatus()}. The message is the description, the status name and the location, as
- * the host tools print them: {@code invalid device profile, cryptoconf or metadata [WA_STATUS_INVALID_PROFILE] at
- * cryptoconf.keychain_uid}.
+ * <p>Callers switch on {@link #getStatus()}. The message has the layout of the errors of every flightbox
+ * implementation, {@code WA_STATUS_<NAME>: <description> (at <location>)}, the location part being left out when
+ * there is none: {@code WA_STATUS_INVALID_PROFILE: invalid device profile, cryptoconf or metadata (at
+ * cryptoconf.keychain_uid)}. An error of a stream given by the caller is not wrapped: its {@code IOException} is
+ * thrown unchanged, so this exception has no cause nor detail text.
  */
 public final class FlightboxException extends Exception {
     private static final long serialVersionUID = 1L;
@@ -36,8 +38,8 @@ public final class FlightboxException extends Exception {
     }
 
     private static String message(FlightboxStatus status, String location) {
-        String message = status.getDescription() + " [" + status.getStatusName() + "]";
-        return location.isEmpty() ? message : message + " at " + location;
+        String message = status.getStatusName() + ": " + status.getDescription();
+        return location.isEmpty() ? message : message + " (at " + location + ")";
     }
 
     /**

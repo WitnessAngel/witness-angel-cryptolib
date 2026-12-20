@@ -5,20 +5,25 @@
 package org.witnessangel.flightbox.kotlinusage
 
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.witnessangel.flightbox.CryptainerEncryptor
+import org.witnessangel.flightbox.CryptainerFiles
 import org.witnessangel.flightbox.DeviceProfile
+import org.witnessangel.flightbox.DocumentFormat
 import org.witnessangel.flightbox.EncryptorLimits
 import org.witnessangel.flightbox.EncryptorOptions
 import org.witnessangel.flightbox.FlightboxException
+import org.witnessangel.flightbox.FlightboxLibrary
 import org.witnessangel.flightbox.FlightboxStatus
 
 /**
@@ -116,8 +121,48 @@ class ReadmeExampleTest {
         assertEquals("WA_STATUS_WRONG_STATE", error.statusName)
         assertEquals("", error.errorLocation)
         DeviceProfile.load(goldenCaseProfile()).use { open ->
-            val document = CryptainerEncryptor.encryptInOneCall(open, null, EncryptorOptions.defaults(), recording(100))
+            val document = CryptainerEncryptor.encryptPayloadInOneCall(open, null, EncryptorOptions.defaults(), recording(100))
             assertArrayEquals("{".toByteArray(), document.copyOfRange(0, 1))
+        }
+    }
+
+    /** Scenario "Build information of a release binding": this module runs against the release library. */
+    @Test
+    fun theBuildInformationOfTheReleaseLibrary() {
+        val information = FlightboxLibrary.getBuildInformation()
+        assertEquals("java", information.implementation)
+        assertEquals(FlightboxLibrary.getVersion(), information.version)
+        assertTrue(information.nativeLibraryVersion, information.nativeLibraryVersion.matches(Regex("""\d+\.\d+\.\d+""")))
+        assertEquals("RUSTCRYPTO", information.backend)
+        assertEquals(listOf(DocumentFormat.EXTENDED_JSON, DocumentFormat.CBOR), information.documentFormats)
+        assertFalse(information.isTestSupport)
+    }
+
+    /** The file helper as Kotlin sees it: the payload file is nullable, and an existing file is refused. */
+    @Test
+    fun theFileHelperReadsAsKotlin() {
+        val directory = Files.createTempDirectory("kotlin-usage-check-").toFile()
+        try {
+            DeviceProfile.load(goldenCaseProfile()).use { profile ->
+                val options = EncryptorOptions.defaults().withDocumentFormat(DocumentFormat.CBOR)
+                val basename = CryptainerFiles.normalizeCryptainerBasename("Clip.CRYPT.JSON")
+                assertEquals("Clip", basename)
+                assertEquals("Clip.crypt.cbor", CryptainerFiles.cryptainerFileName(basename, options.documentFormat))
+                val files = CryptainerFiles.encryptToFiles(
+                    profile, null, options, recording(1000).inputStream(), directory, basename, true)
+                assertEquals(File(directory, "Clip.crypt.cbor"), files.cryptainerFile)
+                assertEquals(File(directory, "Clip.crypt.cbor.payload"), files.payloadFile)
+                val inline = CryptainerFiles.encryptToFiles(
+                    profile, null, options, recording(10).inputStream(), directory, "Inline", false)
+                assertNull(inline.payloadFile)
+                val existing = assertThrows(FileAlreadyExistsException::class.java) {
+                    CryptainerFiles.encryptToFiles(
+                        profile, null, options, recording(10).inputStream(), directory, "Inline", false)
+                }
+                assertEquals(File(directory, "Inline.crypt.cbor").path, existing.file)
+            }
+        } finally {
+            directory.deleteRecursively()
         }
     }
 }

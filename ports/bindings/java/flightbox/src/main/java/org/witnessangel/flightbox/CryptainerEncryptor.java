@@ -15,7 +15,8 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * The encryptor of one cryptainer: created from a device profile (step 1 of the encryptor specification), fed the
- * payload chunk by chunk (step 2), then finished (step 3), which gives the cryptainer document.
+ * payload chunk by chunk (step 2), then finalized (step 3, {@link #finalizeCryptainer()}), which gives the
+ * cryptainer document.
  *
  * <p>With an offloaded payload, the payload ciphertext is written to the stream given at creation, in order, as the
  * chunks are encrypted, and the stream is never closed by the encryptor. With an inline payload, the payload
@@ -70,13 +71,13 @@ public final class CryptainerEncryptor implements AutoCloseable {
 
     /**
      * An encryptor whose payload ciphertext is written to {@code payloadStream}, in order, by the chunk calls and by
-     * {@link #finish()}, and stored in the {@code .payload} file next to the cryptainer file.
+     * {@link #finalizeCryptainer()}, and stored in the {@code .payload} file next to the cryptainer file.
      *
      * @param profile the device profile
      * @param metadata the metadata of the cryptainer, or null for none
      * @param options the options
-     * @param payloadStream the stream receiving the payload ciphertext; it is flushed by {@link #finish()}, never
-     *     closed
+     * @param payloadStream the stream receiving the payload ciphertext; it is flushed by {@link
+     *     #finalizeCryptainer()}, never closed
      * @return the encryptor
      * @throws FlightboxException when the metadata or the options are refused, or the profile is closed
      *     (wrong-state status)
@@ -101,13 +102,13 @@ public final class CryptainerEncryptor implements AutoCloseable {
      * @return the cryptainer document
      * @throws FlightboxException when the metadata or the options are refused, or the profile is closed
      */
-    public static byte[] encryptInOneCall(
+    public static byte[] encryptPayloadInOneCall(
             DeviceProfile profile, @Nullable CryptainerMetadata metadata, EncryptorOptions options, byte[] payload)
             throws FlightboxException {
         Objects.requireNonNull(payload, "payload");
         try (CryptainerEncryptor encryptor = createInline(profile, metadata, options)) {
             encryptor.encryptChunk(payload);
-            return encryptor.finish().toByteArray();
+            return encryptor.finalizeCryptainer().toByteArray();
         } catch (IOException error) {
             // Inline: no stream is written
             throw new IllegalStateException(error);
@@ -276,15 +277,16 @@ public final class CryptainerEncryptor implements AutoCloseable {
     }
 
     /**
-     * Finish the encryption: the remaining payload ciphertext is written to the payload stream, which is flushed,
-     * and the cryptainer document is returned. The native encryptor is then released; later calls throw the
+     * Finalize the cryptainer: end the encryption of the payload and add its integrity data, which makes the
+     * cryptainer {@code FINISHED}. The remaining payload ciphertext is written to the payload stream, which is
+     * flushed, and the finished cryptainer is returned. The native encryptor is then released; later calls throw the
      * wrong-state exception.
      *
-     * @return the cryptainer document
+     * @return the finished cryptainer, holding the cryptainer document
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
      * @throws IOException thrown by the payload stream, unchanged
      */
-    public synchronized FinishedCryptainer finish() throws FlightboxException, IOException {
+    public synchronized FinishedCryptainer finalizeCryptainer() throws FlightboxException, IOException {
         long handle = openHandle();
         byte[] remainingPayloadCiphertext = NativeBridge.finalizeCryptainer(handle);
         byte[] document = NativeBridge.finishedCryptainer(handle);

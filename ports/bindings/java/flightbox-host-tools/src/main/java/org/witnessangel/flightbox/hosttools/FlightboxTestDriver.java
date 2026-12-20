@@ -12,17 +12,18 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
+import org.witnessangel.flightbox.BuildInformation;
 import org.witnessangel.flightbox.CryptainerEncryptor;
 import org.witnessangel.flightbox.CryptainerMetadata;
 import org.witnessangel.flightbox.DeviceProfile;
 import org.witnessangel.flightbox.DocumentFormat;
 import org.witnessangel.flightbox.EncryptorOptions;
 import org.witnessangel.flightbox.FlightboxException;
+import org.witnessangel.flightbox.FlightboxLibrary;
 import org.witnessangel.flightbox.FlightboxStatus;
 import org.witnessangel.flightbox.FlightboxTestSupport;
 
@@ -32,7 +33,8 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  * (design D16): each prints one JSON object on stdout, with {@code status} holding the status name.
  *
  * <pre>
- * build-info                    implementation "java", crypto backend, document formats, subcommands
+ * build-info                    the build information of the wrapper (implementation "java", version,
+ *                               native_library_version, backend, document_formats, test_support), subcommands
  * load-profile PROFILE_FILE     profile loading status and error location
  * encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]
  *                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
@@ -56,9 +58,6 @@ public final class FlightboxTestDriver {
 
     private static final String STATUS_OK = "WA_STATUS_OK";
 
-    private static final Pattern BACKEND_PATTERN = Pattern.compile("\"backend\"\\s*:\\s*\"([A-Z0-9_]+)\"");
-    private static final Pattern DOCUMENT_FORMATS_PATTERN =
-            Pattern.compile("\"document_formats\"\\s*:\\s*\\[([^\\]]*)\\]");
 
     private final PrintStream stdout;
     private final PrintStream stderr;
@@ -120,6 +119,12 @@ public final class FlightboxTestDriver {
             return this;
         }
 
+        JsonOutput booleanField(String name, boolean value) {
+            beginField(name);
+            text.append(value);
+            return this;
+        }
+
         JsonOutput textListField(String name, List<String> values) {
             beginField(name);
             text.append('[');
@@ -160,20 +165,22 @@ public final class FlightboxTestDriver {
         if (!arguments.isEmpty()) {
             throw usageError();
         }
-        String information = FlightboxTestSupport.buildInformation();
-        if (!FlightboxTestSupport.isTestSupportBuild()) {
+        // The build information of the wrapper (capability flightbox-encryptor-api), then the driver's own fields
+        BuildInformation information = FlightboxLibrary.getBuildInformation();
+        if (!information.isTestSupport()) {
             throw failure("the native library is not a test-support build: " + information);
         }
-        Matcher backend = BACKEND_PATTERN.matcher(information);
-        Matcher documentFormats = DOCUMENT_FORMATS_PATTERN.matcher(information);
-        if (!backend.find() || !documentFormats.find()) {
-            throw failure("unexpected build information of the native library: " + information);
+        List<String> formatNames = new ArrayList<>();
+        for (DocumentFormat format : information.getDocumentFormats()) {
+            formatNames.add(HostTools.documentFormatName(format));
         }
-        List<String> formatNames = Arrays.asList(documentFormats.group(1).replace("\"", "").split("\\s*,\\s*"));
         return new JsonOutput()
-                .textField("implementation", "java")
-                .textField("backend", backend.group(1))
+                .textField("implementation", information.getImplementation())
+                .textField("version", information.getVersion())
+                .textField("native_library_version", information.getNativeLibraryVersion())
+                .textField("backend", information.getBackend())
                 .textListField("document_formats", formatNames)
+                .booleanField("test_support", information.isTestSupport())
                 .textListField("subcommands", SUBCOMMANDS)
                 .textField("status", STATUS_OK);
     }
@@ -295,7 +302,7 @@ public final class FlightboxTestDriver {
             encryptor.encryptChunk(payload, offset, length);
             offset += length;
         } while (offset < payload.length);
-        return encryptor.finish().toByteArray();
+        return encryptor.finalizeCryptainer().toByteArray();
     }
 
     private static EncryptionOutputs encryptDeterministically(

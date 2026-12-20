@@ -20,7 +20,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>a trailing {@code .crypt}, {@code .crypt.json} or {@code .crypt.cbor} suffix of the basename, in any letter
  *       case, is stripped, and the lowercase suffix of the format is appended, followed by {@code .payload} for the
  *       payload file;
- *   <li>files are created exclusively: an existing file is never overwritten;
+ *   <li>files are created exclusively: an existing file is never overwritten, but refused with a {@code
+ *       java.nio.file.FileAlreadyExistsException} (a plain {@link IOException} on Android 7, API levels 24 and 25,
+ *       which lack {@code java.nio.file});
  *   <li>the payload file is complete, flushed and synchronized to storage before the cryptainer file is created;
  *   <li>on any failure, the files created are deleted and the exception is thrown.
  * </ul>
@@ -34,12 +36,35 @@ public final class CryptainerFiles {
     private CryptainerFiles() {}
 
     /**
-     * The cryptainer file name of a basename: {@code Clip.CRYPT} gives {@code Clip.crypt.cbor} in WA-CBOR.
+     * A basename without its trailing cryptainer suffix: {@code .crypt}, {@code .crypt.json} or {@code .crypt.cbor},
+     * in any letter case, is removed, once. {@code Clip.CRYPT.JSON} gives {@code Clip}, {@code Clip.crypt.crypt}
+     * gives {@code Clip.crypt}, and {@code Clip.mp4} is unchanged.
+     *
+     * @param basename the basename
+     * @return the basename without its cryptainer suffix, possibly empty
+     */
+    public static String normalizeCryptainerBasename(String basename) {
+        Objects.requireNonNull(basename, "basename");
+        String lowercase = basename.toLowerCase(Locale.ROOT);
+        if (lowercase.length() == basename.length()) {
+            for (String suffix : STRIPPED_SUFFIXES) {
+                if (lowercase.endsWith(suffix)) {
+                    return basename.substring(0, basename.length() - suffix.length());
+                }
+            }
+        }
+        return basename;
+    }
+
+    /**
+     * The cryptainer file name of a basename: the normalized basename ({@link #normalizeCryptainerBasename}) followed
+     * by the cryptainer suffix of the format. {@code Clip} and {@code Clip.CRYPT.JSON} both give {@code
+     * Clip.crypt.cbor} in WA-CBOR.
      *
      * @param basename the basename, without directory
      * @param format the document format
      * @return the file name
-     * @throws IllegalArgumentException when the basename is empty once stripped, or holds a path separator
+     * @throws IllegalArgumentException when the basename is empty once normalized, or holds a path separator
      */
     public static String cryptainerFileName(String basename, DocumentFormat format) {
         Objects.requireNonNull(basename, "basename");
@@ -47,14 +72,7 @@ public final class CryptainerFiles {
         if (basename.indexOf('/') >= 0 || basename.indexOf(File.separatorChar) >= 0) {
             throw new IllegalArgumentException("the basename " + basename + " holds a path separator");
         }
-        String stem = basename;
-        String lowercase = basename.toLowerCase(Locale.ROOT);
-        for (String suffix : STRIPPED_SUFFIXES) {
-            if (lowercase.endsWith(suffix) && lowercase.length() == basename.length()) {
-                stem = basename.substring(0, basename.length() - suffix.length());
-                break;
-            }
-        }
+        String stem = normalizeCryptainerBasename(basename);
         if (stem.isEmpty()) {
             throw new IllegalArgumentException("the basename " + basename + " is empty once its suffix is stripped");
         }
@@ -72,13 +90,14 @@ public final class CryptainerFiles {
      * @param directory the directory of the files
      * @param basename the basename of the files, whose cryptainer suffix is replaced by that of the format
      * @param offloaded whether the payload ciphertext goes into a payload file rather than inside the document
-     * @return the cryptainer file; the payload file, when offloaded, is the same path followed by {@code .payload}
-     * @throws IOException when an output file exists (before anything is encrypted), or when the source or a file
-     *     fails; the files created are then deleted
+     * @return the cryptainer file, and the payload file when offloaded: the same path followed by {@code .payload}
+     * @throws IOException when an output file exists, a {@code java.nio.file.FileAlreadyExistsException} (except on
+     *     Android 7, see the class documentation) thrown before anything is encrypted, leaving that file unchanged;
+     *     or when the source or a file fails; the files created are then deleted
      * @throws FlightboxException when the encryptor refuses the metadata or the options, or fails; the files created
      *     are then deleted
      */
-    public static File encryptToFiles(
+    public static EncryptedFiles encryptToFiles(
             DeviceProfile profile,
             @Nullable CryptainerMetadata metadata,
             EncryptorOptions options,
@@ -109,14 +128,14 @@ public final class CryptainerFiles {
                     try (CryptainerEncryptor encryptor =
                             CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream)) {
                         encryptor.encryptAll(source);
-                        cryptainer = encryptor.finish();
+                        cryptainer = encryptor.finalizeCryptainer();
                     }
                     payloadStream.getFD().sync();
                 }
             } else {
                 try (CryptainerEncryptor encryptor = CryptainerEncryptor.createInline(profile, metadata, options)) {
                     encryptor.encryptAll(source);
-                    cryptainer = encryptor.finish();
+                    cryptainer = encryptor.finalizeCryptainer();
                 }
             }
             createExclusively(cryptainerFile);
@@ -127,7 +146,7 @@ public final class CryptainerFiles {
                 cryptainerStream.getFD().sync();
             }
             succeeded = true;
-            return cryptainerFile;
+            return new EncryptedFiles(cryptainerFile, offloaded ? payloadFile : null);
         } finally {
             if (!succeeded) {
                 if (cryptainerFileCreated) {
@@ -142,13 +161,28 @@ public final class CryptainerFiles {
 
     private static void refuseExisting(File file) throws IOException {
         if (file.exists()) {
-            throw new IOException(file.getPath() + " already exists");
+            throw fileExistsError(file);
         }
     }
 
     private static void createExclusively(File file) throws IOException {
         if (!file.createNewFile()) {
-            throw new IOException(file.getPath() + " already exists");
+            throw fileExistsError(file);
+        }
+    }
+
+    /**
+     * The error of an existing output file: a {@code java.nio.file.FileAlreadyExistsException}, built by reflection
+     * since Android lacks the class below API level 26, where a plain {@link IOException} is returned instead.
+     */
+    static IOException fileExistsError(File file) {
+        String path = file.getPath();
+        try {
+            return (IOException) Class.forName("java.nio.file.FileAlreadyExistsException")
+                    .getConstructor(String.class, String.class, String.class)
+                    .newInstance(path, null, "already exists");
+        } catch (ReflectiveOperationException | LinkageError | ClassCastException error) {
+            return new IOException(path + ": already exists");
         }
     }
 

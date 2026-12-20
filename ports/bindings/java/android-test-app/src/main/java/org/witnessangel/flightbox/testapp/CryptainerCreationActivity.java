@@ -27,10 +27,12 @@ import org.witnessangel.flightbox.DeviceProfile;
 import org.witnessangel.flightbox.DocumentFormat;
 import org.witnessangel.flightbox.EncryptorOptions;
 import org.witnessangel.flightbox.FlightboxException;
+import org.witnessangel.flightbox.FlightboxLibrary;
 
 /**
  * Creates a cryptainer with operating-system randomness and triggers a profile error, logging both under the tag
- * {@value #LOG_TAG}: the check of the R8 release build (Java spec, "Shrunk app"). The cryptainer is written with a
+ * {@value #LOG_TAG} with the build information of the wrapper: the check of the R8 release build (Java spec, "Shrunk
+ * app", and scenario "Build information of a release binding" of the flightbox-encryptor-api spec). The cryptainer is written with a
  * manifest.json into the external files directory {@code binding-outputs}, for the decryption check of wacryptolib.
  */
 public final class CryptainerCreationActivity extends Activity {
@@ -62,7 +64,7 @@ public final class CryptainerCreationActivity extends Activity {
         byte[] cryptainer;
         try (DeviceProfile profile = DeviceProfile.load(profileCbor)) {
             EncryptorOptions options = EncryptorOptions.defaults().withDocumentFormat(DocumentFormat.CBOR);
-            cryptainer = CryptainerEncryptor.encryptInOneCall(profile, asciiMetadata(), options, payload);
+            cryptainer = CryptainerEncryptor.encryptPayloadInOneCall(profile, asciiMetadata(), options, payload);
         }
         File outputs = getExternalFilesDir("binding-outputs");
         if (outputs == null) {
@@ -81,7 +83,8 @@ public final class CryptainerCreationActivity extends Activity {
         } catch (FlightboxException error) {
             profileError = error.getClass().getName() + " " + error.getStatus() + " " + error.getStatusName();
         }
-        return "cryptainer " + cryptainer.length + " bytes; profile error " + profileError;
+        return "cryptainer " + cryptainer.length + " bytes; profile error " + profileError + "; build information "
+                + FlightboxLibrary.getBuildInformation();
     }
 
     /** The metadata sample "ascii" of the interop suite. */

@@ -93,7 +93,7 @@ public final class ChunkEncryptionBenchmark {
             try (CryptainerEncryptor encryptor = CryptainerEncryptor.createOffloaded(
                     profile, null, EncryptorOptions.defaults(), payloadStream)) {
                 feeder.feed(encryptor, chunkLength);
-                if (encryptor.finish().getDocumentLength() == 0 || payloadStream.count < PAYLOAD_LENGTH) {
+                if (encryptor.finalizeCryptainer().getDocumentLength() == 0 || payloadStream.count < PAYLOAD_LENGTH) {
                     throw new IllegalStateException("nothing encrypted");
                 }
             }

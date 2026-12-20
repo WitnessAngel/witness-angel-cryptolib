@@ -41,7 +41,7 @@ public class StreamOutputsTest {
                                     profile, CryptainerMetadata.of(TestData.nonAsciiMetadata()),
                                     TestEnvironment.options(format), payloadStream)) {
                         TestEnvironment.feedInChunks(encryptor, payload, 4096);
-                        FinishedCryptainer cryptainer = encryptor.finish();
+                        FinishedCryptainer cryptainer = encryptor.finalizeCryptainer();
                         try (FileOutputStream cryptainerStream = new FileOutputStream(cryptainerFile)) {
                             cryptainer.writeTo(cryptainerStream);
                         }

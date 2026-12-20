@@ -54,6 +54,7 @@ wait_for_manifest
 adb pull "$APP_OUTPUTS/." "$OUTPUT_DIR/instrumented"
 
 # 2. The R8 release build, shrunk with no rule of its own: its activity creates a cryptainer and logs a profile error
+# and the build information of the wrapper
 uninstall_all
 adb logcat -c
 adb install -r "$APK_DIR/release/android-test-app-release.apk"
@@ -62,6 +63,7 @@ wait_for_manifest
 adb logcat -d -s WaFlightboxTestApp:* | tee "$OUTPUT_DIR/r8_logcat.txt"
 grep -q 'cryptainer [0-9]* bytes' "$OUTPUT_DIR/r8_logcat.txt" || { echo "error: no cryptainer logged by the R8 build" >&2; exit 1; }
 grep -q 'DECODING_ERROR' "$OUTPUT_DIR/r8_logcat.txt" || { echo "error: no profile error logged by the R8 build" >&2; exit 1; }
+grep -q '"implementation":"java".*"backend":"RUSTCRYPTO".*"test_support":false' "$OUTPUT_DIR/r8_logcat.txt" || { echo "error: no release build information logged by the R8 build" >&2; exit 1; }
 # Let the files be fully written
 sleep 5
 adb pull "$APP_OUTPUTS/." "$OUTPUT_DIR/r8"

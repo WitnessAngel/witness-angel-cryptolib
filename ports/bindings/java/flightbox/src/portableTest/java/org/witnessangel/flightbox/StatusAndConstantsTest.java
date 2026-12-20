@@ -51,13 +51,14 @@ public class StatusAndConstantsTest {
         assertEquals("WA_STATUS_UNSUPPORTED_SIGNATURE", located.getStatusName());
         assertEquals("signatures are not supported by this encryptor", located.getDescription());
         assertEquals("cryptoconf.payload_plaintext_signatures", located.getErrorLocation());
+        // The layout of every flightbox implementation: WA_STATUS_<NAME>: <description> (at <location>)
         assertEquals(
-                "signatures are not supported by this encryptor [WA_STATUS_UNSUPPORTED_SIGNATURE] at "
-                        + "cryptoconf.payload_plaintext_signatures",
+                "WA_STATUS_UNSUPPORTED_SIGNATURE: signatures are not supported by this encryptor (at "
+                        + "cryptoconf.payload_plaintext_signatures)",
                 located.getMessage());
         FlightboxException unlocated = new FlightboxException(16, "");
         assertEquals("", unlocated.getErrorLocation());
-        assertEquals("call made in the wrong encryptor state [WA_STATUS_WRONG_STATE]", unlocated.getMessage());
+        assertEquals("WA_STATUS_WRONG_STATE: call made in the wrong encryptor state", unlocated.getMessage());
         FlightboxException wrongState = FlightboxException.wrongState();
         assertSame(FlightboxStatus.WRONG_STATE, wrongState.getStatus());
         assertNotSame(wrongState, FlightboxException.wrongState());

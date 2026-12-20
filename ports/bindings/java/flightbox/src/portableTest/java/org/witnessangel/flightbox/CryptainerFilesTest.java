@@ -7,6 +7,7 @@ package org.witnessangel.flightbox;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -66,6 +67,24 @@ public class CryptainerFilesTest {
     }
 
     @Test
+    public void basenamesAreNormalizedInAnyLetterCase() {
+        // Scenario "Normalization and file name" of the flightbox-encryptor-api spec
+        assertEquals("Clip", CryptainerFiles.normalizeCryptainerBasename("Clip.CRYPT.JSON"));
+        assertEquals("Clip.crypt.cbor", CryptainerFiles.cryptainerFileName(
+                CryptainerFiles.normalizeCryptainerBasename("Clip.CRYPT.JSON"), DocumentFormat.CBOR));
+        assertEquals("Clip", CryptainerFiles.normalizeCryptainerBasename("Clip.crypt.Cbor"));
+        assertEquals("Clip", CryptainerFiles.normalizeCryptainerBasename("Clip.Crypt"));
+        assertEquals("Clip", CryptainerFiles.normalizeCryptainerBasename("Clip"));
+        assertEquals("Clip.mp4", CryptainerFiles.normalizeCryptainerBasename("Clip.mp4"));
+        assertEquals("Clip.crypt.json.payload", CryptainerFiles.normalizeCryptainerBasename("Clip.crypt.json.payload"));
+        // One suffix only is removed, and nothing is refused
+        assertEquals("Clip.crypt", CryptainerFiles.normalizeCryptainerBasename("Clip.crypt.crypt"));
+        assertEquals("", CryptainerFiles.normalizeCryptainerBasename(".crypt.cbor"));
+        assertEquals("", CryptainerFiles.normalizeCryptainerBasename(""));
+        assertEquals("dir/Clip", CryptainerFiles.normalizeCryptainerBasename("dir/Clip.crypt"));
+    }
+
+    @Test
     public void cryptainerFileNamesStripSuffixesInAnyLetterCase() {
         assertEquals("Clip.crypt.cbor", CryptainerFiles.cryptainerFileName("Clip.CRYPT", DocumentFormat.CBOR));
         assertEquals("Clip.crypt.json", CryptainerFiles.cryptainerFileName("Clip.CRYPT", DocumentFormat.EXTENDED_JSON));
@@ -80,6 +99,24 @@ public class CryptainerFilesTest {
             assertThrows(refused, IllegalArgumentException.class,
                     () -> CryptainerFiles.cryptainerFileName(refused, DocumentFormat.CBOR));
         }
+    }
+
+    private void assertFileExistsError(IOException error, String fileName) {
+        String path = new File(directory, fileName).getPath();
+        assertEquals(path + ": already exists", error.getMessage());
+        if (TestEnvironment.hasJavaNioFile()) {
+            assertEquals("java.nio.file.FileAlreadyExistsException", error.getClass().getName());
+        } else {
+            assertSame(IOException.class, error.getClass());
+        }
+    }
+
+    @Test
+    public void theFileExistsErrorIsFileAlreadyExistsException() {
+        IOException error = CryptainerFiles.fileExistsError(new File("Clip.crypt.json"));
+        assertEquals("Clip.crypt.json: already exists", error.getMessage());
+        assertEquals(TestEnvironment.hasJavaNioFile() ? "java.nio.file.FileAlreadyExistsException" : "java.io.IOException",
+                error.getClass().getName());
     }
 
     /** A payload source checking, at its end, that the payload file exists and the cryptainer file does not yet. */
@@ -123,7 +160,7 @@ public class CryptainerFilesTest {
         File expectedPayload = new File(target, "Clip.crypt.cbor.payload");
         OrderCheckingSource source = new OrderCheckingSource(payload, expectedPayload, expectedCryptainer);
         try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
-            File cryptainerFile = CryptainerFiles.encryptToFiles(
+            EncryptedFiles files = CryptainerFiles.encryptToFiles(
                     profile,
                     CryptainerMetadata.of(TestData.asciiMetadata()),
                     TestEnvironment.options(DocumentFormat.CBOR),
@@ -131,7 +168,9 @@ public class CryptainerFilesTest {
                     target,
                     "Clip.CRYPT",
                     true);
+            File cryptainerFile = files.getCryptainerFile();
             assertEquals(expectedCryptainer, cryptainerFile);
+            assertEquals(expectedPayload, files.getPayloadFile());
             assertTrue(source.checkedAtEnd);
             assertTrue(expectedPayload.length() + " bytes", expectedPayload.length() >= payload.length);
             assertTrue(cryptainerFile.length() > 0);
@@ -145,9 +184,10 @@ public class CryptainerFilesTest {
                         payload);
             }
 
-            File inline = CryptainerFiles.encryptToFiles(
+            EncryptedFiles inline = CryptainerFiles.encryptToFiles(
                     profile, null, EncryptorOptions.defaults(), new ByteArrayInputStream(payload), target, "Inline", false);
-            assertEquals(new File(target, "Inline.crypt.json"), inline);
+            assertEquals(new File(target, "Inline.crypt.json"), inline.getCryptainerFile());
+            assertNull(inline.getPayloadFile());
             assertFalse(new File(target, "Inline.crypt.json.payload").exists());
             if (outputs != null) {
                 BindingOutputs.keepFiles(
@@ -200,7 +240,10 @@ public class CryptainerFilesTest {
         }
     }
 
-    /** Scenario "Existing output refused" of the Java spec. */
+    /**
+     * Scenario "Existing output refused" of the Java spec, and "Existing cryptainer file" of the flightbox-encryptor-api
+     * spec: a {@code FileAlreadyExistsException}, except on Android below API level 26, which lacks the class.
+     */
     @Test
     public void existingOutputsAreRefusedBeforeEncrypting() throws Exception {
         File existingCryptainer = new File(directory, "Clip.crypt.json");
@@ -222,7 +265,7 @@ public class CryptainerFilesTest {
             for (boolean offloaded : new boolean[] {true, false}) {
                 IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
                         profile, null, EncryptorOptions.defaults(), unread, directory, "Clip.crypt", offloaded));
-                assertTrue(error.getMessage(), error.getMessage().endsWith("Clip.crypt.json already exists"));
+                assertFileExistsError(error, "Clip.crypt.json");
             }
             assertArrayEquals(new String[] {"Clip.crypt.json"}, listing());
             assertArrayEquals(new byte[] {1, 2, 3}, read(existingCryptainer));
@@ -233,7 +276,7 @@ public class CryptainerFilesTest {
             assertTrue(existingPayload.createNewFile());
             IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
                     profile, null, TestEnvironment.options(DocumentFormat.CBOR), unread, directory, "Clip", true));
-            assertTrue(error.getMessage(), error.getMessage().endsWith("Clip.crypt.cbor.payload already exists"));
+            assertFileExistsError(error, "Clip.crypt.cbor.payload");
             assertEquals(0, existingPayload.length());
             CryptainerFiles.encryptToFiles(
                     profile, null, TestEnvironment.options(DocumentFormat.CBOR), new ByteArrayInputStream(new byte[5]),

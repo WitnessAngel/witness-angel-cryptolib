@@ -31,6 +31,7 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.witnessangel.flightbox.FlightboxLibrary;
 
 /**
  * The installed start scripts ({@code installDist}), run as the interop suite runs them, by the JVM of {@code
@@ -137,8 +138,15 @@ public class InstalledHostToolsTest {
     public void theDriverReportsTheJavaImplementationAndItsSubcommands() throws Exception {
         Run run = run("wa_flightbox_test_driver", temporaryFolder.getRoot(), "build-info");
         assertEquals(run.toString(), 0, run.exitCode);
+        // The build information of the wrapper (capability flightbox-encryptor-api), then the subcommands
+        Matcher nativeLibraryVersion =
+                Pattern.compile("\"native_library_version\": \"([0-9]+\\.[0-9]+\\.[0-9]+)\"").matcher(run.stdout);
+        assertTrue(run.stdout, nativeLibraryVersion.find());
         assertEquals(
-                "{\"implementation\": \"java\", \"backend\": \"RUSTCRYPTO\", \"document_formats\": [\"json\", \"cbor\"],"
+                "{\"implementation\": \"java\", \"version\": \"" + FlightboxLibrary.getVersion() + "\","
+                        + " \"native_library_version\": \"" + nativeLibraryVersion.group(1) + "\","
+                        + " \"backend\": \"RUSTCRYPTO\", \"document_formats\": [\"json\", \"cbor\"],"
+                        + " \"test_support\": true,"
                         + " \"subcommands\": [\"build-info\", \"load-profile\", \"encrypt-cryptainer\", \"batch\"],"
                         + " \"status\": \"WA_STATUS_OK\"}",
                 run.stdout.trim());

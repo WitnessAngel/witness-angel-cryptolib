@@ -42,13 +42,13 @@ public class EncryptorLifecycleTest {
             assertFalse(encryptor.isOffloaded());
             assertSame(DocumentFormat.EXTENDED_JSON, encryptor.getDocumentFormat());
             encryptor.encryptChunk(payload);
-            cryptainer = encryptor.finish();
+            cryptainer = encryptor.finalizeCryptainer();
             assertTrue(encryptor.isClosed());
         }
         assertTrue(kept.isClosed());
         assertSame(FlightboxStatus.WRONG_STATE,
                 assertThrows(FlightboxException.class, () -> kept.encryptChunk(new byte[1])).getStatus());
-        assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, kept::finish).getStatus());
+        assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, kept::finalizeCryptainer).getStatus());
         kept.close();
 
         assertSame(DocumentFormat.EXTENDED_JSON, cryptainer.getDocumentFormat());
@@ -80,21 +80,21 @@ public class EncryptorLifecycleTest {
             CryptainerEncryptor fed = CryptainerEncryptor.createInline(profile, null, EncryptorOptions.defaults());
             fed.encryptChunk(new byte[100]);
             fed.close();
-            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, fed::finish).getStatus());
+            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, fed::finalizeCryptainer).getStatus());
             fed.close();
             CryptainerEncryptor finished = CryptainerEncryptor.createInline(profile, null, EncryptorOptions.defaults());
-            finished.finish();
+            finished.finalizeCryptainer();
             finished.close();
-            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, finished::finish).getStatus());
+            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, finished::finalizeCryptainer).getStatus());
         }
     }
 
     @Test
-    public void encryptInOneCallGivesAnInlineDocument() throws Exception {
+    public void encryptPayloadInOneCallGivesAnInlineDocument() throws Exception {
         byte[] payload = TestData.generatedPayload(LARGE_CHUNK_SIZE);
         try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
             for (DocumentFormat format : DocumentFormat.values()) {
-                byte[] document = CryptainerEncryptor.encryptInOneCall(
+                byte[] document = CryptainerEncryptor.encryptPayloadInOneCall(
                         profile, CryptainerMetadata.of(TestData.nonAsciiMetadata()), TestEnvironment.options(format),
                         payload);
                 BindingOutputs.keep(
@@ -148,7 +148,7 @@ public class EncryptorLifecycleTest {
             assertTrue(encryptor.isClosed());
             assertSame(FlightboxStatus.WRONG_STATE,
                     assertThrows(FlightboxException.class, () -> encryptor.encryptChunk(chunk)).getStatus());
-            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, encryptor::finish).getStatus());
+            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, encryptor::finalizeCryptainer).getStatus());
         }
     }
 
@@ -170,7 +170,7 @@ public class EncryptorLifecycleTest {
             assertFalse(encryptor.isClosed());
             encryptor.encryptChunk(eightBytes, 0, 8);
             encryptor.encryptChunk(eightBytes, 8, 0);
-            assertTrue(encryptor.finish().getDocumentLength() > 0);
+            assertTrue(encryptor.finalizeCryptainer().getDocumentLength() > 0);
         }
     }
 
@@ -185,7 +185,7 @@ public class EncryptorLifecycleTest {
                     assertThrows(FlightboxException.class, () -> FlightboxTestSupport.triggerPanic(encryptor)).getStatus());
             assertSame(FlightboxStatus.WRONG_STATE,
                     assertThrows(FlightboxException.class, () -> encryptor.encryptChunk(new byte[10])).getStatus());
-            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, encryptor::finish).getStatus());
+            assertSame(FlightboxStatus.WRONG_STATE, assertThrows(FlightboxException.class, encryptor::finalizeCryptainer).getStatus());
         }
     }
 
@@ -205,7 +205,7 @@ public class EncryptorLifecycleTest {
                     payloadStream)));
             CryptainerEncryptor encryptor = created.get();
             runInThread(failure, () -> TestEnvironment.feedInChunks(encryptor, payload, 4096));
-            runInThread(failure, () -> finished.set(encryptor.finish()));
+            runInThread(failure, () -> finished.set(encryptor.finalizeCryptainer()));
             assertTrue(encryptor.isClosed());
             FinishedCryptainer cryptainer = finished.get();
             assertSame(DocumentFormat.CBOR, cryptainer.getDocumentFormat());

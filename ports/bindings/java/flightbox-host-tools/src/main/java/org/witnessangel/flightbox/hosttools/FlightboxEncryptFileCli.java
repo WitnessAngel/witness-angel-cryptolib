@@ -464,7 +464,7 @@ public final class FlightboxEncryptFileCli {
                 }
             }
             try {
-                return openEncryptor.finish();
+                return openEncryptor.finalizeCryptainer();
             } catch (FlightboxException error) {
                 printStatusError("finalization failed", error.getStatus(), "");
             } catch (IOException error) {

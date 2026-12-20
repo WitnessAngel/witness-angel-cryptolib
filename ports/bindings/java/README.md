@@ -7,6 +7,16 @@ and its pure-Rust RustCrypto backend (OpenSpec change `add-java-swift-flightbox-
 wrapper holds no cryptographic code: the bytes are those of the Rust library, which the tests check against the shared
 golden cases of `ports/bindings/golden_parity_cases/`, and its cryptainers are decrypted by wacryptolib.
 
+Library version: `0.1.0` (`FlightboxLibrary.getVersion()`, which a test compares with this line and with the Gradle
+version of the artifacts).
+
+The public API follows the names shared by every flightbox implementation (capability `flightbox-encryptor-api`, and
+the cross-language table of section 10 of the
+[encryptor specification](../../../docs/flightbox_specifications/flightbox_encryptor_specification.md)):
+`DeviceProfile.load`, `CryptainerEncryptor.createInline` and `createOffloaded`, `encryptChunk`,
+`finalizeCryptainer`, the one-call helper `CryptainerEncryptor.encryptPayloadInOneCall`, and the file helper
+`CryptainerFiles.encryptToFiles`.
+
 The Javadoc of the classes (`./gradlew :flightbox:javadoc`) covers the whole API. The wrapper is licensed under
 GPL-2.0-or-later like the repository, and an app that links it is a combined work (see "Licence" in
 [`../README.md`](../README.md)).
@@ -114,7 +124,7 @@ static File encryptRecording(File profileFile, File recordingFile, File outputDi
             try (InputStream recording = new FileInputStream(recordingFile)) {
                 encryptor.encryptAll(recording);
             }
-            FinishedCryptainer cryptainer = encryptor.finish();
+            FinishedCryptainer cryptainer = encryptor.finalizeCryptainer();
             // The payload file is complete and on storage before the cryptainer file is written
             payloadStream.getFD().sync();
             try (FileOutputStream output = new FileOutputStream(cryptainerFile)) {
@@ -189,7 +199,7 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
                 CryptainerEncryptor.createOffloaded(profile, metadata, options, payloadStream).use { encryptor ->
                     // Blocking and CPU-bound: not on the Android main thread for large payloads
                     recordingFile.inputStream().use { recording -> encryptor.encryptAll(recording) }
-                    val cryptainer = encryptor.finish()
+                    val cryptainer = encryptor.finalizeCryptainer()
                     // The payload file is complete and on storage before the cryptainer file is written
                     payloadStream.fd.sync()
                     FileOutputStream(cryptainerFile).use { output ->
@@ -217,6 +227,36 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
 }
 ```
 
+## One-call and file helpers
+
+- `CryptainerEncryptor.encryptPayloadInOneCall(profile, metadata, options, payload)` encrypts a whole `byte[]` into
+  an inline cryptainer and returns its document.
+- `CryptainerFiles.encryptToFiles(profile, metadata, options, source, directory, basename, offloaded)` encrypts an
+  `InputStream` into a cryptainer file of `directory`, and into its payload file when `offloaded`, and returns an
+  `EncryptedFiles`: `getCryptainerFile()`, and `getPayloadFile()`, null for an inline cryptainer. The payload file is
+  complete and synchronized to storage before the cryptainer file is created, and on failure the files created are
+  deleted.
+- It never overwrites a file: an existing output file is refused before anything is encrypted, and left unchanged,
+  with a `java.nio.file.FileAlreadyExistsException` (an `IOException`). Android 7 (API levels 24 and 25) lacks
+  `java.nio.file`, and gets a plain `IOException` with the same message there.
+- `CryptainerFiles.normalizeCryptainerBasename` removes a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix, in
+  any letter case, and `cryptainerFileName` appends the suffix of a format to the normalized basename:
+  `normalizeCryptainerBasename("Clip.CRYPT.JSON")` gives `Clip`, and `cryptainerFileName("Clip", DocumentFormat.CBOR)`
+  gives `Clip.crypt.cbor`. `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
+
+## Version and build information
+
+`FlightboxLibrary.getVersion()` gives the version of the wrapper without loading the native library.
+`FlightboxLibrary.getBuildInformation()` loads it, and gives an immutable `BuildInformation` with the fields of every
+flightbox implementation: `getImplementation()` (`java`), `getVersion()`, `getNativeLibraryVersion()` (the version of
+the Rust library that the native library is built from), `getBackend()` (`RUSTCRYPTO`), `getDocumentFormats()` (both
+formats) and `isTestSupport()`, false in the release libraries that apps ship. Its `toString()` is the JSON object
+that the `build-info` subcommand of the test driver prints too, with the driver's `subcommands` and `status`:
+
+```text
+{"implementation":"java","version":"0.1.0","native_library_version":"0.1.0","backend":"RUSTCRYPTO","document_formats":["json","cbor"],"test_support":false}
+```
+
 ## Threading
 
 - A `DeviceProfile` is safe to share between threads, and one profile can create any number of encryptors.
@@ -233,6 +273,10 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
   with one constant per error category of section 5.5 of the encryptor specification, `getStatusName()` its name
   (such as `WA_STATUS_INVALID_PROFILE`), `getDescription()` the description, and `getErrorLocation()` the location of
   the error in the profile, the cryptoconf or the metadata, an empty string when there is none.
+- Its message has the layout of every flightbox implementation, `WA_STATUS_<NAME>: <description> (at <location>)`,
+  without the location part when there is none: `WA_STATUS_UNSUPPORTED_SIGNATURE: signatures are not supported by
+  this encryptor (at cryptoconf.payload_cipher_layers[0].payload_ciphertext_signatures)`. Programs switch on
+  `getStatus()`, not on the message.
 - An `IOException` of a stream you gave, whether the payload stream or the `InputStream` read by `encryptAll`, is
   propagated unchanged. It puts the encryptor in the failed state: every later call throws the exception of status
   `WRONG_STATE`, and the encryptor should be closed.
@@ -251,7 +295,8 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
 `DeviceProfile` and `CryptainerEncryptor` are `AutoCloseable`, and in Kotlin work with `use {}`. `close()` throws no
 checked exception, can be called any number of times in any state, and releases the native object, wiping the secrets
 (keys, shards, ephemeral keys) of an unfinished encryptor. A `FinishedCryptainer` holds only the document bytes, and
-needs no closing. Close the encryptor even after `finish()`, as the try-with-resources block of the examples does.
+needs no closing. Close the encryptor even after `finalizeCryptainer()`, as the try-with-resources block of the
+examples does.
 
 Closing is required for prompt wiping. An object dropped without being closed is released only after the garbage
 collector has reclaimed it, and then only at the next creation of a profile or encryptor (there is no cleaner thread,

@@ -295,7 +295,10 @@ profile holding a longer key with `ErrorKind::KeyConstraintViolation` at its ent
 any random draw, whatever the profile's `max_rsa_modulus_bits`. The crate is
 a member of the workspace but not one of its default members: plain `cargo build` and `cargo test` leave it out,
 `--workspace` and `-p wa_flightbox_backend_wolfcrypt` need the variables above. The host tools select it with
-`--no-default-features --features backend-wolfcrypt,extended-json,wa-cbor`.
+`--no-default-features --features backend-wolfcrypt,extended-json,wa-cbor` (and `test-driver` for the driver).
+Windows MSVC hosts are not supported for this backend, as for the C library: the build script defines neither
+`NOMINMAX` nor wolfSSL's `WOLFSSL_HAVE_MIN`/`WOLFSSL_HAVE_MAX`, and this build has not been tried with MSVC.
+The default configuration, with the RustCrypto backend, builds with MSVC.
 
 ### Writing a backend, for a hardware AES
 
@@ -370,7 +373,8 @@ Same input, same cryptainers, same validation rules and error names. What differ
 ## Building and testing
 
 Requirements: Rust through `rustup` (the toolchain and the two embedded targets are pinned in
-`rust-toolchain.toml`), nothing else for the default configuration. Linux, macOS and Windows (MSVC) hosts.
+`rust-toolchain.toml`), nothing else for the default configuration. Linux, macOS and Windows (MSVC) hosts
+(the wolfCrypt backend excepted on MSVC, see above).
 
 ```sh
 cd ports/reimplementations/rust

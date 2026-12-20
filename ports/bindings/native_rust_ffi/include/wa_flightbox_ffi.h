@@ -243,6 +243,19 @@ int32_t wa_ffi_test_encryptor_create_deterministic(const wa_ffi_profile_t *profi
 #endif
 
 #if defined(WA_FFI_TEST_SUPPORT)
+// Decode WA-CBOR metadata with the limits of the profile, as `wa_ffi_encryptor_create` does first, creating
+// nothing: for the Swift host tool, which reports a decoding failure as invalid metadata, and a refusal by the
+// library at creation as a failed creation, like the C and Rust tools.
+//
+// # Safety
+// A non-null `profile` must be a live profile handle, and a non-null `metadata_cbor` valid for reads of
+// `metadata_cbor_length` bytes.
+int32_t wa_ffi_test_check_metadata_decoding(const wa_ffi_profile_t *profile,
+                                            const uint8_t *metadata_cbor,
+                                            size_t metadata_cbor_length);
+#endif
+
+#if defined(WA_FFI_TEST_SUPPORT)
 // Panic inside an operation of the encryptor, which gives `WA_FFI_STATUS_INTERNAL_ERROR`; the encryptor then
 // refuses every operation with `WA_FFI_STATUS_WRONG_STATE`.
 //

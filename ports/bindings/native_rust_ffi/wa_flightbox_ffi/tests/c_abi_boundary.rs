@@ -512,6 +512,70 @@ mod test_support_entry_points {
         unsafe { wa_ffi_profile_release(profile) };
     }
 
+    /// `level_count` nested maps `{"a": {"a": ... {}}}`.
+    fn nested_maps(level_count: usize) -> Vec<u8> {
+        let mut cbor = [0xa1, 0x61, b'a'].repeat(level_count - 1);
+        cbor.push(0xa0);
+        cbor
+    }
+
+    /// The statuses of the decoding check, and of the creation of an encryptor, for the same metadata.
+    fn check_and_creation_statuses(profile: *const WaFfiProfile, metadata: &[u8]) -> (i32, i32) {
+        let check_status = unsafe { wa_ffi_test_check_metadata_decoding(profile, metadata.as_ptr(), metadata.len()) };
+        let mut encryptor = null_mut();
+        let creation_status = unsafe {
+            wa_ffi_encryptor_create(
+                profile,
+                metadata.as_ptr(),
+                metadata.len(),
+                true,
+                wa_ffi_default_encryptor_options(),
+                false,
+                &mut encryptor,
+                null_mut(),
+                0,
+            )
+        };
+        unsafe { wa_ffi_encryptor_release(encryptor) };
+        (check_status, creation_status)
+    }
+
+    #[test]
+    fn the_metadata_decoding_check_tells_decoding_from_creation() {
+        let profile = light_profile();
+        for (metadata, expected_statuses) in [
+            (nested_maps(63), (WA_FFI_STATUS_OK, WA_FFI_STATUS_OK)),
+            (nested_maps(64), (WA_FFI_STATUS_OK, WA_FFI_STATUS_NESTING_TOO_DEEP)),
+            (
+                nested_maps(65),
+                (WA_FFI_STATUS_NESTING_TOO_DEEP, WA_FFI_STATUS_NESTING_TOO_DEEP),
+            ),
+            (vec![0x80], (WA_FFI_STATUS_OK, WA_FFI_STATUS_INVALID_PROFILE)),
+            (
+                vec![0xa1, 0x61],
+                (WA_FFI_STATUS_DECODING_ERROR, WA_FFI_STATUS_DECODING_ERROR),
+            ),
+        ] {
+            assert_eq!(check_and_creation_statuses(profile, &metadata), expected_statuses);
+        }
+        unsafe {
+            assert_eq!(
+                wa_ffi_test_check_metadata_decoding(null(), [0xa0].as_ptr(), 1),
+                WA_FFI_STATUS_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                wa_ffi_test_check_metadata_decoding(profile, null(), 1),
+                WA_FFI_STATUS_INVALID_ARGUMENT
+            );
+            // No bytes: not a document
+            assert_eq!(
+                wa_ffi_test_check_metadata_decoding(profile, null(), 0),
+                WA_FFI_STATUS_DECODING_ERROR
+            );
+            wa_ffi_profile_release(profile);
+        }
+    }
+
     #[test]
     fn a_panic_is_contained_and_fails_the_encryptor() {
         let profile = light_profile();

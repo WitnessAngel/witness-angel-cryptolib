@@ -628,6 +628,7 @@ pub extern "C" fn wa_ffi_build_information() -> *const c_char {
 #[cfg(feature = "test-support")]
 pub mod test_support {
     use super::*;
+    use crate::binding_core::metadata_decoding::decode_metadata;
     use crate::binding_core::test_support::{create_deterministic_encryptor, live_encryptor_count, live_profile_count};
 
     /// The default start time of the test drivers, 2026-01-01T00:00:00Z in 1/10000 s.
@@ -677,6 +678,28 @@ pub mod test_support {
                 },
             )
         }
+    }
+
+    /// Decode WA-CBOR metadata with the limits of the profile, as `wa_ffi_encryptor_create` does first, creating
+    /// nothing: for the Swift host tool, which reports a decoding failure as invalid metadata, and a refusal by the
+    /// library at creation as a failed creation, like the C and Rust tools.
+    ///
+    /// # Safety
+    /// A non-null `profile` must be a live profile handle, and a non-null `metadata_cbor` valid for reads of
+    /// `metadata_cbor_length` bytes.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn wa_ffi_test_check_metadata_decoding(
+        profile: *const WaFfiProfile,
+        metadata_cbor: *const u8,
+        metadata_cbor_length: usize,
+    ) -> i32 {
+        status_of(|| {
+            // SAFETY: by the contract of the caller, a non-null profile handle is live.
+            let profile = unsafe { profile_of(profile) }?;
+            // SAFETY: by the contract of the caller, `metadata_cbor` is valid for `metadata_cbor_length` bytes.
+            let metadata_cbor = unsafe { input_bytes(metadata_cbor, metadata_cbor_length) }?;
+            decode_metadata(profile, Some(metadata_cbor)).map(drop)
+        })
     }
 
     /// Panic inside an operation of the encryptor, which gives `WA_FFI_STATUS_INTERNAL_ERROR`; the encryptor then

@@ -1011,3 +1011,58 @@ def test_cryptainer_metadata_is_checked_against_key_structs(tmp_path, key_cipher
         assert all(
             entry["entry_criticity"] == DecryptionErrorCriticity.ERROR for entry in operation_report.get_error_entries()
         )
+
+
+@pytest.mark.parametrize("key_ciphertext_format", ["json", "cbor"])
+def test_trustee_side_check_of_key_struct_metadata(key_ciphertext_format):
+    # CPY2-9: a trustee or an authenticator can compare the metadata of a request with the copy in the key struct
+    from wacryptolib.exceptions import DecryptionIntegrityError
+    from wacryptolib.trustee import TrusteeApi, check_key_struct_metadata
+
+    dump_key_struct = dump_to_json_bytes if key_ciphertext_format == "json" else dump_to_cbor_bytes
+    cryptainer_metadata = {"device": "cam1", "at": datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)}
+    key_struct_bytes = dump_key_struct(dict(key_bytes=b"symkey", cryptainer_metadata=cryptainer_metadata))
+    assert check_key_struct_metadata(key_struct_bytes, cryptainer_metadata=cryptainer_metadata) == cryptainer_metadata
+    assert check_key_struct_metadata(
+        dump_key_struct(dict(key_bytes=b"symkey", cryptainer_metadata=None)), cryptainer_metadata=None
+    ) is None
+    for other_metadata in ({"device": "cam9"}, None, dict(cryptainer_metadata, extra=1)):
+        with pytest.raises(DecryptionIntegrityError, match="differs from the copy stored in the key struct"):
+            check_key_struct_metadata(key_struct_bytes, cryptainer_metadata=other_metadata)
+    for malformed_bytes in (b"", b"{", dump_key_struct(dict(key_bytes=b"symkey")), dump_key_struct([1, 2])):
+        with pytest.raises(DecryptionIntegrityError, match="Malformed key struct"):
+            check_key_struct_metadata(malformed_bytes, cryptainer_metadata=None)
+
+    # Opt-in refusal by trustees, which then lose their branch instead of only reporting the mismatch
+    keystore_pool = InMemoryKeystorePool()
+    payload = b"some payload"
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload,
+        cryptoconf=COMPLEX_LOCAL_CRYPTOCONF,
+        cryptainer_metadata={"device": "cam1"},
+        keystore_pool=keystore_pool,
+        key_ciphertext_format=key_ciphertext_format,
+    )
+    tampered_cryptainer = copy.deepcopy(dict(cryptainer))
+    tampered_cryptainer["cryptainer_metadata"] = {"device": "cam9"}
+    assert TrusteeApi.refuse_mismatching_cryptainer_metadata is False
+    result, operation_report = decrypt_payload_from_cryptainer(tampered_cryptainer, keystore_pool=keystore_pool)
+    assert result == payload  # Only reported by default
+    with mock.patch.object(TrusteeApi, "refuse_mismatching_cryptainer_metadata", True):
+        result, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+        assert result == payload
+        assert not operation_report.has_errors(), operation_report.format_entries()
+
+        result, operation_report = decrypt_payload_from_cryptainer(tampered_cryptainer, keystore_pool=keystore_pool)
+        assert result is None
+        refusal_entries = [
+            entry
+            for entry in operation_report.get_error_entries()
+            if isinstance(entry["entry_exception"], DecryptionIntegrityError)
+        ]
+        assert refusal_entries
+        assert all(
+            entry["entry_type"] == DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR
+            and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
+            for entry in refusal_entries
+        )

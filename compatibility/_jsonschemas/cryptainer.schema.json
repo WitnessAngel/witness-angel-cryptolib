@@ -74,13 +74,13 @@
           "expected_warnings": {
             "description": "Error types expected in the decryption report besides a success (e.g. a non-fatal SIGNATURE_ERROR)",
             "type": "array",
-            "items": {"enum": ["SIGNATURE_ERROR", "SYMMETRIC_DECRYPTION_ERROR", "ASYMMETRIC_DECRYPTION_ERROR"]}
+            "items": {"enum": ["SIGNATURE_ERROR", "SYMMETRIC_DECRYPTION_ERROR", "ASYMMETRIC_DECRYPTION_ERROR", "METADATA_INTEGRITY_ERROR", "FLIGHTBOX_FILE_ERROR"]}
           },
           "expected_errors": {
             "description": "Error types which must appear in the decryption report of a failure (e.g. SYMMETRIC_DECRYPTION_ERROR for a corrupted MAC tag)",
             "type": "array",
             "minItems": 1,
-            "items": {"enum": ["SIGNATURE_ERROR", "SYMMETRIC_DECRYPTION_ERROR", "ASYMMETRIC_DECRYPTION_ERROR"]}
+            "items": {"enum": ["SIGNATURE_ERROR", "SYMMETRIC_DECRYPTION_ERROR", "ASYMMETRIC_DECRYPTION_ERROR", "METADATA_INTEGRITY_ERROR", "FLIGHTBOX_FILE_ERROR"]}
           }
         },
         "required": ["name", "passphrase_mapper", "expected"],

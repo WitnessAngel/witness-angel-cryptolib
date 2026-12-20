@@ -901,6 +901,22 @@ mandatory (`KEY_STRUCT_SCHEMA`): a dict with `key_bytes` (bytes) and `cryptainer
 Since metadata is repeated in each key struct, large metadata increases the number of
 RSA-OAEP chunks accordingly.
 
+**Metadata is final once step 1 ran**: the key structs hold the `cryptainer_metadata` given to step 1,
+so an encryptor MUST NOT change, add or remove root `cryptainer_metadata` afterwards (in step 2 or 3,
+in the finished cryptainer, or in a later document of a flightbox file), since readers report any
+difference from the key structs as tampering (§1.3). Information only known at the end of a recording
+(e.g. its duration) belongs to the payload, or to another file.
+
+A trustee asked to decrypt a key struct receives the root `cryptainer_metadata` along the request,
+which anyone can rewrite. Trustees and authenticators which show it to an owner approving the
+decryption, or log it, SHOULD show the copy of the decrypted key struct instead, and refuse a
+request whose metadata differs from it. wacryptolib offers `check_key_struct_metadata()` for this
+(module `wacryptolib.trustee`), and its `TrusteeApi` refuses such requests with
+`DecryptionIntegrityError` when its `refuse_mismatching_cryptainer_metadata` attribute is set (off by
+default, local decryptions checking the metadata themselves). Key structs hold neither the
+`cryptainer_uid` nor the position of their layer, so a key ciphertext can still be moved to another
+cryptainer (§1.3); binding them would change the format, and is not decided.
+
 When a trustee is asked remotely to decrypt the key struct (revelation requests), the request
 data is always the **Extended JSON** serialization of the asymmetric cipherdict: `F = json`
 key ciphertexts are sent as they are, and `F = cbor` ones are transcoded with `J(parse_C(...))`,
@@ -1282,6 +1298,8 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
 - trustees: `authenticator` only, public keys provided as an in-memory dict
   `{keystore_uid: {keychain_uid: {"n": int, "e": int, "x25519": bytes(32)}}}`;
 - validation errors raised as `RuntimeError`; no upfront schema validation;
+- the metadata given to `generate_cryptainer_base_and_secrets()` is final (§6.5): integrators MUST NOT
+  change the `cryptainer_metadata` of the cryptainer afterwards;
 - every text string of the cryptoconf and of the metadata (keys and values, at any depth) checked to be a
   sequence of Unicode scalar values (§5.4) by `ValidatingFlightBox`, before any random draw, by validating
   the UTF-8 bytes of `str.encode()` strictly, since MicroPython's `str` doesn't ensure it; integrators MUST

@@ -573,3 +573,14 @@ def test_cryptainer_sidecar_schema_flightbox_expectations(schema_registry):
             dict(refused_changes, **{extra_field: unfinished_changes[extra_field]}),
             removed=flightbox_removed + ["decryption_scenarios"],
         )
+
+
+def test_cryptainer_sidecar_schema_knows_every_decryption_error_type(schema_registry):
+    from wacryptolib.cryptainer import DecryptionErrorType
+
+    scenario_schema = schema_registry.contents("cryptainer.schema.json")["properties"]["decryption_scenarios"]["items"]
+    error_types = {
+        value for key, value in vars(DecryptionErrorType).items() if key.isupper() and value != "INFORMATION"
+    }
+    for field_name in ("expected_warnings", "expected_errors"):
+        assert set(scenario_schema["properties"][field_name]["items"]["enum"]) == error_types, field_name

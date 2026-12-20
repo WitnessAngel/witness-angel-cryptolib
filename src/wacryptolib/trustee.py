@@ -8,7 +8,7 @@ from typing import Optional, Sequence
 
 from wacryptolib.cipher import decrypt_bytestring, SUPPORTED_ASYMMETRIC_CIPHER_ALGOS
 from wacryptolib.exceptions import KeyDoesNotExist, AuthorizationError, KeyLoadingError, ValidationError, \
-    AlgorithmNotSupported
+    AlgorithmNotSupported, DecryptionIntegrityError
 from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring, SUPPORTED_ASYMMETRIC_KEY_ALGOS
 from wacryptolib.keystore import KeystoreBase, generate_keypair_for_storage
 from wacryptolib.signature import sign_message, SUPPORTED_SIGNATURE_ALGOS
@@ -17,6 +17,43 @@ logger = logging.getLogger(__name__)
 
 
 MAX_PAYLOAD_LENGTH_FOR_SIGNATURE = 128  # Max 2*SHA512 length
+
+
+def check_key_struct_metadata(key_struct_bytes: bytes, cryptainer_metadata: Optional[dict]) -> Optional[dict]:
+    """
+    For trustees and authenticators answering decryption or revelation requests: parse a decrypted key struct (in
+    Extended JSON or WA-CBOR), and check that the copy of the cryptainer metadata which the encryptor put into it
+    equals `cryptainer_metadata`, the metadata sent along the request (the root metadata of the cryptainer), which
+    nothing authenticates.
+
+    The metadata to show to an owner who approves a decryption is the one returned, not the one of the request.
+    It is only as trustworthy as the key struct: anyone holding the public key can build a new key struct with any
+    metadata, and RSA_OAEP key structs can be spliced (see the flightbox encryptor specification, section 1.3).
+
+    :return: the cryptainer metadata of the key struct
+    :raises DecryptionIntegrityError: if the key struct is malformed, or holds other metadata
+    """
+    from wacryptolib.cryptainer import load_key_structure_bytes  # LAZY imports, wacryptolib.cryptainer imports us
+    from wacryptolib.cryptainer._decryptor import _check_key_struct_sanity, _get_comparable_metadata_bytes
+    from wacryptolib.utilities import DocumentFormat
+
+    # Extended JSON key structs are objects with sorted keys, whereas WA-CBOR ones start with a map header byte
+    key_ciphertext_format = DocumentFormat.JSON if key_struct_bytes[:1] == b"{" else DocumentFormat.CBOR
+    try:
+        key_struct = load_key_structure_bytes(key_struct_bytes, key_ciphertext_format=key_ciphertext_format)
+        _check_key_struct_sanity(key_struct)
+    except (ValueError, TypeError, ValidationError) as exc:
+        raise DecryptionIntegrityError("Malformed key struct, its metadata can't be checked") from exc
+    key_struct_metadata = key_struct["cryptainer_metadata"]
+    key_struct_metadata_bytes = _get_comparable_metadata_bytes(key_struct_metadata)
+    if key_struct_metadata_bytes is None or key_struct_metadata_bytes != _get_comparable_metadata_bytes(
+        cryptainer_metadata
+    ):
+        raise DecryptionIntegrityError(
+            "Cryptainer metadata of the request differs from the copy stored in the key struct, "
+            "so it may have been tampered with"
+        )
+    return key_struct_metadata
 
 
 def _normalize_algo(algo, supported_algos: list) -> str:
@@ -33,6 +70,12 @@ class TrusteeApi:  # TODO rename this?
     Subclasses must add their own permission checking, especially so that no decryption with private keys can occur
     outside the scope of a well defined legal procedure.
     """
+
+    # If True, decrypt_with_private_key() refuses (with DecryptionIntegrityError) a key struct whose cryptainer
+    # metadata differs from the one of the request, so that the metadata seen by the trustee (e.g. a webservice
+    # logging or approving requests) is the one stored along the key. Off by default, since local decryptions
+    # check it themselves, and report a mismatch as METADATA_INTEGRITY_ERROR while still returning the payload.
+    refuse_mismatching_cryptainer_metadata = False
 
     def __init__(self, keystore: KeystoreBase):
         self._keystore = keystore
@@ -226,7 +269,9 @@ class TrusteeApi:  # TODO rename this?
         as bytestring. Here again passphrases and cryptainer_metadata can be provided.
 
         Raises if key existence, authorization (AuthorizationError, see `_check_keypair_authorization()`) or
-        passphrase errors occur.
+        passphrase errors occur, and with DecryptionIntegrityError if `refuse_mismatching_cryptainer_metadata` is
+        set and the decrypted key struct holds other metadata than `cryptainer_metadata` (see
+        `check_key_struct_metadata()`).
         """
         cipher_algo = _normalize_algo(cipher_algo, SUPPORTED_ASYMMETRIC_CIPHER_ALGOS)
 
@@ -254,6 +299,8 @@ class TrusteeApi:  # TODO rename this?
             cipherdict=cipherdict, cipher_algo=cipher_algo, key_dict=dict(key=private_key)
         )
         assert isinstance(key_struct_bytes, bytes), type(key_struct_bytes)
+        if self.refuse_mismatching_cryptainer_metadata:
+            check_key_struct_metadata(key_struct_bytes, cryptainer_metadata=cryptainer_metadata)
         return key_struct_bytes
 
 

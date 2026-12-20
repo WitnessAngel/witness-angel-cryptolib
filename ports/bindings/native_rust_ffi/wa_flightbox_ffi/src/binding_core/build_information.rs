@@ -6,9 +6,9 @@
 //! cargo features. Its keys are those of the build information of every flightbox implementation (capability
 //! flightbox-encryptor-api): `implementation` is `rust`, the native library being the Rust implementation, and
 //! `native_library_version` repeats `version`, so that the Java and Swift bindings keep it when they report their own
-//! implementation and version over these fields. A test-support build reports `"test_support": true` and carries the marker string, which the
-//! release checks of `build_native_libraries.sh` look for (design D8): being part of this string, which an exported
-//! function returns, the marker survives linking and stripping.
+//! implementation and version over these fields. A test-support build reports `"test_support": true` and carries
+//! the marker string, which the release checks of `build_native_libraries.sh` look for (design D8): being part of
+//! this string, which an exported function returns, the marker survives linking and stripping.
 
 #[cfg(all(feature = "c-abi", feature = "jni"))]
 macro_rules! edge_names {

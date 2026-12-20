@@ -1,7 +1,7 @@
 ## 1. Prerequisites
 
-- [ ] 1.1 Check that `add-java-swift-flightbox-bindings` is archived, or else that its remaining tasks touch none of the Java and Swift public declarations renamed here (design, Risks). Verified when `openspec list` no longer shows it and `openspec/specs/java-flightbox-bindings/` and `openspec/specs/swift-flightbox-bindings/` exist (the targets of this change's MODIFIED deltas, without which archiving this change is refused), or when the overlap is recorded in design.md with the order agreed.
-- [ ] 1.2 Write `scripts/flightbox/check_retired_api_names.py` (design, Risks). It reads the public declarations of each tree:
+- [x] 1.1 Check that `add-java-swift-flightbox-bindings` is archived, or else that its remaining tasks touch none of the Java and Swift public declarations renamed here (design, Risks). Verified when `openspec list` no longer shows it and `openspec/specs/java-flightbox-bindings/` and `openspec/specs/swift-flightbox-bindings/` exist (the targets of this change's MODIFIED deltas, without which archiving this change is refused), or when the overlap is recorded in design.md with the order agreed.
+- [x] 1.2 Write `scripts/flightbox/check_retired_api_names.py` (design, Risks). It reads the public declarations of each tree:
   - the C headers under `include/`;
   - the `pub` items of `wa_flightbox`;
   - the exported identifiers of the Go package `flightbox`;

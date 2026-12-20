@@ -144,9 +144,13 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
 - **Metadata** is a `Value` tree: built with `Map::from_entries()` and `Value`'s conversions, or decoded from
   WA-CBOR with `decode_document_from_cbor()`. It must be a map without Extended JSON keyword maps (`{"$uuid":
   ...}`), within the nesting limit.
-- **Secrets** (keys, shards, cipher states, plaintext buffers) are wiped when dropped, on success and on every
-  error path. Buffers holding secrets never grow in place: a growth allocates, copies, wipes the old block and
-  releases it, so no stale copy stays in the allocator.
+- **Secrets** (keys, shards, cipher states, plaintext buffers) held by this workspace's code are wiped when
+  dropped, on success and on every error path. Buffers holding secrets never grow in place: a growth allocates,
+  copies, wipes the old block and releases it, so no stale copy stays in the allocator.
+- **Limitation**: copies made inside dependencies of the RustCrypto backend are not wiped. `crypto-bigint` 0.7's
+  `BoxedUint` has no wiping `Drop`, so the temporaries of the RSA operation (the table of powers of the OAEP-encoded
+  key) go back to the allocator as they are, and `x25519-dalek` copies the private scalar internally without
+  wiping it.
 
 ## Platform hooks
 

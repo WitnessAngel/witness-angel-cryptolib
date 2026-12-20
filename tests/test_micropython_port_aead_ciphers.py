@@ -7,6 +7,7 @@ CPython: the port's cryptainers must be able to have an integrity-protected payl
 AES_CBC can't give without signatures."""
 
 import base64
+import copy
 import importlib
 import logging
 import re
@@ -46,6 +47,7 @@ def port():
     try:
         names = dict(vars(importlib.import_module("cryptainer._flightbox")))
         names.update(vars(importlib.import_module("cryptainer.flightbox_utilities_implementation")))
+        names.update(vars(importlib.import_module("cryptainer.payload_encryption")))
         yield types.SimpleNamespace(**names)
     finally:
         for added_path in added_paths:
@@ -110,9 +112,20 @@ def test_micropython_chacha20_poly1305_matches_wacryptolib(port):
     for plaintext_length in (0, 1, 63, 64, 65, 1000):
         plaintext = bytes(range(256)) * 4
         plaintext = plaintext[:plaintext_length]
+        symkey = utilities.generate_symkey("CHACHA20_POLY1305")  # A symkey encrypts only once
         cipherdict = utilities.encrypt_bytestring(plaintext, cipher_algo="CHACHA20_POLY1305", key_dict=symkey)
         assert cipherdict == encrypt_bytestring(plaintext, cipher_algo="CHACHA20_POLY1305", key_dict=symkey)
         assert decrypt_bytestring(cipherdict, cipher_algo="CHACHA20_POLY1305", key_dict=symkey) == plaintext
+
+    # Reusing a symkey and its nonce, e.g. to encrypt a payload chunk by chunk, is refused (MPY3-2)
+    with pytest.raises(port.InvalidInputError, match="must encrypt only once.*PayloadEncryptor"):
+        utilities.encrypt_bytestring(b"next chunk", cipher_algo="CHACHA20_POLY1305", key_dict=symkey)
+    aes_symkey = utilities.generate_symkey("AES_CBC")
+    utilities.encrypt_bytestring(b"data", cipher_algo="AES_CBC", key_dict=aes_symkey)
+    with pytest.raises(port.InvalidInputError, match="must encrypt only once"):
+        utilities.encrypt_bytestring(b"data", cipher_algo="AES_CBC", key_dict=aes_symkey)
+    other_utilities = _build_utilities(port)  # Each utilities object keeps its own record
+    other_utilities.encrypt_bytestring(b"data", cipher_algo="AES_CBC", key_dict=aes_symkey)
 
     with pytest.raises(ValueError, match="32 bytes"):
         utilities.encrypt_bytestring(b"data", cipher_algo="CHACHA20_POLY1305", key_dict=dict(key=bytes(16), nonce=bytes(12)))
@@ -185,6 +198,100 @@ def test_micropython_aead_cryptainers_are_decrypted_by_wacryptolib_and_tamper_ev
                 DecryptionErrorType.SYMMETRIC_DECRYPTION_ERROR
             )
         cryptainer["payload_ciphertext_struct"]["ciphertext_value"] = payload_ciphertext
+
+
+@pytest.mark.parametrize(
+    "payload_cipher_algos",
+    [["CHACHA20_POLY1305"], ["AES_CBC"], ["CHACHA20_POLY1305", "AES_CBC"], ["AES_CBC", "CHACHA20_POLY1305"]],
+)
+def test_micropython_payload_encryptor_streams_like_wacryptolib(port, trustee_keys, payload_cipher_algos):
+    keystore_pool, keystore_data = trustee_keys
+    flightbox = port.FlightBox(_build_utilities(port, keystore_data))
+    cryptoconf = dict(
+        keychain_uid=KEYCHAIN_UID,
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo=payload_cipher_algo,
+                key_cipher_layers=[_asymmetric_layer("ECIES_X25519")],
+                payload_ciphertext_signatures=[],
+            )
+            for payload_cipher_algo in payload_cipher_algos
+        ],
+    )
+    payload = bytes(range(256)) * 9 + b"end"
+
+    for chunk_sizes in ([], [0], [len(payload)], [1, 0, 15, 16, 17, 63, 64, 65, 1000], [7] * 400):
+        cryptainer, secrets = flightbox.generate_cryptainer_base_and_secrets(cryptoconf, cryptainer_metadata=None)
+        expected_cryptainer = _finish_cryptainer(copy.deepcopy(cryptainer), secrets, payload=payload)  # One-shot
+
+        chunks, offset = [], 0
+        for chunk_size in chunk_sizes:
+            chunks.append(payload[offset : offset + chunk_size])
+            offset += chunk_size
+        chunks.append(payload[offset:])  # The rest, possibly empty
+        if not chunk_sizes:
+            chunks = [payload]
+
+        encryptor = port.PayloadEncryptor(secrets)
+        ciphertext = b"".join(encryptor.encrypt(chunk) for chunk in chunks)
+        last_bytes, payload_macs_list = encryptor.finalize()
+        ciphertext += last_bytes
+        assert ciphertext == expected_cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
+        assert payload_macs_list == [layer["payload_macs"] for layer in expected_cryptainer["payload_cipher_layers"]]
+
+        port.PayloadEncryptor.apply_payload_macs(cryptainer, payload_macs_list)
+        cryptainer["payload_ciphertext_struct"] = dict(ciphertext_location="inline", ciphertext_value=ciphertext)
+        cryptainer["cryptainer_state"] = "FINISHED"
+        cryptainer = load_from_json_bytes(dump_to_json_bytes(cryptainer))
+        decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+        assert operation_report.get_error_count() == 0, operation_report.get_error_entries()
+        assert decrypted_payload == payload
+
+        # Chunks and finalization are refused once finalized
+        with pytest.raises(port.PayloadEncryptionError, match="already finalized"):
+            encryptor.encrypt(b"more")
+        with pytest.raises(port.PayloadEncryptionError, match="already finalized"):
+            encryptor.finalize()
+
+
+def test_micropython_payload_encryptor_misuses(port, trustee_keys):
+    keystore_pool, keystore_data = trustee_keys
+    utilities = _build_utilities(port, keystore_data)
+    symkey = utilities.generate_symkey("CHACHA20_POLY1305")
+    secrets = dict(
+        payload_plaintext_hash_algos=[],
+        payload_cipher_layer_extracts=[dict(cipher_algo="CHACHA20_POLY1305", symkey=symkey, hash_algos=[])],
+    )
+
+    # An empty payload is legal
+    encryptor = port.PayloadEncryptor(secrets)
+    assert encryptor.encrypt(b"") == b""
+    assert encryptor.finalize() == (b"", [{"tag": encrypt_bytestring(b"", cipher_algo="CHACHA20_POLY1305", key_dict=symkey)["tag"]}])
+
+    # After a failure, the encryptor refuses every call
+    encryptor = port.PayloadEncryptor(secrets)
+    encryptor.encrypt(b"abc")
+    with pytest.raises(TypeError):
+        encryptor.encrypt("not bytes")
+    for call in (lambda: encryptor.encrypt(b"abc"), encryptor.finalize):
+        with pytest.raises(port.PayloadEncryptionError, match="has failed"):
+            call()
+
+    # Digests are not supported, nor algos without streaming support in the port, nor malformed symkeys
+    for wrong_secrets, exception_class in [
+        (dict(secrets, payload_plaintext_hash_algos=["SHA256"]), port.UnsupportedFeatureError),
+        (dict(secrets, payload_cipher_layer_extracts=[dict(cipher_algo="CHACHA20_POLY1305", symkey=symkey, hash_algos=["SHA256"])]), port.UnsupportedFeatureError),
+        (dict(secrets, payload_cipher_layer_extracts=[dict(cipher_algo="AES_EAX", symkey=symkey, hash_algos=[])]), port.UnsupportedFeatureError),
+        (dict(secrets, payload_cipher_layer_extracts=[dict(cipher_algo="AES_CBC", symkey=dict(key=bytes(16), iv=bytes(16)), hash_algos=[])]), port.PayloadEncryptionError),
+        (dict(secrets, payload_cipher_layer_extracts=[]), port.PayloadEncryptionError),
+    ]:
+        with pytest.raises(exception_class):
+            port.PayloadEncryptor(wrong_secrets)
+    assert issubclass(port.PayloadEncryptionError, port.FlightboxError)
+
+    cryptainer = dict(payload_cipher_layers=[dict(payload_macs=None)])
+    with pytest.raises(port.PayloadEncryptionError, match="don't match"):
+        port.PayloadEncryptor.apply_payload_macs(cryptainer, [{}, {}])
 
 
 def test_micropython_demo_uses_an_aead_payload_cipher():

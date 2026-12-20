@@ -24,6 +24,7 @@ print("SYSPATHS", sys.path)
 import logging
 
 from cryptainer.flightbox_utilities_implementation import FlightboxUtilitiesImpl, ValidatingFlightBox, AUTHENTICATOR_TRUSTEE
+from cryptainer.payload_encryption import PayloadEncryptor
 
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger()
@@ -110,3 +111,12 @@ print()
 # Secrets stay in memory, for payload encryption: never print them, stdout of a board being often logged
 print("SECRETS: symmetric keys generated for",
       [extract["cipher_algo"] for extract in secrets["payload_cipher_layer_extracts"]])
+
+# Step 2, payload encryption: ONE cipher context per payload cipher layer streams the whole payload (never call
+# encrypt_bytestring() chunk by chunk, which would reuse the ChaCha20 nonce)
+encryptor = PayloadEncryptor(secrets)
+payload_ciphertext = encryptor.encrypt(b"Some sensor data, ") + encryptor.encrypt(b"chunk after chunk")
+last_bytes, payload_macs_list = encryptor.finalize()
+payload_ciphertext += last_bytes  # To be stored, e.g. in the payload file of the cryptainer
+PayloadEncryptor.apply_payload_macs(cryptainer, payload_macs_list)
+print("PAYLOAD CIPHERTEXT:", len(payload_ciphertext), "bytes, with payload MACs", payload_macs_list)

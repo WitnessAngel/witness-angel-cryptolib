@@ -24,7 +24,7 @@ Sources of truth (in this repository):
 | Extended JSON | `extjson` package (vendored as `ports/reimplementations/micropython/lib/extjson.py`) |
 | WA-CBOR (binary document format of cryptainer files and key ciphertexts) | `docs/specifications/wa_cbor_document_format.md` (normative), `src/wacryptolib/utilities/wacbor.py` |
 | Cryptoconf / cryptainer schemas | `src/wacryptolib/cryptainer/_validation.py` |
-| MicroPython platform utilities | `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, `ports/reimplementations/micropython/src/cryptainer/fallback_adapter.py` |
+| MicroPython platform utilities | `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, `ports/reimplementations/micropython/src/cryptainer/fallback_adapter.py`, `ports/reimplementations/micropython/src/cryptainer/payload_encryption.py` (step 2) |
 | Pure-Python HPKE X25519 seal | `src/wacryptolib/_crypto_backend/fallback/hpke_x25519_seal.py` (vendored in `ports/reimplementations/micropython/lib/`) |
 | Device profile (input of embedded encryptors) | `docs/flightbox_specifications/flightbox_device_profile_specification.md` |
 | Host command-line tools of the ports (`wa_flightbox_encrypt_file_cli`, `wa_flightbox_test_driver`) | `docs/flightbox_specifications/flightbox_cli_specification.md` |
@@ -88,7 +88,8 @@ The key words MUST, SHOULD and MAY are used in the RFC 2119 sense.
 Step 1 is the portable "flightbox" algorithm proper (`FlightBox` class). It is purposely
 written with **dependency injection** only: every platform-specific operation goes through a
 `FlightboxUtilities` object (§10). Steps 2 and 3 are currently implemented by
-`CryptainerEncryptor` (CPython only); the MicroPython port currently stops after step 1.
+`CryptainerEncryptor` in CPython; the MicroPython port implements step 1 and the payload encryption of
+step 2, without digests (§10.1).
 
 ### 1.3 Security properties (threat model)
 
@@ -938,6 +939,16 @@ Digests are computed along the way:
   that layer's **raw ciphertext output** (including CBC padding, excluding any MAC tag).
 - for each payload layer: `payload_macs` = `{}` for `AES_CBC`, `{"tag": tag}` for AEAD algos.
 
+Step 2 MUST run **one cipher context per payload cipher layer over the whole payload**, created
+from the layer's symkey (key and nonce or IV) and used for that payload only: one-shot (§7.1) or
+streamed (§7.2), the output is the same. A payload MUST NOT be encrypted chunk by chunk with a
+one-shot primitive such as `encrypt_bytestring()`: each call would restart the ChaCha20 or EAX
+keystream with the same nonce (a keystream reuse, which reveals the XOR of plaintexts and allows
+forgeries), restart CBC with the same IV, and give one tag or padding per chunk, which no decryptor
+expects. Implementations which encrypt payloads in chunks MUST therefore provide a streaming
+encryptor (§7.2). In general, a symkey and its nonce or IV encrypt a single message, payload or
+key bytes.
+
 ### 7.1 One-shot mode (`encrypt_data`)
 
 ```
@@ -1198,19 +1209,25 @@ The core (`FlightBox`) only calls these members of its `FlightboxUtilities` obje
 | `split_secret_into_shards(secret, shard_count, threshold_count)` | §3.7, returns list of `(index, bytes)`. |
 | `generate_symkey(cipher_algo)` | §3.3. |
 | `get_public_key(trustee, key_algo, keychain_uid)` | §5.3, returns an opaque public key accepted by `encrypt_bytestring`. |
-| `encrypt_bytestring(plaintext, cipher_algo, key_dict)` | One-shot encryption, symmetric (key_dict = symkey) or asymmetric (key_dict = `{"key": public_key}`); MUST return a **cipherdict** (§3.4, §3.5). |
+| `encrypt_bytestring(plaintext, cipher_algo, key_dict)` | One-shot encryption, symmetric (key_dict = symkey) or asymmetric (key_dict = `{"key": public_key}`); MUST return a **cipherdict** (§3.4, §3.5). The core uses it for key wrapping only, each symkey once; payloads use the cipher contexts of step 2 (§7). |
 
 A reimplementation in another language SHOULD keep this split: a small, auditable, portable
 core, and a platform layer for crypto, JSON, randomness and key retrieval.
 
 ### 10.1 Current MicroPython profile
 
-`ports/reimplementations/micropython/` implements step 1 only, with:
+`ports/reimplementations/micropython/` implements step 1, and step 2 without digests, with:
 
 - symmetric: `CHACHA20_POLY1305` (pure-Python RFC 8439 AEAD, vendored from wacryptolib) and `AES_CBC`
-  (via `pyaes`), as symmetric key cipher layers, and as payload ciphers, for which step 1 only generates
+  (via `pyaes`), as symmetric key cipher layers, and as payload ciphers, for which step 1 generates
   the symkeys; no `AES_EAX`; asymmetric: `RSA_OAEP` (via `pkcs1`, SHA-512) and
   `ECIES_X25519` (pure-Python HPKE seal);
+- step 2 streamed by `PayloadEncryptor` (`src/cryptainer/payload_encryption.py`), with one cipher
+  context per payload cipher layer (§7): `encrypt(chunk)`, then `finalize()` giving the last bytes and
+  the `payload_macs` of each layer, which `apply_payload_macs()` writes into the cryptainer; it refuses
+  calls after finalization or after a failure, and digests (only needed for signatures);
+  `FlightboxUtilitiesImpl.encrypt_bytestring()` refuses a symmetric key and nonce or IV it already
+  used, so that it can't encrypt a payload chunk by chunk;
 - since the port can't carry signatures, its cryptainers are never authentic (§1.3), and an
   `AES_CBC`-only payload chain would not even be integrity-protected: cryptoconfs of the port SHOULD
   use `CHACHA20_POLY1305` for payloads, as its demo `main.py` does;
@@ -1232,7 +1249,8 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   non-ASCII characters. Byte-exact output would take a pure-Python JSON writer, deemed not worth its
   size and slowness on a microcontroller;
 - Shamir via a vendored copy of pycryptodome's pure-Python `Shamir`;
-- no payload encryption, digests, signatures nor file output yet (steps 2 and 3).
+- no digests, signatures, finalization of the cryptainer state nor file output yet (step 3 and the
+  output, left to the integrator).
 
 ### 10.2 C profile
 
@@ -1559,7 +1577,10 @@ validate if missed:
 27. The output fields of a cryptainer (`key_ciphertext`, `key_ciphertext_format`, `payload_macs`,
     `payload_digest_value`, `payload_signature_struct`, root identifiers and state) are not allowed in
     a cryptoconf, which is validated with unknown keys rejected.
-28. A flightbox file writer (§9.2) commits the label and head before accepting any ciphertext, writes at
+28. Step 2 runs one cipher context per payload cipher layer over the whole payload; a payload is never
+    encrypted chunk by chunk with a one-shot primitive, which would reuse the nonce or IV of the
+    layer's symkey (§7).
+29. A flightbox file writer (§9.2) commits the label and head before accepting any ciphertext, writes at
     most one chunk per chunk call and one at finalization, each header in its shortest form and announcing
     exactly the bytes that follow, makes no random draw that an offloaded WA-CBOR encryptor would not make,
     checks the sizes of the head and the tail before writing anything, and writes nothing after a failure

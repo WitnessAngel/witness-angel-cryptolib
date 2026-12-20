@@ -471,6 +471,12 @@ Development
   (`UNFINISHED_CRYPTAINER_ENTRY_MESSAGE`) followed by a WARNING per such layer; without it, such cryptainers are
   refused with an explicit error instead of an obscure schema error; `check_cryptainer_sanity()` and
   `ensure_validated_cryptainer()` get the matching `allow_unfinished` flag
+* MicroPython flightbox: new streaming payload encryptor `PayloadEncryptor` (`src/cryptainer/payload_encryption.py`),
+  with one cipher context per payload cipher layer, giving the same ciphertext and payload MACs as wacryptolib
+  whatever the chunk sizes (used by the demo); `FlightboxUtilitiesImpl.encrypt_bytestring()`, reserved to key
+  wrapping, refuses a symmetric key and nonce or IV it already used, since encrypting a payload chunk by chunk with
+  it reused the ChaCha20 nonce; the encryptor specification requires one cipher context per payload layer over the
+  whole payload (§7, rule 28)
 
 
 

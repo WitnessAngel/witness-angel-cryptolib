@@ -149,6 +149,9 @@ from uuid import UUID
 from extjson import dump_to_json_bytes
 from cryptainer._flightbox import FlightBox
 from cryptainer.flightbox_utilities_implementation import FlightboxUtilitiesImpl
+from cryptainer.payload_encryption import PayloadEncryptor
+
+PAYLOAD = b"Some payload of the MicroPython port, streamed in chunks" * 20
 
 with open(keys_path) as keys_file:
     keys = json.load(keys_file)
@@ -187,7 +190,12 @@ for name in sorted(cryptoconfs):
     cryptoconf = dict(keychain_uid=keychain_uid, payload_cipher_layers=cryptoconfs[name])
     cryptainer, secrets = flightbox.generate_cryptainer_base_and_secrets(
         cryptoconf, cryptainer_metadata=None if name == "rsa" else dict(name=name))
-    results.append(dict(name=name, cryptainer=cryptainer, secrets=secrets))
+    # Step 2, streamed by the port
+    encryptor = PayloadEncryptor(secrets)
+    ciphertext = b"".join(encryptor.encrypt(PAYLOAD[i:i + 100]) for i in range(0, len(PAYLOAD), 100))
+    last_bytes, payload_macs_list = encryptor.finalize()
+    results.append(dict(name=name, cryptainer=cryptainer, secrets=secrets, payload=PAYLOAD,
+                        payload_ciphertext=ciphertext + last_bytes, payload_macs_list=payload_macs_list))
 with open(output_path, "wb") as output_file:
     output_file.write(dump_to_json_bytes(results))
 '''
@@ -264,3 +272,12 @@ def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, 
 
         decrypted, error_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
         assert decrypted == payload, (result["name"], error_report)
+
+        # Step 2 streamed by the port itself, with the same symkeys
+        for payload_cipher_layer, payload_macs in zip(cryptainer["payload_cipher_layers"], result["payload_macs_list"]):
+            payload_cipher_layer["payload_macs"] = payload_macs
+        cryptainer["payload_ciphertext_struct"]["ciphertext_value"] = result["payload_ciphertext"]
+        check_cryptainer_sanity(cryptainer)
+        decrypted, error_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+        assert decrypted == result["payload"], (result["name"], error_report)
+        assert not error_report.get_error_entries()

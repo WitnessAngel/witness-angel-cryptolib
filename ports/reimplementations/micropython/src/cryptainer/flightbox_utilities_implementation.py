@@ -10,6 +10,7 @@ from .input_validation import (
 
 import os
 import binascii
+import hashlib
 import logging
 from extjson import dump_to_json_bytes
 from .pycryptodome_secret_sharing import Shamir as _Shamir
@@ -190,6 +191,8 @@ class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
         self.logger = logger
         # Dict of trustee dicts of keychain PEMs, only having public keys
         self._keystore_data = keystore_data
+        # Digests of the symmetric keys (with their nonce or IV) already used by encrypt_bytestring()
+        self._used_symkey_digests = set()
 
     def raise_validation_error(self, msg: str) -> None:
         raise InvalidInputError(msg)  # A RuntimeError subclass
@@ -255,7 +258,25 @@ class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
         import pkcs1
         return pkcs1.keys.RsaPublicKey(n, e)
 
-    def encrypt_bytestring(self, plaintext: bytes, *, cipher_algo: str, key_dict: dict) -> dict:  # FIXME
+    def _check_symkey_not_reused(self, cipher_algo: str, key_dict: dict):
+        nonce_or_iv = key_dict.get("nonce", key_dict.get("iv"))
+        if not isinstance(key_dict.get("key"), bytes) or not isinstance(nonce_or_iv, bytes):
+            raise InvalidInputError("Symmetric key dict of %s must have bytes key and nonce or IV" % (cipher_algo,))
+        digest = hashlib.sha256(cipher_algo.encode() + b"\x00" + key_dict["key"] + b"\x00" + nonce_or_iv).digest()
+        if digest in self._used_symkey_digests:
+            raise InvalidInputError(
+                "A %s symmetric key and its nonce or IV must encrypt only once: encrypt payloads with "
+                "payload_encryption.PayloadEncryptor, never chunk by chunk with encrypt_bytestring()" % (cipher_algo,)
+            )
+        self._used_symkey_digests.add(digest)
+
+    def encrypt_bytestring(self, plaintext: bytes, *, cipher_algo: str, key_dict: dict) -> dict:
+        """One-shot encryption, reserved to key wrapping by the flightbox core (step 1): each symmetric key and its
+        nonce or IV are refused if they were already used by this utilities object, since encrypting a payload chunk
+        by chunk with this method would restart the ChaCha20 keystream with the same nonce. Payloads (step 2) MUST be
+        encrypted with payload_encryption.PayloadEncryptor, one cipher context per payload cipher layer."""
+        if cipher_algo in self.SUPPORTED_SYMMETRIC_CIPHER_ALGOS:
+            self._check_symkey_not_reused(cipher_algo, key_dict)
         if cipher_algo == "RSA_OAEP":
             return _perform_chunked_encryption_via_rsa_oaep(plaintext=plaintext, key_dict=key_dict)
         elif cipher_algo == "ECIES_X25519":

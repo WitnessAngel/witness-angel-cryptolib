@@ -4,6 +4,7 @@
 
 import copy
 import functools
+import io
 import logging
 import os
 import random
@@ -1796,6 +1797,68 @@ def test_cryptainer_decryption_with_forged_decrypted_structures():
         entry_msg_match="Failed symmetric decryption (AES_CBC)",
         exception_class=DecryptionError,
     )
+
+
+def test_cryptainer_decryption_errors_never_disclose_decrypted_key_material():
+    # Like a 1-of-1 shared secret restructured by an attacker, so that a decrypted symkey dict gets checked as a shard
+    one_shard_cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                        key_shared_secret_threshold=1,
+                        key_shared_secret_shards=[
+                            dict(
+                                key_cipher_layers=[
+                                    dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+                                ]
+                            )
+                        ],
+                    )
+                ],
+                payload_signatures=[],
+            )
+        ]
+    )
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"some secret payload", cryptoconf=one_shard_cryptoconf, cryptainer_metadata=None
+    )
+    secret_key = bytes(range(0xA0, 0xC0))
+    secret_nonce = bytes(range(0x00, 0x0C))
+    revealed_symkey_bytes = dump_to_json_bytes({"key": secret_key, "nonce": secret_nonce})
+
+    for forged_key_bytes, expected_exception_message in [
+        (revealed_symkey_bytes, "Invalid shared secret shard (got dict of length 2)"),  # Rejected by the schema
+        (revealed_symkey_bytes[:-1], "Unparseable shared secret shard, in format 'json' (JSONDecodeError, "),
+    ]:
+        log_stream = io.StringIO()
+        log_handler = logging.StreamHandler(log_stream)
+        wacryptolib_logger = logging.getLogger("wacryptolib")
+        previous_log_level = wacryptolib_logger.level
+        wacryptolib_logger.addHandler(log_handler)
+        wacryptolib_logger.setLevel(logging.DEBUG)
+        try:
+            with _patch_trustee_decryption_results({1: _forge_key_struct_bytes(forged_key_bytes)}):
+                result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer)
+        finally:
+            wacryptolib_logger.removeHandler(log_handler)
+            wacryptolib_logger.setLevel(previous_log_level)
+        assert "Malformed shared secret shard" in log_stream.getvalue()  # Debug logs were captured
+        assert result_payload is None
+        (entry,) = [e for e in operation_report.get_error_entries() if "Malformed shared secret shard" in e["entry_message"]]
+        exception = entry["entry_exception"]
+        assert isinstance(exception, DecryptionError)
+        assert expected_exception_message in str(exception)
+        assert exception.__cause__ is None and exception.__context__ is None  # No chained parser or schema error
+
+        disclosed_texts = [operation_report.format_entries(), repr(exception), str(exception), log_stream.getvalue()]
+        for secret in (secret_key, secret_nonce):
+            for fragment in (secret[:3], secret[-3:]):
+                for disclosed_text in disclosed_texts:
+                    assert repr(fragment)[2:-1] not in disclosed_text  # E.g. "\xa0\xa1\xa2"
+        assert not any(marker in disclosed_text for marker in ("'key'", "$binary") for disclosed_text in disclosed_texts)
 
 
 def _forge_shard_index(shard_index_json: bytes):

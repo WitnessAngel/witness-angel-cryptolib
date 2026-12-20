@@ -34,17 +34,36 @@ def _load_untrusted_document_bytes(
 ):
     """Deserialize document bytes found during decryption (thus maybe corrupted or forged), strictly in the given
     format ("json" or "cbor", never inferred from the bytes), raising DecryptionError if they are malformed, or if
-    they fail the sanity_check() callable (which may raise SchemaValidationError)."""
+    they fail the sanity_check() callable (which may raise SchemaValidationError).
+
+    These bytes are often revealed by decryption (key structs, symkeys, shards, inner cipherdicts), so the error has
+    a fixed message, giving only the description, the error class or the type and size of the value, and it is
+    raised outside the handler, so that it has neither cause nor context: parser and schema messages quote the
+    values, which would put key bytes into operation reports, logs and CLI outputs."""
+    error_message = None
     try:
         data_tree = load_key_structure_bytes(data, key_ciphertext_format=document_format)
     except Exception as exc:  # Not only ValueError/TypeError, e.g. RecursionError for deeply nested data
-        raise DecryptionError("Unparseable %s, in format %r (%s)" % (description, document_format, exc)) from exc
-    if sanity_check is not None:
+        error_message = "Unparseable %s, in format %r (%s, %d bytes)" % (
+            description, document_format, type(exc).__name__, len(data)
+        )
+    if error_message is None and sanity_check is not None:
         try:
             sanity_check(data_tree)
-        except SchemaValidationError as exc:  # E.g. missing or wrongly typed fields
-            raise DecryptionError("Invalid %s (%s)" % (description, exc)) from exc
+        except SchemaValidationError:  # E.g. missing or wrongly typed fields
+            error_message = "Invalid %s (got %s)" % (description, _describe_value_shape(data_tree))
+    if error_message is not None:
+        raise DecryptionError(error_message)  # Outside the handlers: no chained exception holding the data
     return data_tree
+
+
+def _describe_value_shape(value) -> str:
+    """Describe a value by its type and its size only, never by its content (which may be key material)."""
+    type_name = type(value).__name__
+    try:
+        return "%s of length %d" % (type_name, len(value))
+    except TypeError:  # E.g. an integer
+        return type_name
 
 
 def _check_key_struct_sanity(key_struct):

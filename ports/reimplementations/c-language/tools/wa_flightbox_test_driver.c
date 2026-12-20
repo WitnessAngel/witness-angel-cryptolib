@@ -689,10 +689,11 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
     if (status == WA_STATUS_OK) {
         options.platform_hooks = &platform->hooks;
         options.document_format = parsed.document_format;
-        options.ciphertext_location = parsed.payload_path_or_null != NULL ? WA_CIPHERTEXT_LOCATION_OFFLOADED
-                                                                          : WA_CIPHERTEXT_LOCATION_INLINE;
-        options.payload_ciphertext_sink = parsed.payload_path_or_null != NULL ? &payload_sink.sink : NULL;
-        status = wa_cryptainer_encryptor_create(device_profile, metadata, &options, &encryptor);
+        /* "location" only reports profile loading errors, like the drivers of the other implementations */
+        status = parsed.payload_path_or_null != NULL
+                     ? wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
+                                                                &encryptor, NULL, 0)
+                     : wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0);
     }
     if (status == WA_STATUS_OK) {
         size_t offset = 0;
@@ -701,12 +702,12 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
                                 : (size_t)parsed.chunk_size;
         do {
             size_t length = payload_length - offset < chunk_size ? payload_length - offset : chunk_size;
-            status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload + offset, length);
+            status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload + offset, length);
             offset += length;
         } while (status == WA_STATUS_OK && offset < payload_length);
     }
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_finalize(encryptor);
+        status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &cryptainer_sink.sink);

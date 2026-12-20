@@ -64,7 +64,7 @@ static wa_value_t *build_metadata(const wa_platform_hooks_t *platform_hooks)
 /* The whole workflow, with every step's failure reported */
 static workflow_outcome_t run_workflow(wa_test_platform_t *platform, const uint8_t *profile_cbor,
                                        size_t profile_cbor_length, const wa_value_t *metadata,
-                                       wa_document_format_t format, wa_ciphertext_location_t location,
+                                       wa_document_format_t format, wa_test_ciphertext_location_t location,
                                        const uint8_t *payload, wa_test_memory_sink_t *cryptainer_sink,
                                        wa_test_memory_sink_t *payload_sink)
 {
@@ -82,20 +82,19 @@ static workflow_outcome_t run_workflow(wa_test_platform_t *platform, const uint8
     }
     options.platform_hooks = &platform->hooks;
     options.document_format = format;
-    options.ciphertext_location = location;
-    options.payload_ciphertext_sink = location == WA_CIPHERTEXT_LOCATION_OFFLOADED ? &payload_sink->sink : NULL;
-    outcome.status = wa_cryptainer_encryptor_create(device_profile, metadata, &options, &encryptor);
+    outcome.status = wa_test_create_encryptor(device_profile, metadata, &options, location, &payload_sink->sink,
+                                              &encryptor);
     if (outcome.status != WA_STATUS_OK) {
         outcome.encryptor_was_returned_on_failure = encryptor != NULL;
         encryptor = NULL;
     }
     while (outcome.status == WA_STATUS_OK && offset < WA_PAYLOAD_LENGTH) {
         size_t length = WA_PAYLOAD_LENGTH - offset < 3000u ? WA_PAYLOAD_LENGTH - offset : 3000u;
-        outcome.status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload + offset, length);
+        outcome.status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload + offset, length);
         offset += length;
     }
     if (outcome.status == WA_STATUS_OK) {
-        outcome.status = wa_cryptainer_encryptor_finalize(encryptor);
+        outcome.status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (outcome.status == WA_STATUS_OK) {
         outcome.status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &cryptainer_sink->sink);
@@ -120,9 +119,9 @@ static void test_out_of_memory_sweep(void)
         uint8_t *profile_cbor = wa_test_get_device_profile_sample_cbor(sample_names[sample_index], &profile_cbor_length);
         WA_REQUIRE(profile_cbor != NULL);
         for (format_index = 0; format_index < WA_ENABLED_FORMAT_COUNT; ++format_index) {
-            wa_ciphertext_location_t location;
-            for (location = WA_CIPHERTEXT_LOCATION_INLINE; location <= WA_CIPHERTEXT_LOCATION_OFFLOADED;
-                 location = (wa_ciphertext_location_t)(location + 1)) {
+            wa_test_ciphertext_location_t location;
+            for (location = WA_TEST_LOCATION_INLINE; location <= WA_TEST_LOCATION_OFFLOADED;
+                 location = (wa_test_ciphertext_location_t)(location + 1)) {
                 wa_test_platform_t *platform = wa_test_platform_create(90u);
                 wa_value_t *metadata;
                 size_t failure_index;
@@ -205,7 +204,7 @@ static void test_random_failure_writes_nothing(void)
                 platform->random_generator.failure_was_injected = 0;
                 platform->random_generator.fail_at_call_index = platform->random_generator.call_count + failure_index;
                 outcome = run_workflow(platform, profile_cbor, profile_cbor_length, metadata,
-                                       enabled_formats[format_index], WA_CIPHERTEXT_LOCATION_OFFLOADED, payload,
+                                       enabled_formats[format_index], WA_TEST_LOCATION_OFFLOADED, payload,
                                        &cryptainer_sink, &payload_sink);
                 if (!platform->random_generator.failure_was_injected) {
                     WA_CHECK_STATUS(outcome.status, WA_STATUS_OK);

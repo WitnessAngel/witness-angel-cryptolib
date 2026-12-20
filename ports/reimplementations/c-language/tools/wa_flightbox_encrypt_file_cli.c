@@ -333,10 +333,12 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
     }
     options.platform_hooks = platform_hooks;
     options.document_format = arguments->document_format;
-    options.ciphertext_location =
-        payload_output_or_null != NULL ? WA_CIPHERTEXT_LOCATION_OFFLOADED : WA_CIPHERTEXT_LOCATION_INLINE;
-    options.payload_ciphertext_sink = payload_output_or_null != NULL ? &payload_sink : NULL;
-    status = wa_cryptainer_encryptor_create(device_profile, metadata_or_null, &options, &encryptor);
+    /* The error line of a creation failure names no location (that of a metadata item is not reported) */
+    status = payload_output_or_null != NULL
+                 ? wa_cryptainer_encryptor_create_offloaded(device_profile, metadata_or_null, &options, &payload_sink,
+                                                            &encryptor, NULL, 0)
+                 : wa_cryptainer_encryptor_create_inline(device_profile, metadata_or_null, &options, &encryptor, NULL,
+                                                         0);
     if (status != WA_STATUS_OK) {
         wa_cli_print_status_error("cryptainer creation failed", status, NULL);
         goto cleanup;
@@ -344,7 +346,7 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
     for (;;) {
         size_t read_count = fread(chunk, 1, arguments->chunk_size, input_file);
         if (read_count > 0) {
-            status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, chunk, read_count);
+            status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, chunk, read_count);
             if (status != WA_STATUS_OK) {
                 wa_cli_print_status_error("payload encryption failed", status, NULL);
                 goto cleanup;
@@ -360,7 +362,7 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
             }
         }
     }
-    status = wa_cryptainer_encryptor_finalize(encryptor);
+    status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     if (status != WA_STATUS_OK) {
         wa_cli_print_status_error("finalization failed", status, NULL);
         goto cleanup;

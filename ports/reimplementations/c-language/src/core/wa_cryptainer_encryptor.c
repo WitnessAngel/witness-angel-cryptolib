@@ -12,6 +12,7 @@
 
 #include "core/wa_cryptainer_base_generation.h"
 #include "core/wa_cryptainer_finalization.h"
+#include "core/wa_error_location_path.h"
 #include "core/wa_payload_encryption_pipeline.h"
 #include "core/wa_platform_hooks_calls.h"
 #include "encoding/wa_document_serialization.h"
@@ -29,10 +30,10 @@ struct wa_cryptainer_encryptor {
     const wa_platform_hooks_t *platform_hooks;
     wa_cryptainer_encryptor_state_t state;
     wa_document_format_t resolved_format;
-    wa_ciphertext_location_t ciphertext_location;
+    int is_offloaded;                               /* Else inline */
     wa_cryptainer_base_t base;                      /* Cryptainer tree and payload symkeys */
     wa_payload_encryption_pipeline_t pipeline;
-    wa_growable_byte_buffer_t inline_ciphertext;    /* Inline location only */
+    wa_growable_byte_buffer_t inline_ciphertext;    /* Inline encryptors only */
     /* Where the pipeline writes: a sink appending to inline_ciphertext, or a copy of the caller's offloaded sink (so
      * that the caller's wa_output_sink_t and options need not outlive the creation call) */
     wa_output_sink_t payload_ciphertext_sink;
@@ -71,36 +72,22 @@ static wa_status_t wa_check_options(const wa_cryptainer_encryptor_options_t *opt
     if (options == NULL || !wa_platform_hooks_are_usable(options->platform_hooks)) {
         return WA_STATUS_INVALID_ARGUMENT;
     }
-    switch (options->ciphertext_location) {
-    case WA_CIPHERTEXT_LOCATION_INLINE:
-        if (options->payload_ciphertext_sink != NULL) {
-            return WA_STATUS_INVALID_ARGUMENT;
-        }
-        break;
-    case WA_CIPHERTEXT_LOCATION_OFFLOADED:
-        if (options->payload_ciphertext_sink == NULL || options->payload_ciphertext_sink->write == NULL) {
-            return WA_STATUS_INVALID_ARGUMENT;
-        }
-        break;
-    default:
-        return WA_STATUS_INVALID_ARGUMENT;
-    }
     return wa_document_format_resolve(options->document_format, resolved_format_out);
 }
 
-wa_status_t wa_cryptainer_encryptor_create(const wa_device_profile_t *device_profile,
-                                           const wa_value_t *cryptainer_metadata_or_null,
-                                           const wa_cryptainer_encryptor_options_t *options,
-                                           wa_cryptainer_encryptor_t **encryptor_out)
+/* Both creation calls: an inline encryptor when `payload_sink_or_null` is NULL, else an offloaded one */
+static wa_status_t wa_create_encryptor(const wa_device_profile_t *device_profile,
+                                       const wa_value_t *cryptainer_metadata_or_null,
+                                       const wa_cryptainer_encryptor_options_t *options,
+                                       const wa_output_sink_t *payload_sink_or_null,
+                                       wa_cryptainer_encryptor_t **encryptor_out,
+                                       wa_error_location_path_t *error_location_path)
 {
     wa_cryptainer_encryptor_t *encryptor;
     wa_document_format_t resolved_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
     wa_status_t status;
 
-    if (encryptor_out == NULL) {
-        return WA_STATUS_INVALID_ARGUMENT;
-    }
-    *encryptor_out = NULL;
+    (void)error_location_path;
     if (device_profile == NULL) {
         return WA_STATUS_INVALID_ARGUMENT;
     }
@@ -115,14 +102,14 @@ wa_status_t wa_cryptainer_encryptor_create(const wa_device_profile_t *device_pro
     encryptor->platform_hooks = options->platform_hooks;
     encryptor->state = WA_CRYPTAINER_ENCRYPTOR_STATE_CREATED;
     encryptor->resolved_format = resolved_format;
-    encryptor->ciphertext_location = options->ciphertext_location;
+    encryptor->is_offloaded = payload_sink_or_null != NULL;
     wa_growable_byte_buffer_initialize(&encryptor->inline_ciphertext, options->platform_hooks, 0);
-    encryptor->payload_ciphertext_sink = options->ciphertext_location == WA_CIPHERTEXT_LOCATION_INLINE
+    encryptor->payload_ciphertext_sink = payload_sink_or_null == NULL
                                              ? wa_growable_byte_buffer_get_sink(&encryptor->inline_ciphertext)
-                                             : *options->payload_ciphertext_sink;
+                                             : *payload_sink_or_null;
 
     status = wa_cryptainer_base_generate(options->platform_hooks, device_profile, cryptainer_metadata_or_null,
-                                         resolved_format, options->ciphertext_location, &encryptor->base);
+                                         resolved_format, encryptor->is_offloaded, &encryptor->base);
     if (status == WA_STATUS_OK) {
         status = wa_payload_encryption_pipeline_start(options->platform_hooks, encryptor->base.payload_symkeys,
                                                       encryptor->base.payload_layer_count,
@@ -136,8 +123,51 @@ wa_status_t wa_cryptainer_encryptor_create(const wa_device_profile_t *device_pro
     return WA_STATUS_OK;
 }
 
-wa_status_t wa_cryptainer_encryptor_encrypt_payload_chunk(wa_cryptainer_encryptor_t *encryptor,
-                                                          const uint8_t *chunk, size_t chunk_length)
+wa_status_t wa_cryptainer_encryptor_create_inline(const wa_device_profile_t *device_profile,
+                                                  const wa_value_t *cryptainer_metadata_or_null,
+                                                  const wa_cryptainer_encryptor_options_t *options,
+                                                  wa_cryptainer_encryptor_t **encryptor_out,
+                                                  char *error_location_buffer_or_null,
+                                                  size_t error_location_buffer_size)
+{
+    wa_error_location_path_t error_location_path;
+    wa_status_t status = WA_STATUS_INVALID_ARGUMENT;
+    wa_error_location_path_initialize(&error_location_path);
+    if (encryptor_out != NULL) {
+        *encryptor_out = NULL;
+        status = wa_create_encryptor(device_profile, cryptainer_metadata_or_null, options, NULL, encryptor_out,
+                                     &error_location_path);
+    }
+    wa_error_location_path_copy_to_buffer(&error_location_path, error_location_buffer_or_null,
+                                          error_location_buffer_size);
+    return status;
+}
+
+wa_status_t wa_cryptainer_encryptor_create_offloaded(const wa_device_profile_t *device_profile,
+                                                     const wa_value_t *cryptainer_metadata_or_null,
+                                                     const wa_cryptainer_encryptor_options_t *options,
+                                                     const wa_output_sink_t *payload_sink,
+                                                     wa_cryptainer_encryptor_t **encryptor_out,
+                                                     char *error_location_buffer_or_null,
+                                                     size_t error_location_buffer_size)
+{
+    wa_error_location_path_t error_location_path;
+    wa_status_t status = WA_STATUS_INVALID_ARGUMENT;
+    wa_error_location_path_initialize(&error_location_path);
+    if (encryptor_out != NULL) {
+        *encryptor_out = NULL;
+        if (payload_sink != NULL && payload_sink->write != NULL) {
+            status = wa_create_encryptor(device_profile, cryptainer_metadata_or_null, options, payload_sink,
+                                         encryptor_out, &error_location_path);
+        }
+    }
+    wa_error_location_path_copy_to_buffer(&error_location_path, error_location_buffer_or_null,
+                                          error_location_buffer_size);
+    return status;
+}
+
+wa_status_t wa_cryptainer_encryptor_encrypt_chunk(wa_cryptainer_encryptor_t *encryptor, const uint8_t *chunk,
+                                                  size_t chunk_length)
 {
     wa_status_t status;
     if (encryptor == NULL) {
@@ -161,7 +191,7 @@ wa_status_t wa_cryptainer_encryptor_encrypt_payload_chunk(wa_cryptainer_encrypto
     return WA_STATUS_OK;
 }
 
-wa_status_t wa_cryptainer_encryptor_finalize(wa_cryptainer_encryptor_t *encryptor)
+wa_status_t wa_cryptainer_encryptor_finalize_cryptainer(wa_cryptainer_encryptor_t *encryptor)
 {
     wa_status_t status;
     if (encryptor == NULL) {
@@ -176,7 +206,7 @@ wa_status_t wa_cryptainer_encryptor_finalize(wa_cryptainer_encryptor_t *encrypto
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_add_authentication_data(
             &encryptor->base, &encryptor->pipeline,
-            encryptor->ciphertext_location == WA_CIPHERTEXT_LOCATION_INLINE ? &encryptor->inline_ciphertext : NULL);
+            encryptor->is_offloaded ? NULL : &encryptor->inline_ciphertext);
     }
     /* The cipher contexts, the scratch buffers and the payload symkeys are not needed anymore, whatever the outcome:
      * they are wiped now rather than when the encryptor is destroyed (section 11.1, rule 12) */
@@ -223,12 +253,13 @@ wa_status_t wa_cryptainer_encrypt_payload_in_one_call(const wa_device_profile_t 
     if (cryptainer_sink == NULL || cryptainer_sink->write == NULL || (payload == NULL && payload_length > 0)) {
         return WA_STATUS_INVALID_ARGUMENT;
     }
-    status = wa_cryptainer_encryptor_create(device_profile, cryptainer_metadata_or_null, options, &encryptor);
+    status = wa_cryptainer_encryptor_create_inline(device_profile, cryptainer_metadata_or_null, options, &encryptor,
+                                                   NULL, 0);
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload, payload_length);
+        status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, payload_length);
     }
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_finalize(encryptor);
+        status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, cryptainer_sink);

@@ -45,15 +45,29 @@ static void wa_fuzz_encrypt_with_profile(const wa_device_profile_t *device_profi
     wa_cryptainer_encryptor_options_t options;
     wa_test_memory_sink_t payload_sink;
     wa_test_memory_sink_t cryptainer_sink;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
     wa_status_t status;
     wa_test_memory_sink_initialize(&payload_sink);
     wa_test_memory_sink_initialize(&cryptainer_sink);
     options.platform_hooks = &platform->hooks;
     options.document_format = document_format;
-    options.ciphertext_location = is_offloaded ? WA_CIPHERTEXT_LOCATION_OFFLOADED : WA_CIPHERTEXT_LOCATION_INLINE;
-    options.payload_ciphertext_sink = is_offloaded ? &payload_sink.sink : NULL;
-    status = wa_cryptainer_encrypt_payload_in_one_call(device_profile, NULL, &options, payload, sizeof(payload) - 1u,
-                                                       &cryptainer_sink.sink);
+    if (is_offloaded) {
+        status = wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink,
+                                                          &encryptor, NULL, 0);
+        if (status == WA_STATUS_OK) {
+            status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, sizeof(payload) - 1u);
+        }
+        if (status == WA_STATUS_OK) {
+            status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
+        }
+        if (status == WA_STATUS_OK) {
+            status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &cryptainer_sink.sink);
+        }
+        wa_cryptainer_encryptor_destroy(encryptor);
+    } else {
+        status = wa_cryptainer_encrypt_payload_in_one_call(device_profile, NULL, &options, payload,
+                                                           sizeof(payload) - 1u, &cryptainer_sink.sink);
+    }
     if (status != WA_STATUS_OK || cryptainer_sink.length == 0 || (is_offloaded && payload_sink.length == 0)) {
         fprintf(stderr, "status %s\n", wa_status_get_description(status));
         wa_fuzz_fail("an accepted profile cannot be used for encryption");

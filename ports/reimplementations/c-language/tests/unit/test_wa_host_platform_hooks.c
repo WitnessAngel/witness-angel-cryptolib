@@ -78,9 +78,8 @@ static void test_unavailable_random_source(void)
     wa_test_memory_sink_initialize(&payload_sink);
     memset(&options, 0, sizeof(options));
     options.platform_hooks = &hooks;
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = &payload_sink.sink;
-    status = wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor);
+    status = wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink, &encryptor,
+                                                      NULL, 0);
     WA_CHECK_STATUS(status, WA_STATUS_RANDOMNESS_FAILURE);
     WA_CHECK(encryptor == NULL);
     WA_CHECK_SIZE(payload_sink.write_call_count, 0u);

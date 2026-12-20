@@ -90,7 +90,7 @@ static wa_status_t wa_prepare_payload_cipher_layer(const wa_key_cipher_context_t
 
 static wa_status_t wa_set_root_fields(const wa_platform_hooks_t *platform_hooks, wa_value_t *cryptainer,
                                       const uint8_t cryptainer_uid[WA_UUID_SIZE], const uint8_t *keychain_uid,
-                                      wa_ciphertext_location_t ciphertext_location, wa_value_t *metadata_copy)
+                                      int is_offloaded, wa_value_t *metadata_copy)
 {
     /* First, since it consumes the metadata copy in any case */
     WA_RETURN_IF_ERROR(wa_set_map_value(cryptainer, "cryptainer_metadata", metadata_copy));
@@ -98,7 +98,7 @@ static wa_status_t wa_set_root_fields(const wa_platform_hooks_t *platform_hooks,
     WA_RETURN_IF_ERROR(wa_set_text_value(platform_hooks, cryptainer, "cryptainer_format", WA_CRYPTAINER_FORMAT));
     WA_RETURN_IF_ERROR(wa_set_uuid_value(platform_hooks, cryptainer, "cryptainer_uid", cryptainer_uid));
     WA_RETURN_IF_ERROR(wa_set_uuid_value(platform_hooks, cryptainer, "keychain_uid", keychain_uid));
-    if (ciphertext_location == WA_CIPHERTEXT_LOCATION_OFFLOADED) {
+    if (is_offloaded) {
         /* Streaming mode: the offloaded marker right away (section 7.2) */
         wa_value_t *marker = NULL;
         WA_RETURN_IF_ERROR(wa_value_create_map(platform_hooks, &marker));
@@ -131,7 +131,7 @@ wa_status_t wa_cryptainer_base_generate(const wa_platform_hooks_t *platform_hook
                                         const wa_device_profile_t *device_profile,
                                         const wa_value_t *cryptainer_metadata_or_null,
                                         wa_document_format_t resolved_format,
-                                        wa_ciphertext_location_t ciphertext_location, wa_cryptainer_base_t *base_out)
+                                        int is_offloaded, wa_cryptainer_base_t *base_out)
 {
     uint8_t cryptainer_uid[WA_UUID_SIZE];
     wa_value_t *metadata_copy = NULL;
@@ -188,7 +188,7 @@ wa_status_t wa_cryptainer_base_generate(const wa_platform_hooks_t *platform_hook
 
     if (status == WA_STATUS_OK) {
         status = wa_set_root_fields(platform_hooks, base_out->cryptainer, cryptainer_uid,
-                                    device_profile->root_keychain_uid, ciphertext_location, metadata_copy);
+                                    device_profile->root_keychain_uid, is_offloaded, metadata_copy);
         metadata_copy = NULL; /* Consumed */
     }
     wa_value_destroy(metadata_copy);

@@ -88,7 +88,7 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
     /* The format of the build: the only one compiled in, or Extended JSON when both are */
     const wa_document_format_t document_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
     const char *suffix = wa_document_format_get_cryptainer_suffix(document_format);
-    char error_location[128];
+    char error_location[128] = "";
     char cryptainer_path[256];
     char payload_path[sizeof(cryptainer_path) + sizeof(".payload")];
     uint8_t chunk[512];
@@ -145,14 +145,13 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
         memset(&options, 0, sizeof(options));
         options.platform_hooks = hooks;
         options.document_format = document_format;
-        options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-        options.payload_ciphertext_sink = &payload_sink;
-        status = wa_cryptainer_encryptor_create(profile, metadata, &options, &encryptor);
+        status = wa_cryptainer_encryptor_create_offloaded(profile, metadata, &options, &payload_sink, &encryptor,
+                                                          error_location, sizeof(error_location));
     }
 
     /* Step 2: the payload, streamed in chunks of any size */
     while (status == WA_STATUS_OK && (chunk_length = fread(chunk, 1, sizeof(chunk), recording)) > 0) {
-        status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, chunk, chunk_length);
+        status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, chunk, chunk_length);
     }
     if (status == WA_STATUS_OK && ferror(recording)) {
         status = WA_STATUS_INVALID_ARGUMENT;
@@ -160,7 +159,7 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
 
     /* Step 3, then the cryptainer document, small since the payload ciphertext is in its sibling file */
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_finalize(encryptor);
+        status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (status == WA_STATUS_OK) {
         cryptainer_sink.write = example_write_to_file;
@@ -179,7 +178,9 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
         status = WA_STATUS_SINK_WRITE_FAILURE;
     }
     if (status != WA_STATUS_OK) {
-        fprintf(stderr, "Encryption failed: %s\n", wa_status_get_description(status));
+        /* A faulty metadata item is located, e.g. "sensors[2]" */
+        fprintf(stderr, "Encryption failed: %s%s%s\n", wa_status_get_description(status),
+                error_location[0] != '\0' ? " at " : "", error_location);
         remove(payload_path);
         remove(cryptainer_path);
         return -1;

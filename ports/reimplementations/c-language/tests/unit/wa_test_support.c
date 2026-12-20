@@ -486,3 +486,15 @@ char *wa_test_encode_hex(const uint8_t *bytes, size_t length)
     text[2 * length] = '\0';
     return text;
 }
+
+wa_status_t wa_test_create_encryptor(const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
+                                     const wa_cryptainer_encryptor_options_t *options,
+                                     wa_test_ciphertext_location_t location, const wa_output_sink_t *payload_sink,
+                                     wa_cryptainer_encryptor_t **encryptor_out)
+{
+    if (location == WA_TEST_LOCATION_OFFLOADED) {
+        return wa_cryptainer_encryptor_create_offloaded(device_profile, metadata_or_null, options, payload_sink,
+                                                        encryptor_out, NULL, 0);
+    }
+    return wa_cryptainer_encryptor_create_inline(device_profile, metadata_or_null, options, encryptor_out, NULL, 0);
+}

@@ -12,8 +12,6 @@ int main(void)
     wa_cryptainer_encryptor_options_t options;
     options.platform_hooks = NULL;
     options.document_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = NULL;
     (void)options;
     return (int)WA_STATUS_OK;
 }

@@ -27,41 +27,51 @@ extern "C" {
 
 typedef struct wa_cryptainer_encryptor wa_cryptainer_encryptor_t;
 
-typedef enum wa_ciphertext_location {
-    /* The whole ciphertext is kept in memory, and embedded in the cryptainer (meant for small payloads). */
-    WA_CIPHERTEXT_LOCATION_INLINE = 1,
-    /* The ciphertext is delivered progressively to `payload_ciphertext_sink`, to be stored as the
-     * "<cryptainer file name>.payload" sibling file; the cryptainer only holds the offloaded marker. */
-    WA_CIPHERTEXT_LOCATION_OFFLOADED = 2
-} wa_ciphertext_location_t;
-
-/* Lifetimes: the options struct is only read during the creation call, and so is the wa_output_sink_t that
- * `payload_ciphertext_sink` points to, which is copied into the encryptor. The hooks struct is NOT copied: like for
- * every object of the library, it must outlive the encryptor (see wa_platform_hooks.h). So must whatever the
- * `sink_context` of the payload sink designates, until the encryptor is finalized or destroyed. */
+/* Lifetimes: the options struct is only read during the creation call. The hooks struct is NOT copied: like for
+ * every object of the library, it must outlive the encryptor (see wa_platform_hooks.h). */
 typedef struct wa_cryptainer_encryptor_options {
     const wa_platform_hooks_t *platform_hooks;        /* not copied: must outlive the encryptor */
     /* Format of the cryptainer AND of every structure serialized into its key ciphertexts. */
     wa_document_format_t document_format;
-    wa_ciphertext_location_t ciphertext_location;
-    const wa_output_sink_t *payload_ciphertext_sink;  /* offloaded location only, else NULL; copied at creation */
 } wa_cryptainer_encryptor_options_t;
 
-/* Step 1: create the cryptainer base and its secrets (every key ciphertext). Metadata, a map or NULL, is checked
- * against the document tree constraints and deep-copied, before any key is generated. `*encryptor_out` is NULL
- * on failure. The device profile is only read during this call. */
-wa_status_t wa_cryptainer_encryptor_create(const wa_device_profile_t *device_profile,
-                                           const wa_value_t *cryptainer_metadata_or_null,
-                                           const wa_cryptainer_encryptor_options_t *options,
-                                           wa_cryptainer_encryptor_t **encryptor_out);
+/* Step 1, for a cryptainer holding its payload ciphertext (inline location): the whole ciphertext is kept in
+ * memory and embedded in the cryptainer, which is meant for small payloads. The cryptainer base and its secrets
+ * (every key ciphertext) are created here. Metadata, a map or NULL, is checked against the document tree
+ * constraints and deep-copied, before any key is generated. The device profile is only read during this call.
+ *
+ * `*encryptor_out` is NULL on failure. When a buffer is given, it receives the NUL-terminated location of the
+ * faulty metadata item (e.g. "sensors[2].name", possibly truncated), or an empty string when there is none, with
+ * the conventions of wa_device_profile_load_from_cbor(). */
+wa_status_t wa_cryptainer_encryptor_create_inline(const wa_device_profile_t *device_profile,
+                                                  const wa_value_t *cryptainer_metadata_or_null,
+                                                  const wa_cryptainer_encryptor_options_t *options,
+                                                  wa_cryptainer_encryptor_t **encryptor_out,
+                                                  char *error_location_buffer_or_null,
+                                                  size_t error_location_buffer_size);
+
+/* Step 1, for a cryptainer whose payload ciphertext is offloaded: the ciphertext is delivered progressively to
+ * `payload_sink`, to be stored as the "<cryptainer file name>.payload" sibling file, and the cryptainer only holds
+ * the offloaded marker. Memory use is then bounded, whatever the payload size.
+ *
+ * The wa_output_sink_t that `payload_sink` points to is copied into the encryptor (a NULL sink, or one without a
+ * write function, gives WA_STATUS_INVALID_ARGUMENT), but whatever its `sink_context` designates must outlive the
+ * encryptor, until it is finalized or destroyed. Everything else is as for wa_cryptainer_encryptor_create_inline(). */
+wa_status_t wa_cryptainer_encryptor_create_offloaded(const wa_device_profile_t *device_profile,
+                                                     const wa_value_t *cryptainer_metadata_or_null,
+                                                     const wa_cryptainer_encryptor_options_t *options,
+                                                     const wa_output_sink_t *payload_sink,
+                                                     wa_cryptainer_encryptor_t **encryptor_out,
+                                                     char *error_location_buffer_or_null,
+                                                     size_t error_location_buffer_size);
 
 /* Step 2: encrypt a payload chunk of any size, empty chunks included. */
-wa_status_t wa_cryptainer_encryptor_encrypt_payload_chunk(wa_cryptainer_encryptor_t *encryptor,
-                                                          const uint8_t *chunk, size_t chunk_length);
+wa_status_t wa_cryptainer_encryptor_encrypt_chunk(wa_cryptainer_encryptor_t *encryptor, const uint8_t *chunk,
+                                                  size_t chunk_length);
 
 /* End of step 2 (padding, flushes, tags) and step 3: the cryptainer becomes FINISHED. The payload symkeys and
  * cipher contexts are wiped and released here, whatever the outcome (and as soon as a chunk fails). */
-wa_status_t wa_cryptainer_encryptor_finalize(wa_cryptainer_encryptor_t *encryptor);
+wa_status_t wa_cryptainer_encryptor_finalize_cryptainer(wa_cryptainer_encryptor_t *encryptor);
 
 /* Serialize the FINISHED cryptainer to a sink, in the document format chosen at creation. May be called several
  * times, also after a chunk or a finalization refused because the encryptor was FINISHED. */
@@ -71,8 +81,8 @@ wa_status_t wa_cryptainer_encryptor_write_cryptainer(const wa_cryptainer_encrypt
 /* Release an encryptor, wiping every secret. NULL is a no-op. */
 void wa_cryptainer_encryptor_destroy(wa_cryptainer_encryptor_t *encryptor_or_null);
 
-/* Convenience: create, encrypt `payload` in one chunk, finalize, write the cryptainer to `cryptainer_sink`, and
- * destroy. */
+/* Convenience: create an inline encryptor, encrypt `payload` in one chunk, finalize the cryptainer, write it to
+ * `cryptainer_sink`, and destroy the encryptor. */
 wa_status_t wa_cryptainer_encrypt_payload_in_one_call(const wa_device_profile_t *device_profile,
                                                       const wa_value_t *cryptainer_metadata_or_null,
                                                       const wa_cryptainer_encryptor_options_t *options,

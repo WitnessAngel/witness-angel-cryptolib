@@ -291,7 +291,7 @@ static void release_encryption_result(encryption_result_t *result)
 /* Encrypt `payload` in chunks of `chunk_size` bytes, write and read back the cryptainer */
 static wa_status_t encrypt_payload(const wa_platform_hooks_t *platform_hooks, const wa_device_profile_t *device_profile,
                                    const wa_value_t *metadata_or_null, wa_document_format_t format,
-                                   wa_ciphertext_location_t location, const uint8_t *payload, size_t payload_length,
+                                   wa_test_ciphertext_location_t location, const uint8_t *payload, size_t payload_length,
                                    size_t chunk_size, encryption_result_t *result)
 {
     wa_cryptainer_encryptor_options_t options;
@@ -303,16 +303,15 @@ static wa_status_t encrypt_payload(const wa_platform_hooks_t *platform_hooks, co
     result->cryptainer = NULL;
     options.platform_hooks = platform_hooks;
     options.document_format = format;
-    options.ciphertext_location = location;
-    options.payload_ciphertext_sink = location == WA_CIPHERTEXT_LOCATION_OFFLOADED ? &result->payload_sink.sink : NULL;
-    status = wa_cryptainer_encryptor_create(device_profile, metadata_or_null, &options, &encryptor);
+    status = wa_test_create_encryptor(device_profile, metadata_or_null, &options, location, &result->payload_sink.sink,
+                                      &encryptor);
     while (status == WA_STATUS_OK && offset < payload_length) {
         size_t length = payload_length - offset < chunk_size ? payload_length - offset : chunk_size;
-        status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload + offset, length);
+        status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload + offset, length);
         offset += length;
     }
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_finalize(encryptor);
+        status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &result->cryptainer_sink.sink);
@@ -490,7 +489,7 @@ static void test_nested_cryptainer_in_each_format(void)
         WA_REQUIRE_STATUS(wa_test_load_device_profile_sample("nested_all_layer_kinds", &platform->hooks, &device_profile),
                           WA_STATUS_OK);
         WA_REQUIRE_STATUS(encrypt_payload(&platform->hooks, device_profile, metadata, format,
-                                          WA_CIPHERTEXT_LOCATION_INLINE, payload, 4099, 1000, &result),
+                                          WA_TEST_LOCATION_INLINE, payload, 4099, 1000, &result),
                           WA_STATUS_OK);
         check_nested_cryptainer(&platform->hooks, device_profile, format, result.cryptainer, metadata, 4099);
         WA_CHECK_SIZE(result.payload_sink.length, 0);
@@ -530,7 +529,7 @@ static void test_minimal_cryptainer_without_metadata(void)
             encryption_result_t result;
             wa_value_t *cipherdict;
             WA_REQUIRE_STATUS(encrypt_payload(&platform->hooks, device_profile, NULL, format,
-                                              WA_CIPHERTEXT_LOCATION_INLINE, payload, payload_length, 7, &result),
+                                              WA_TEST_LOCATION_INLINE, payload, payload_length, 7, &result),
                               WA_STATUS_OK);
             WA_CHECK(wa_value_get_type(wa_value_find_map_value(result.cryptainer, "cryptainer_metadata")) ==
                      WA_VALUE_TYPE_NULL);
@@ -571,7 +570,7 @@ static void test_fresh_secrets_for_every_cryptainer(void)
                       WA_STATUS_OK);
     for (index = 0; index < 2; ++index) {
         WA_REQUIRE_STATUS(encrypt_payload(&platform->hooks, device_profile, NULL, enabled_formats[0],
-                                          WA_CIPHERTEXT_LOCATION_INLINE, payload, 100, 100, &results[index]),
+                                          WA_TEST_LOCATION_INLINE, payload, 100, 100, &results[index]),
                           WA_STATUS_OK);
         WA_REQUIRE(wa_value_get_uuid(wa_value_find_map_value(results[index].cryptainer, "cryptainer_uid"),
                                      &uids[index]) == 0);
@@ -595,7 +594,7 @@ static void test_fresh_secrets_for_every_cryptainer(void)
 /* TASK 7.2: BASE GENERATION */
 
 static void check_base(const wa_cryptainer_base_t *base, wa_document_format_t format,
-                       wa_ciphertext_location_t location, size_t expected_layer_count)
+                       wa_test_ciphertext_location_t location, size_t expected_layer_count)
 {
     const wa_value_t *cryptainer = base->cryptainer;
     const wa_value_t *ciphertext_struct = wa_value_find_map_value(cryptainer, "payload_ciphertext_struct");
@@ -607,7 +606,7 @@ static void check_base(const wa_cryptainer_base_t *base, wa_document_format_t fo
     WA_CHECK(wa_value_get_uuid(wa_value_find_map_value(cryptainer, "keychain_uid"), &uuid) == 0 &&
              memcmp(uuid, samples_root_keychain_uid, WA_UUID_SIZE) == 0);
     WA_CHECK(wa_value_get_type(wa_value_find_map_value(cryptainer, "cryptainer_metadata")) == WA_VALUE_TYPE_NULL);
-    if (location == WA_CIPHERTEXT_LOCATION_INLINE) {
+    if (location == WA_TEST_LOCATION_INLINE) {
         WA_CHECK(wa_value_get_type(ciphertext_struct) == WA_VALUE_TYPE_NULL);
     } else {
         WA_CHECK(wa_value_get_item_count(ciphertext_struct) == 1 &&
@@ -656,20 +655,20 @@ static void test_base_generation(void)
             wa_document_format_t format = enabled_formats[format_index];
             wa_test_platform_t *platform = wa_test_platform_create(74u);
             wa_device_profile_t *device_profile = NULL;
-            wa_ciphertext_location_t location;
+            wa_test_ciphertext_location_t location;
             WA_REQUIRE(platform != NULL);
             printf("  %s, format %s\n", cases[case_index].sample_name, get_format_name(format));
             WA_REQUIRE_STATUS(
                 wa_test_load_device_profile_sample(cases[case_index].sample_name, &platform->hooks, &device_profile),
                 WA_STATUS_OK);
-            for (location = WA_CIPHERTEXT_LOCATION_INLINE; location <= WA_CIPHERTEXT_LOCATION_OFFLOADED;
-                 location = (wa_ciphertext_location_t)(location + 1)) {
+            for (location = WA_TEST_LOCATION_INLINE; location <= WA_TEST_LOCATION_OFFLOADED;
+                 location = (wa_test_ciphertext_location_t)(location + 1)) {
                 wa_cryptainer_base_t base;
                 wa_value_t *cryptoconf_before = NULL;
                 WA_REQUIRE_STATUS(wa_value_deep_copy(device_profile->cryptoconf, &platform->hooks, &cryptoconf_before),
                                   WA_STATUS_OK);
                 WA_REQUIRE_STATUS(wa_cryptainer_base_generate(&platform->hooks, device_profile, NULL, format,
-                                                              location, &base),
+                                                              location == WA_TEST_LOCATION_OFFLOADED, &base),
                                   WA_STATUS_OK);
                 check_base(&base, format, location, cases[case_index].layer_count);
                 /* The input cryptoconf is never mutated (section 6.1) */
@@ -745,16 +744,15 @@ static size_t measure_offloaded_encryption_peak(wa_test_platform_t *platform, co
     platform->allocator.peak_live_bytes = initial_live_bytes;
     options.platform_hooks = &platform->hooks;
     options.document_format = format;
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = &payload_sink.sink;
-    status = wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor);
+    status = wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink, &encryptor,
+                                                      NULL, 0);
     while (status == WA_STATUS_OK && offset < payload_length) {
         size_t length = payload_length - offset < chunk_size ? payload_length - offset : chunk_size;
-        status = wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload + offset, length);
+        status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload + offset, length);
         offset += length;
     }
     if (status == WA_STATUS_OK) {
-        status = wa_cryptainer_encryptor_finalize(encryptor);
+        status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &cryptainer_sink.sink);
@@ -911,7 +909,7 @@ static void test_offloaded_ciphertext(void)
             wa_test_load_device_profile_sample("minimal_rsa_authenticator", &platform->hooks, &device_profile),
             WA_STATUS_OK);
         WA_REQUIRE_STATUS(encrypt_payload(&platform->hooks, device_profile, NULL, format,
-                                          WA_CIPHERTEXT_LOCATION_OFFLOADED, payload, 50000, 9999, &result),
+                                          WA_TEST_LOCATION_OFFLOADED, payload, 50000, 9999, &result),
                           WA_STATUS_OK);
         WA_CHECK_SIZE(result.payload_sink.length, (50000u / 16u + 1u) * 16u);
         WA_CHECK(result.payload_sink.write_call_count > 10); /* Delivered progressively */
@@ -933,8 +931,6 @@ static void initialize_options(wa_cryptainer_encryptor_options_t *options, const
 {
     options->platform_hooks = platform_hooks;
     options->document_format = WA_DOCUMENT_FORMAT_BUILD_DEFAULT;
-    options->ciphertext_location = WA_CIPHERTEXT_LOCATION_INLINE;
-    options->payload_ciphertext_sink = NULL;
 }
 
 static void test_creation_arguments_and_options(void)
@@ -953,54 +949,60 @@ static void test_creation_arguments_and_options(void)
     platform->random_generator.call_count = 0;
 
     initialize_options(&options, &platform->hooks);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, NULL), WA_STATUS_INVALID_ARGUMENT);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(NULL, NULL, &options, &encryptor), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, NULL, NULL, 0), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(NULL, NULL, &options, &encryptor, NULL, 0), WA_STATUS_INVALID_ARGUMENT);
     WA_CHECK(encryptor == NULL);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, NULL, &encryptor), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, NULL, &encryptor, NULL, 0), WA_STATUS_INVALID_ARGUMENT);
     options.platform_hooks = NULL;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
     unusable_hooks = platform->hooks;
     unusable_hooks.fill_random = NULL;
     options.platform_hooks = &unusable_hooks;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
     initialize_options(&options, &platform->hooks);
     options.document_format = (wa_document_format_t)99;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
 #if !WA_DOCUMENT_FORMAT_CBOR_ENABLED
     options.document_format = WA_DOCUMENT_FORMAT_CBOR;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                     WA_STATUS_UNSUPPORTED_FEATURE);
 #endif
 #if !WA_DOCUMENT_FORMAT_JSON_ENABLED
     options.document_format = WA_DOCUMENT_FORMAT_JSON;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                     WA_STATUS_UNSUPPORTED_FEATURE);
 #endif
+    /* The offloaded creation, with the same argument checks, needs a sink with a write function */
     initialize_options(&options, &platform->hooks);
-    options.ciphertext_location = (wa_ciphertext_location_t)0;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &sink.sink, NULL, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_INLINE;
-    options.payload_ciphertext_sink = &sink.sink;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(NULL, NULL, &options, &sink.sink, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = NULL;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK(encryptor == NULL);
+    encryptor = (wa_cryptainer_encryptor_t *)&platform;
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, NULL, &sink.sink, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
-    options.payload_ciphertext_sink = &sink_without_write;
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+    WA_CHECK(encryptor == NULL);
+    encryptor = (wa_cryptainer_encryptor_t *)&platform;
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, NULL, &encryptor, NULL, 0),
+                    WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK(encryptor == NULL);
+    WA_CHECK_STATUS(
+        wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &sink_without_write, &encryptor, NULL, 0),
+        WA_STATUS_INVALID_ARGUMENT);
+    options.document_format = (wa_document_format_t)99;
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &sink.sink, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_ARGUMENT);
     WA_CHECK(encryptor == NULL);
     WA_CHECK_SIZE(platform->random_generator.call_count, 0); /* No key generated */
 
     /* The build default format */
     initialize_options(&options, &platform->hooks);
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_OK); /* Empty payload */
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK); /* Empty payload */
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
     WA_CHECK(sink.length > 0 &&
              sink.bytes[0] == (WA_DOCUMENT_FORMAT_JSON_ENABLED ? (uint8_t)'{' : (uint8_t)0xA7)); /* 7-entry map */
@@ -1054,26 +1056,26 @@ static void test_metadata_checks(void)
 
     /* Not a map */
     WA_REQUIRE_STATUS(wa_value_create_text(&platform->hooks, "x", 1, &text), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, text, &options, &encryptor), WA_STATUS_INVALID_PROFILE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, text, &options, &encryptor, NULL, 0), WA_STATUS_INVALID_PROFILE);
     wa_value_destroy(text);
     /* Extended JSON keyword map {"$uuid": "0123"}, at any depth */
     WA_REQUIRE_STATUS(wa_value_create_map(&platform->hooks, &metadata), WA_STATUS_OK);
     WA_REQUIRE_STATUS(wa_value_create_text(&platform->hooks, "0123", 4, &text), WA_STATUS_OK);
     WA_REQUIRE_STATUS(wa_value_map_add_consuming(metadata, "$uuid", text), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, metadata, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0),
                     WA_STATUS_INVALID_PROFILE);
     {
         wa_value_t *outer = NULL;
         WA_REQUIRE_STATUS(wa_value_create_map(&platform->hooks, &outer), WA_STATUS_OK);
         WA_REQUIRE_STATUS(wa_value_map_add_consuming(outer, "inner", metadata), WA_STATUS_OK);
-        WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, outer, &options, &encryptor),
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, outer, &options, &encryptor, NULL, 0),
                         WA_STATUS_INVALID_PROFILE);
         wa_value_destroy(outer);
     }
     /* Depth: 63 levels pass, 64 don't (metadata sits at depth 2) */
     metadata = build_nested_metadata(&platform->hooks, WA_MAX_CBOR_NESTING_DEPTH);
     WA_REQUIRE(metadata != NULL);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_create(device_profile, metadata, &options, &encryptor),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0),
                     WA_STATUS_NESTING_TOO_DEEP);
     wa_value_destroy(metadata);
     WA_CHECK(encryptor == NULL);
@@ -1091,7 +1093,7 @@ static void test_metadata_checks(void)
         metadata = build_nested_metadata(&platform->hooks, WA_MAX_CBOR_NESTING_DEPTH - 1u);
         WA_REQUIRE(metadata != NULL);
         WA_CHECK_STATUS(encrypt_payload(&platform->hooks, device_profile, metadata, enabled_formats[format_index],
-                                        WA_CIPHERTEXT_LOCATION_INLINE, (const uint8_t *)"abc", 3, 3, &result),
+                                        WA_TEST_LOCATION_INLINE, (const uint8_t *)"abc", 3, 3, &result),
                         WA_STATUS_OK);
         WA_CHECK(result.cryptainer != NULL &&
                  trees_are_equal(&platform->hooks, enabled_formats[format_index],
@@ -1113,7 +1115,7 @@ static void test_metadata_checks(void)
         WA_REQUIRE_STATUS(wa_value_create_text(&platform->hooks, cafe, strlen(cafe), &text), WA_STATUS_OK);
         WA_REQUIRE_STATUS(wa_value_map_add_consuming(metadata, "label", text), WA_STATUS_OK);
         WA_REQUIRE_STATUS(encrypt_payload(&platform->hooks, device_profile, metadata, WA_DOCUMENT_FORMAT_JSON,
-                                          WA_CIPHERTEXT_LOCATION_INLINE, (const uint8_t *)"abc", 3, 3, &result),
+                                          WA_TEST_LOCATION_INLINE, (const uint8_t *)"abc", 3, 3, &result),
                           WA_STATUS_OK);
         for (offset = 0; offset + strlen(escaped) <= result.cryptainer_sink.length; ++offset) {
             if (memcmp(result.cryptainer_sink.bytes + offset, escaped, strlen(escaped)) == 0) {
@@ -1148,18 +1150,18 @@ static void test_state_machine(void)
                       WA_STATUS_OK);
     initialize_options(&options, &platform->hooks);
 
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(NULL, NULL, 0), WA_STATUS_INVALID_ARGUMENT);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(NULL), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(NULL, NULL, 0), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(NULL), WA_STATUS_INVALID_ARGUMENT);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(NULL, &sink.sink), WA_STATUS_INVALID_ARGUMENT);
 
     /* CREATED and STREAMING: writing is refused without changing the state */
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor), WA_STATUS_OK);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, NULL, 0), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 0), WA_STATUS_OK);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, NULL), WA_STATUS_INVALID_ARGUMENT);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
     WA_CHECK_SIZE(sink.length, 0);
     /* FINISHED: written as many times as wanted, identically; a failing sink leaves the state unchanged */
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
@@ -1172,12 +1174,12 @@ static void test_state_machine(void)
     WA_CHECK(sink.length == 2u * first_length &&
              memcmp(sink.bytes, sink.bytes + first_length, first_length) == 0);
     /* Finalizing or encrypting again is refused, but the finished cryptainer is kept, and written identically */
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, NULL, 0), WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, (const uint8_t *)"abc", 3),
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 0), WA_STATUS_WRONG_STATE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3),
                     WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, NULL, 3), WA_STATUS_WRONG_STATE);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_WRONG_STATE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 3), WA_STATUS_WRONG_STATE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
     sink.length = first_length;
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
     WA_CHECK(sink.length == 2u * first_length &&
@@ -1185,32 +1187,34 @@ static void test_state_machine(void)
     wa_cryptainer_encryptor_destroy(encryptor);
 
     /* A NULL chunk with a length is an argument error, which fails the encryptor */
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, NULL, 3), WA_STATUS_INVALID_ARGUMENT);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_WRONG_STATE);
+    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 3), WA_STATUS_INVALID_ARGUMENT);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
     wa_cryptainer_encryptor_destroy(encryptor);
 
     /* A failing payload sink fails the encryptor */
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = &payload_sink.sink;
     payload_sink.fail_after_byte_count = 100;
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, (const uint8_t *)"0123456789abcdef", 16),
+    WA_REQUIRE_STATUS(
+        wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink, &encryptor, NULL, 0),
+        WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"0123456789abcdef", 16),
                     WA_STATUS_OK);
     {
         uint8_t *payload = build_payload(500);
-        WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload, 500),
+        WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, 500),
                         WA_STATUS_SINK_WRITE_FAILURE);
         free(payload);
     }
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_WRONG_STATE);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
     wa_cryptainer_encryptor_destroy(encryptor);
     /* Also at finalization */
     payload_sink.fail_after_byte_count = 0;
     payload_sink.length = 0;
-    WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
+    WA_REQUIRE_STATUS(
+        wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink, &encryptor, NULL, 0),
+        WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, (const uint8_t *)"abc", 3), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_WRONG_STATE);
     wa_cryptainer_encryptor_destroy(encryptor);
 
@@ -1232,9 +1236,8 @@ static wa_status_t create_encryptor_from_temporaries(const wa_device_profile_t *
     wa_output_sink_t temporary_sink = payload_sink->sink;
     wa_status_t status;
     initialize_options(&options, platform_hooks);
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-    options.payload_ciphertext_sink = &temporary_sink;
-    status = wa_cryptainer_encryptor_create(device_profile, NULL, &options, encryptor_out);
+    status = wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &temporary_sink, encryptor_out,
+                                                      NULL, 0);
     memset(&temporary_sink, 0, sizeof(temporary_sink));
     memset(&options, 0, sizeof(options));
     return status;
@@ -1257,8 +1260,8 @@ static void test_payload_sink_struct_is_copied(void)
                       WA_STATUS_OK);
     /* The profile is only read at creation */
     wa_device_profile_destroy(device_profile);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload, 10000), WA_STATUS_OK);
-    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, 10000), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
     WA_CHECK_SIZE(payload_sink.length, (10000u / 16u + 1u) * 16u);
     WA_CHECK_STATUS(wa_cryptainer_encryptor_write_cryptainer(encryptor, &sink.sink), WA_STATUS_OK);
     WA_CHECK(sink.length > 0);
@@ -1364,34 +1367,33 @@ static void test_payload_secrets_are_wiped_once_used(void)
                 wa_test_load_device_profile_sample(profile_names[profile_index], &platform->hooks, &device_profile),
                 WA_STATUS_OK);
             initialize_options(&options, &platform->hooks);
-            options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
-            options.payload_ciphertext_sink = &payload_sink.sink;
-            WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create(device_profile, NULL, &options, &encryptor),
+            WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options,
+                                                                       &payload_sink.sink, &encryptor, NULL, 0),
                               WA_STATUS_OK);
-            WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload, 100), WA_STATUS_OK);
+            WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, 100), WA_STATUS_OK);
             /* While streaming, the payload symkeys and the cipher contexts are there */
             WA_CHECK(count_live_blocks_with_secrets(tracker) >= 1);
             switch (scenario_index) {
             case 0:
-                WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_OK);
+                WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
                 break;
             case 1:
                 payload_sink.fail_after_byte_count = payload_sink.length;
-                WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, payload, 5000),
+                WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, 5000),
                                 WA_STATUS_SINK_WRITE_FAILURE);
                 break;
             case 2:
-                WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_payload_chunk(encryptor, NULL, 1),
+                WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, NULL, 1),
                                 WA_STATUS_INVALID_ARGUMENT);
                 break;
             default:
                 payload_sink.fail_after_byte_count = payload_sink.length;
                 if (profile_index == 0) {
                     /* The padding block of AES_CBC goes to the failing sink */
-                    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
+                    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
                 } else {
                     /* The last payload cipher is a stream cipher: nothing is left to write */
-                    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize(encryptor), WA_STATUS_OK);
+                    WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_OK);
                     expected_write_status = WA_STATUS_OK;
                 }
                 break;
@@ -1448,7 +1450,7 @@ static void test_one_call_helper_and_suffixes(void)
         wa_value_destroy(cryptainer);
     }
     /* A creation error goes through */
-    options.ciphertext_location = WA_CIPHERTEXT_LOCATION_OFFLOADED;
+    options.document_format = (wa_document_format_t)99;
     WA_CHECK_STATUS(wa_cryptainer_encrypt_payload_in_one_call(device_profile, NULL, &options,
                                                               (const uint8_t *)"payload", 7, &sink.sink),
                     WA_STATUS_INVALID_ARGUMENT);

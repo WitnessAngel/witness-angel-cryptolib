@@ -40,7 +40,7 @@ wa_status_t wa_cryptainer_base_generate(const wa_platform_hooks_t *platform_hook
                                         const wa_device_profile_t *device_profile,
                                         const wa_value_t *cryptainer_metadata_or_null,
                                         wa_document_format_t resolved_format,
-                                        wa_ciphertext_location_t ciphertext_location, wa_cryptainer_base_t *base_out);
+                                        int is_offloaded, wa_cryptainer_base_t *base_out);
 
 /* Wipe and release the payload symkeys alone, once the payload is encrypted and its MACs are built (a no-op when
  * they are released already). */

@@ -12,7 +12,8 @@
  *   nonces and UUID bits, which are public and written raw into WA-CBOR documents.
  * - A deterministic random hook (splitmix64 stream from a seed), able to fail at a chosen call.
  * - A fixed clock hook.
- * - A memory sink, able to fail after a byte budget. */
+ * - A memory sink, able to fail after a byte budget.
+ * - The creation of an inline or offloaded encryptor, chosen by a value (for tests looping over both). */
 
 #ifndef WA_TEST_SUPPORT_H
 #define WA_TEST_SUPPORT_H
@@ -20,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "wa_flightbox/wa_cryptainer_encryptor.h"
 #include "wa_flightbox/wa_platform_hooks.h"
 
 #define WA_TEST_SECRET_PATTERN_LENGTH 16u
@@ -122,6 +124,20 @@ typedef struct wa_test_memory_sink {
 
 void wa_test_memory_sink_initialize(wa_test_memory_sink_t *memory_sink);
 void wa_test_memory_sink_release(wa_test_memory_sink_t *memory_sink);
+
+/* ENCRYPTOR CREATION */
+
+typedef enum wa_test_ciphertext_location {
+    WA_TEST_LOCATION_INLINE = 1,
+    WA_TEST_LOCATION_OFFLOADED = 2
+} wa_test_ciphertext_location_t;
+
+/* wa_cryptainer_encryptor_create_inline(), or wa_cryptainer_encryptor_create_offloaded() with `payload_sink`, without
+ * error location */
+wa_status_t wa_test_create_encryptor(const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
+                                     const wa_cryptainer_encryptor_options_t *options,
+                                     wa_test_ciphertext_location_t location, const wa_output_sink_t *payload_sink,
+                                     wa_cryptainer_encryptor_t **encryptor_out);
 
 /* HEX HELPERS (lowercase or uppercase input, whitespace ignored) */
 

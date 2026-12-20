@@ -54,16 +54,35 @@ the specification, to be audited against `src/wacryptolib/cryptainer/_flightbox.
 2. Load the device profile once with `wa_device_profile_load_from_cbor()`; it is fully validated there (WA-CBOR
    sub-profile, cryptoconf rules, key constraints, every asymmetric layer resolved to a key), and may then serve
    any number of cryptainers.
-3. For each cryptainer: `wa_cryptainer_encryptor_create()` (step 1: every key ciphertext is produced here),
-   `wa_cryptainer_encryptor_encrypt_payload_chunk()` as often as needed (step 2),
-   `wa_cryptainer_encryptor_finalize()` (step 3), `wa_cryptainer_encryptor_write_cryptainer()`, then
+3. For each cryptainer: `wa_cryptainer_encryptor_create_inline()` or
+   `wa_cryptainer_encryptor_create_offloaded()`, which also takes the sink of the payload ciphertext (step 1:
+   every key ciphertext is produced here, see "Inline vs offloaded ciphertexts" below),
+   `wa_cryptainer_encryptor_encrypt_chunk()` as often as needed (step 2),
+   `wa_cryptainer_encryptor_finalize_cryptainer()` (step 3), `wa_cryptainer_encryptor_write_cryptainer()`, then
    `wa_cryptainer_encryptor_destroy()`, which wipes every secret. `wa_cryptainer_encrypt_payload_in_one_call()`
-   does it all for a payload in memory.
+   does it all for a payload in memory, inline.
 4. Name files with `wa_document_format_get_cryptainer_suffix()`: `<basename>.crypt.json` or
-   `<basename>.crypt.cbor`, and `<cryptainer file name>.payload` for an offloaded payload ciphertext.
+   `<basename>.crypt.cbor`, and `<cryptainer file name>` + `WA_OFFLOADED_PAYLOAD_SUFFIX` (`.payload`) for an
+   offloaded payload ciphertext.
 
 Every function returns a `wa_status_t`, described by `wa_status_get_description()`. After any error, an encryptor
 only accepts `wa_cryptainer_encryptor_destroy()`, and the caller should delete the partial output files.
+
+Error locations: `wa_device_profile_load_from_cbor()` and both creation calls take an optional buffer (NULL, or a
+size of 0, to ignore it), where they write the location of the faulty item, NUL-terminated and truncated to the
+buffer, or an empty string when the error has no location (a success, an argument error). Profile locations start
+at the root of the profile; metadata locations at the root of the metadata map, like `sensors[2].name`: map keys
+joined by dots, array indexes in brackets, and the bytes of a key other than printable ASCII characters, and the
+space, `.`, `[`, `]` and backslash characters, written as `\xNN` (two uppercase hexadecimal digits).
+
+Every state of an encryptor answers `wa_cryptainer_encryptor_get_document_format()` (`WA_DOCUMENT_FORMAT_JSON` or
+`WA_DOCUMENT_FORMAT_CBOR`, the build default being resolved) and `wa_cryptainer_encryptor_is_offloaded()`.
+
+`WA_FLIGHTBOX_VERSION` is the version of the library (that of the CMake project), and
+`wa_flightbox_get_build_information()` describes the build in a static JSON string, with the keys of the other
+flightbox implementations, e.g.
+`{"implementation":"c","version":"0.1.0","backend":"MBEDTLS","document_formats":["json","cbor"],"test_support":false}`
+(the test driver's `build-info` subcommand prints it, with a `status` field).
 
 The minimal example below (compiled and run by the `test_wa_readme_minimal_example` unit test, which extracts it
 from this file) encrypts a recording into an offloaded cryptainer:
@@ -90,7 +109,7 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
     const char *suffix = wa_document_format_get_cryptainer_suffix(document_format);
     char error_location[128] = "";
     char cryptainer_path[256];
-    char payload_path[sizeof(cryptainer_path) + sizeof(".payload")];
+    char payload_path[sizeof(cryptainer_path) + sizeof(WA_OFFLOADED_PAYLOAD_SUFFIX)];
     uint8_t chunk[512];
     size_t chunk_length;
     wa_device_profile_t *profile = NULL;
@@ -108,7 +127,7 @@ int example_encrypt_recording(const wa_platform_hooks_t *hooks, const uint8_t *p
         return -1;
     }
     snprintf(cryptainer_path, sizeof(cryptainer_path), "%s%s", basename, suffix);
-    snprintf(payload_path, sizeof(payload_path), "%s.payload", cryptainer_path);
+    snprintf(payload_path, sizeof(payload_path), "%s%s", cryptainer_path, WA_OFFLOADED_PAYLOAD_SUFFIX);
 
     /* Load and validate the device profile (in a real device, once at startup) */
     status = wa_device_profile_load_from_cbor(profile_cbor, profile_length, hooks, &profile, error_location,
@@ -255,6 +274,10 @@ TLS backend), totals of `arm-none-eabi-size` over each static archive, before th
 | CBOR-only | 22,879 B | 8,042 B | 40,326 B text, 8,754 B bss |
 | JSON-only | 23,549 B | 8,042 B | same |
 
+These figures predate the split of the encryptor creation into `wa_cryptainer_encryptor_create_inline()` and
+`wa_cryptainer_encryptor_create_offloaded()`, the metadata error locations and the build information: they have
+not been measured again on Cortex-M4 yet.
+
 Most of the Mbed TLS bss is its AES tables: `MBEDTLS_AES_ROM_TABLES` moves them to flash.
 
 Peak heap use (counting allocator of the unit tests, offloaded payload, 64-bit host; the peak is the same for a
@@ -368,12 +391,12 @@ The C tree is GPL-2.0-or-later, like the rest of wacryptolib.
 
 ## Inline vs offloaded ciphertexts
 
-- **Inline** (`WA_CIPHERTEXT_LOCATION_INLINE`): the whole payload ciphertext stays in RAM and is embedded in the
-  cryptainer. Meant for small payloads (a few KB); memory grows with the payload.
-- **Offloaded** (`WA_CIPHERTEXT_LOCATION_OFFLOADED`): the ciphertext is written progressively to
-  `payload_ciphertext_sink`, to be stored as `<cryptainer file name>.payload`, and the cryptainer only holds the
-  offloaded marker. Memory use is bounded and independent of the payload size (see the peaks above). This is the
-  mode for recordings.
+- **Inline** (`wa_cryptainer_encryptor_create_inline()`): the whole payload ciphertext stays in RAM and is embedded
+  in the cryptainer. Meant for small payloads (a few KB); memory grows with the payload.
+- **Offloaded** (`wa_cryptainer_encryptor_create_offloaded()`): the ciphertext is written progressively to its
+  `payload_sink` (a NULL sink gives `WA_STATUS_INVALID_ARGUMENT`), to be stored as `<cryptainer file name>` +
+  `WA_OFFLOADED_PAYLOAD_SUFFIX`, and the cryptainer only holds the offloaded marker. Memory use is bounded and
+  independent of the payload size (see the peaks above). This is the mode for recordings.
 
 ## Building and testing
 
@@ -395,6 +418,12 @@ wolfSSL need under MinGW. The interop tests then run with the Windows Python, `W
 CMake options: `WA_CRYPTO_BACKEND` (`MBEDTLS` or `WOLFCRYPT`, required), `WA_DOCUMENT_FORMATS` (`JSON;CBOR`,
 `JSON` or `CBOR`), `WA_ENABLE_SANITIZERS` (ASan/UBSan), `WA_BUILD_TOOLS` (CLI and test driver, ON),
 `WA_BUILD_FUZZERS` (Clang, libFuzzer), `WA_LIBRARY_ONLY` (cross-compilation checks), `WA_USE_SYSTEM_CRYPTO_LIBRARIES`.
+
+CMake generates `wa_flightbox/wa_flightbox_version.h` from `include/wa_flightbox/wa_flightbox_version.h.in` and the
+project version, into the `wa_flightbox_generated_include` directory of the build tree, a public include directory
+of the `wa_flightbox` target. A build without CMake (an IDE project, a vendor build system) generates it likewise,
+replacing `@PROJECT_VERSION@` by the `VERSION` of the `project()` call of `CMakeLists.txt`, and adds its directory
+to the include path.
 
 Host CLI (encrypts a file with the operating system's randomness):
 
@@ -445,4 +474,6 @@ cmake --build build_cortex_m4 --target wa_flightbox mbedcrypto wa_mlkem_native
 
 `build_and_test_all_backends.sh` runs everything (Linux or WSL, with Clang and `arm-none-eabi-gcc` installed):
 both backends with both formats, JSON-only and CBOR-only builds, sanitizers, a Clang build, unit tests, 60 s of
-fuzzing per target and the Cortex-M4 builds. `tox -e c_flightbox` runs it, then the interop tests.
+fuzzing per target, the Cortex-M4 builds, and `scripts/flightbox/check_retired_api_names.py --tree c`, which
+checks that the public headers use none of the retired API names (skipped when no Python is found). `tox -e
+c_flightbox` runs it, then the interop tests.

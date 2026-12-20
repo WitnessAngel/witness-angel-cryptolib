@@ -64,7 +64,9 @@ wa_status_t wa_value_array_append(wa_value_t *array, wa_value_t *item);
  * WA_STATUS_INVALID_ARGUMENT, as does a `value` that wa_value_array_append() would refuse. */
 wa_status_t wa_value_map_add(wa_value_t *map, const char *key, size_t key_length, wa_value_t *value);
 
-/* Release a tree recursively, wiping the content of bytes and text nodes. NULL is a no-op. */
+/* Release a tree recursively, wiping the content of bytes and text nodes. NULL is a no-op, and so is a node adopted
+ * by a container (appended to an array or added to a map): it belongs to its container, which releases it, so only
+ * root nodes are to be destroyed. */
 void wa_value_destroy(wa_value_t *value_or_null);
 
 /* Accessors (no allocation). Getters return 0 on success, -1 when the node has another type or an index is out of

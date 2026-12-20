@@ -437,7 +437,8 @@ wa_value_t *wa_value_map_take_value(wa_value_t *map, const char *key)
 
 /* RELEASE */
 
-void wa_value_destroy(wa_value_t *value_or_null)
+/* Release a node and its descendants, whatever its parent */
+static void wa_value_destroy_node(wa_value_t *value_or_null)
 {
     const wa_platform_hooks_t *platform_hooks;
     size_t index;
@@ -458,7 +459,7 @@ void wa_value_destroy(wa_value_t *value_or_null)
         break;
     case WA_VALUE_TYPE_ARRAY:
         for (index = 0; index < value_or_null->content.array.count; index++) {
-            wa_value_destroy(value_or_null->content.array.items[index]);
+            wa_value_destroy_node(value_or_null->content.array.items[index]);
         }
         wa_release_memory(platform_hooks, value_or_null->content.array.items,
                           value_or_null->content.array.capacity * sizeof(wa_value_t *));
@@ -467,7 +468,7 @@ void wa_value_destroy(wa_value_t *value_or_null)
         for (index = 0; index < value_or_null->content.map.count; index++) {
             wa_value_map_entry_t *entry = &value_or_null->content.map.entries[index];
             wa_release_secret_memory(platform_hooks, entry->key, entry->key_length);
-            wa_value_destroy(entry->value);
+            wa_value_destroy_node(entry->value);
         }
         wa_release_memory(platform_hooks, value_or_null->content.map.entries,
                           value_or_null->content.map.capacity * sizeof(wa_value_map_entry_t));
@@ -480,6 +481,15 @@ void wa_value_destroy(wa_value_t *value_or_null)
         break;
     }
     wa_release_secret_memory(platform_hooks, value_or_null, sizeof(*value_or_null));
+}
+
+void wa_value_destroy(wa_value_t *value_or_null)
+{
+    /* A node adopted by a container is released with it: releasing it here too would free it twice */
+    if (value_or_null != NULL && value_or_null->parent != NULL) {
+        return;
+    }
+    wa_value_destroy_node(value_or_null);
 }
 
 /* DEEP COPY */

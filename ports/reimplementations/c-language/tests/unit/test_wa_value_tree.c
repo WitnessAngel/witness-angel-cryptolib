@@ -79,6 +79,11 @@ static void test_builders_and_accessors(void)
     WA_CHECK_STATUS(wa_value_map_add(map, "a", 1, item), WA_STATUS_INVALID_ARGUMENT);
     wa_value_destroy(item);
 
+    /* Adopted nodes belong to their container: destroying them does nothing, the container releases them once */
+    wa_value_destroy((wa_value_t *)wa_value_find_map_value(map, "list"));
+    wa_value_destroy((wa_value_t *)wa_value_get_array_item(wa_value_find_map_value(map, "list"), 0));
+    WA_CHECK_SIZE(wa_value_get_item_count(wa_value_find_map_value(map, "list")), 3);
+
     wa_value_destroy(map);
     wa_value_destroy(NULL);
     WA_CHECK(wa_test_allocator_is_clean(&platform->allocator));

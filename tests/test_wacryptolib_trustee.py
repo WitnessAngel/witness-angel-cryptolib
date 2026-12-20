@@ -190,6 +190,13 @@ def test_trustee_api_workflow():
         assert result["has_errors"]
         assert result["keypair_statuses"]["authorization_missing"]
 
+        # The same gate applies to decryption itself, before the private key is even loaded
+        with mock.patch.object(keystore, "get_private_key", side_effect=AssertionError("Private key loaded")):
+            with pytest.raises(AuthorizationError):
+                trustee_api.decrypt_with_private_key(
+                    keychain_uid=keychain_uid, cipher_algo="RSA_OAEP", cipherdict=cipherdict
+                )
+
     # TEST PASSPHRASE PROTECTIONS
 
     keychain_uid_passphrased = generate_uuid0()

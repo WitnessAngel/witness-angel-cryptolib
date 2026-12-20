@@ -93,6 +93,7 @@ from wacryptolib.exceptions import (
     KeystoreDoesNotExist,
     KeyLoadingError,
     AlgorithmNotSupported,
+    AuthorizationError,
 )
 from wacryptolib.jsonrpc_client import JsonRpcProxy, status_slugs_response_error_handler
 from wacryptolib.keygen import generate_keypair, load_asymmetric_key_from_pem_bytestring
@@ -715,7 +716,7 @@ def _intialize_real_cryptainer_with_single_file(tmp_path, allow_readonly_storage
 def _add_unfinished_cryptainer_to_folder(folder_path):
     cryptainer_filepath = folder_path / ("unfinished_cryptainer.dat" + CRYPTAINER_SUFFIX)
 
-    pipeline = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    pipeline = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL,
         cryptainer_filepath=cryptainer_filepath,
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
@@ -835,7 +836,7 @@ def test_encrypt_payload_into_cryptainer_from_file_object(tmp_path):
 
 @pytest.mark.parametrize("cryptainer_filename", ["destination.crypt", "destination.crypt.cbor", "destination.flightbox"])
 def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filename):
-    pipeline = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    pipeline = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL,
         cryptainer_filepath=tmp_path.joinpath(cryptainer_filename),
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
@@ -847,7 +848,7 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filenam
     pipeline.finalize()
     assert pipeline._output_data_stream.closed
 
-    pipeline2 = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    pipeline2 = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL,
         cryptainer_filepath=tmp_path.joinpath(cryptainer_filename),
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
@@ -1214,7 +1215,7 @@ def test_cryptainer_encryptor_rejects_unknown_signature_policies_and_payload_typ
         with pytest.raises(ValueError, match="Unknown signature policy"):
             CryptainerEncryptor(keystore_pool=DUMMY_KEYSTORE_POOL, signature_policy=signature_policy)
         with pytest.raises(ValueError, match="Unknown signature policy"):
-            encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+            encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
                 payload=b"stuffs",
                 cryptoconf=SIMPLE_CRYPTOCONF,
                 cryptainer_metadata=None,
@@ -1586,7 +1587,7 @@ def _check_operation_report_entry(
 
 def test_cryptainer_decryption_with_trustees_not_supporting_algo():
     payload = b"some secret payload"
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
 
@@ -1612,6 +1613,140 @@ def test_cryptainer_decryption_with_trustees_not_supporting_algo():
         exception_class=AlgorithmNotSupported,
         occurrence_count=2,
     )
+
+
+def _get_one_of_two_shards_cryptoconf(signature_trustee=None):
+    shard = dict(key_cipher_layers=[dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)])
+    payload_plaintext_signatures = []
+    if signature_trustee:
+        payload_plaintext_signatures.append(
+            dict(payload_digest_algo="SHA256", payload_signature_algo="DSA_DSS", payload_signature_trustee=signature_trustee)
+        )
+    return dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                        key_shared_secret_threshold=1,
+                        key_shared_secret_shards=[shard, copy.deepcopy(shard)],
+                    )
+                ],
+                payload_ciphertext_signatures=[],
+            )
+        ],
+        payload_plaintext_signatures=payload_plaintext_signatures,
+    )
+
+
+def test_cryptainer_decryption_with_unavailable_key_trustees():
+    payload = b"some secret payload"
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=payload, cryptoconf=_get_one_of_two_shards_cryptoconf(), cryptainer_metadata=None,
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+    )
+    unreachable_url = "http://127.0.0.1:9/"
+
+    # The first shard trustee, rewritten to an unreachable server, only loses its own branch
+    unreachable_cryptainer = copy.deepcopy(cryptainer)
+    first_shard_layer = unreachable_cryptainer["payload_cipher_layers"][0]["key_cipher_layers"][0][
+        "key_shared_secret_shards"][0]["key_cipher_layers"][0]
+    first_shard_layer["key_cipher_trustee"] = dict(trustee_type="jsonrpc_api", jsonrpc_url=unreachable_url)
+    with responses.RequestsMock() as requests_mock:
+        requests_mock.add(responses.POST, unreachable_url, body=requests.exceptions.ConnectionError("Unreachable"))
+        result_payload, operation_report = decrypt_payload_from_cryptainer(unreachable_cryptainer)
+    assert result_payload == payload
+    _check_operation_report_entry(
+        operation_report=operation_report,
+        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+        entry_criticity=DecryptionErrorCriticity.WARNING,
+        entry_msg_match="Trustee jsonrpc_api@%s failed decrypting key" % unreachable_url,
+        exception_class=TransportError,
+    )
+
+    # A server answering with an error of unknown status slugs (re-raised as the fallback Exception) is reported too
+    with patch.object(JsonRpcProxy, "__getattr__", side_effect=lambda name: mock.Mock(side_effect=Exception("Boom"))):
+        result_payload, operation_report = decrypt_payload_from_cryptainer(unreachable_cryptainer)
+    assert result_payload == payload
+    _check_operation_report_entry(
+        operation_report=operation_report,
+        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+        entry_criticity=DecryptionErrorCriticity.WARNING,
+        entry_msg_match="failed decrypting key",
+        exception_class=Exception,
+    )
+
+    # A missing authenticator keystore, or a local trustee failing with an OSError, is reported as well
+    missing_keystore_cryptainer = copy.deepcopy(cryptainer)
+    missing_keystore_cryptainer["payload_cipher_layers"][0]["key_cipher_layers"][0]["key_shared_secret_shards"][0][
+        "key_cipher_layers"][0]["key_cipher_trustee"] = dict(trustee_type="authenticator", keystore_uid=generate_uuid0())
+    result_payload, operation_report = decrypt_payload_from_cryptainer(missing_keystore_cryptainer)
+    assert result_payload == payload
+    _check_operation_report_entry(
+        operation_report=operation_report,
+        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+        entry_criticity=DecryptionErrorCriticity.WARNING,
+        entry_msg_match="Trustee key storage not found (authenticator@",
+        exception_class=KeystoreDoesNotExist,
+    )
+
+    original_decrypt_with_private_key = TrusteeApi.decrypt_with_private_key
+    for exception, expected_message in [
+        (OSError("Disk unplugged"), "Trustee local_keyfactory failed decrypting key"),
+        (AuthorizationError("Not yet approved"), "Decryption not authorized by trustee local_keyfactory"),
+    ]:
+        call_count = 0
+
+        def _decrypt_with_private_key_failing_first(self, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise exception
+            return original_decrypt_with_private_key(self, **kwargs)
+
+        with patch.object(TrusteeApi, "decrypt_with_private_key", _decrypt_with_private_key_failing_first):
+            result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer)
+        assert result_payload == payload
+        _check_operation_report_entry(
+            operation_report=operation_report,
+            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+            entry_criticity=DecryptionErrorCriticity.WARNING,
+            entry_msg_match=expected_message,
+            exception_class=type(exception),
+        )
+
+
+def test_cryptainer_decryption_with_unavailable_signature_trustees():
+    payload = b"some secret payload"
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=payload,
+        cryptoconf=_get_one_of_two_shards_cryptoconf(signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER),
+        cryptainer_metadata=None,
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+    )
+    result_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer)
+    assert result_payload == payload
+    assert not operation_report.has_errors()
+
+    unreachable_url = "http://127.0.0.1:9/"
+    for signature_trustee, expected_exception_class in [
+        (dict(trustee_type="authenticator", keystore_uid=generate_uuid0()), KeystoreDoesNotExist),
+        (dict(trustee_type="jsonrpc_api", jsonrpc_url=unreachable_url), TransportError),
+    ]:
+        altered_cryptainer = copy.deepcopy(cryptainer)
+        altered_cryptainer["payload_plaintext_signatures"][0]["payload_signature_trustee"] = signature_trustee
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as requests_mock:
+            requests_mock.add(responses.POST, unreachable_url, body=requests.exceptions.ConnectionError("Unreachable"))
+            result_payload, operation_report = decrypt_payload_from_cryptainer(altered_cryptainer)
+        assert result_payload == payload  # Decrypted, the signature failure being reported
+        _check_operation_report_entry(
+            operation_report=operation_report,
+            entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+            entry_criticity=DecryptionErrorCriticity.WARNING,
+            entry_msg_match="Public signature key DSA_DSS/%s not obtained from trustee" % cryptainer["keychain_uid"],
+            exception_class=expected_exception_class,
+        )
 
 
 def test_cryptainer_decryption_rare_cipher_errors(tmp_path):
@@ -1644,7 +1779,7 @@ def test_cryptainer_decryption_rare_cipher_errors(tmp_path):
     # Encrypt payload into cryptainer
     payload = b"sdfsfsdfsdf"
 
-    cryptainer_original = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer_original = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=cryptoconf, cryptainer_metadata=None
     )
     pprint(cryptainer_original)
@@ -1820,7 +1955,7 @@ def _patch_trustee_decryption_results(forged_results: dict):
 
 def test_cryptainer_decryption_with_forged_decrypted_structures():
     payload = b"some secret payload"
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
 
@@ -1896,7 +2031,7 @@ def test_cryptainer_decryption_errors_never_disclose_decrypted_key_material():
             )
         ]
     )
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"some secret payload", cryptoconf=one_shard_cryptoconf, cryptainer_metadata=None
     )
     secret_key = bytes(range(0xA0, 0xC0))
@@ -1951,7 +2086,7 @@ def _forge_shard_index(shard_index_json: bytes):
 @pytest.mark.parametrize("shard_index_json", [b"-1", b"0", b"31", b"true", str(2**200).encode("ascii"), b"1.0"])
 def test_cryptainer_decryption_with_forged_shard_index(shard_index_json):
     payload = b"some secret payload"
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
 
@@ -1990,7 +2125,7 @@ def test_cryptainer_decryption_with_forged_shard_index(shard_index_json):
 
 def test_cryptainer_decryption_with_duplicate_shard_indices():
     payload = b"some secret payload"
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
     first_key_struct_bytes = None
@@ -2305,7 +2440,7 @@ def test_cryptainer_validation_of_readable_key_cipherdicts():
 
 
 def test_gather_decryptable_symkeys_with_malformed_shared_secret():
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"abc", cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
     malformed_cryptainer = copy.deepcopy(cryptainer)
@@ -2864,7 +2999,7 @@ def test_cryptainer_storage_and_executor(tmp_path, capsys):
     assert storage._cryptainer_dir.joinpath("empty.txt.crypt.json.payload").is_file()
     assert len(list(storage._cryptainer_dir.iterdir())) == 6  # 2 files per cryptainer, including the pending cryptainer
 
-    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=cryptainer_dir, offload_payload_ciphertext=False
     )
     storage.enqueue_file_for_encryption("newfile.bmp", b"stuffs", cryptainer_metadata=None)
@@ -2887,7 +3022,7 @@ def test_cryptainer_storage_and_executor(tmp_path, capsys):
 
     # We continue test with a randomly configured storage
     offload_payload_ciphertext = random_bool()
-    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         offload_payload_ciphertext=offload_payload_ciphertext,
@@ -2923,7 +3058,7 @@ def test_cryptainer_storage_and_executor(tmp_path, capsys):
     assert storage.get_cryptainer_count() == 1  # Remaining offloaded data file is ignored
 
     offload_payload_ciphertext1 = random_bool()
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         offload_payload_ciphertext=offload_payload_ciphertext1,
@@ -2953,7 +3088,7 @@ def test_cryptainer_storage_purge_by_max_count(tmp_path):
     cryptainer_dir = tmp_path
 
     offload_payload_ciphertext = random_bool()
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         max_cryptainer_count=3,
@@ -2982,7 +3117,7 @@ def test_cryptainer_storage_purge_by_max_count(tmp_path):
     time.sleep(0.2)  # Leave delay, else if files have exactly same timestamp, it's the filename that matters
 
     offload_payload_ciphertext2 = random_bool()
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         max_cryptainer_count=4,
@@ -3051,7 +3186,7 @@ def test_cryptainer_storage_purge_by_age(tmp_path):
     (cryptainer_dir / "20301021_222711_oldfile.dat.crypt").touch()
 
     offload_payload_ciphertext = random_bool()
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         max_cryptainer_age=timedelta(days=2),
@@ -3109,7 +3244,7 @@ def test_cryptainer_storage_purge_by_quota(tmp_path):
     cryptainer_dir = tmp_path
 
     offload_payload_ciphertext = random_bool()
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         max_cryptainer_quota=8000,  # Beware of overhead of encryption and json structs!
@@ -3204,7 +3339,7 @@ def test_cryptainer_storage_purge_parameter_combinations(tmp_path):
     for max_cryptainer_count, max_cryptainer_quota, max_cryptainer_age in params_sets:
         offload_payload_ciphertext = random_bool()
 
-        storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+        storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
             default_cryptoconf=SIMPLE_CRYPTOCONF,
             cryptainer_dir=cryptainer_dir,
             max_cryptainer_count=max_cryptainer_count,
@@ -3233,7 +3368,7 @@ def test_cryptainer_storage_purge_parameter_combinations(tmp_path):
 
     # Special case of "everything restricted"
 
-    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    storage = FakeTestCryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_dir=cryptainer_dir,
         max_cryptainer_count=0,
@@ -3360,7 +3495,7 @@ def test_get_cryptoconf_summary():
             """
     )  # Ending by newline!
 
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
     )
     summary2 = get_cryptoconf_summary(cryptainer)
@@ -3423,7 +3558,7 @@ def test_get_cryptoconf_summary():
     with patch("wacryptolib.cryptainer._encryptor.FlightboxUtilitiesImpl._fetch_asymmetric_key_pem_from_trustee",
         return_value=_public_key
     ) as mock_method:
-        cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+        cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
             payload=payload, cryptoconf=CONF_WITH_TRUSTEE, cryptainer_metadata=None
         )
         summary2 = get_cryptoconf_summary(cryptainer)
@@ -3745,7 +3880,7 @@ def _generate_corrupted_cryptainers(cryptoconf, include_extended_checks, is_comp
 
 
 def _get_simple_shamir_cryptainer_and_shared_secret():
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"stuffs", cryptoconf=SIMPLE_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
     cryptainer = copy.deepcopy(cryptainer)  # Plain dict, so that tests can corrupt it (validated tokens must not be mutated)
@@ -3859,7 +3994,7 @@ def test_cryptainer_validation_errors_dont_include_payload_ciphertext():
 
 def test_cryptainer_validation_error_messages_are_bounded():
     big_value = "y" * 1_000_000  # Validators would dump it in their raw error messages
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"x" * 1_000_000, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata={"big": big_value}
     )
     cryptainer = copy.deepcopy(cryptainer)  # Plain dict, validated tokens must not be mutated
@@ -3957,7 +4092,7 @@ def test_python_schema_error_summary_keeps_deepest_cause_in_deeply_nested_schema
 
 
 def test_cryptainer_validation_error_messages_keep_deep_causes():
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"abc", cryptoconf=COMPLEX_SHAMIR_CRYPTOCONF, cryptainer_metadata=None
     )
     cryptainer = copy.deepcopy(cryptainer)  # Plain dict, validated tokens must not be mutated
@@ -4004,13 +4139,13 @@ def test_metadata_with_extjson_keyword_map_is_refused_upfront(key_ciphertext_for
         ({"a": {"b": {"$date": "x"}}}, "cryptainer_metadata.a.b"),
     ]:
         with pytest.raises(SchemaValidationError, match=r"Extended JSON keyword map \('\$\w+'\) at %s$" % re.escape(location)):
-            encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+            encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
                 payload=b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=metadata,
                 key_ciphertext_format=key_ciphertext_format,
             )
     # Keywords in larger maps, or as values, are plain data, and round-trip
     metadata = {"$uuid": "zz", "other": "$date", "nested": [{"$binary": 1, "x": None}]}
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=metadata,
         key_ciphertext_format=key_ciphertext_format,
     )
@@ -4681,7 +4816,7 @@ def test_load_legacy_canonical_extjson_cryptainer(tmp_path):
     from wacryptolib.utilities import convert_to_extjson, convert_from_extjson, dump_to_json_file, load_from_json_file
     
     # Create a cryptainer
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"test data", 
         cryptoconf=SIMPLE_CRYPTOCONF, 
         cryptainer_metadata=None
@@ -4714,7 +4849,7 @@ def test_save_and_load_relaxed_extjson_cryptainer(tmp_path):
     from wacryptolib.utilities import convert_to_extjson, convert_from_extjson, dump_to_json_file, load_from_json_file
     
     # Create a cryptainer
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"test data", 
         cryptoconf=SIMPLE_CRYPTOCONF, 
         cryptainer_metadata=None
@@ -4945,7 +5080,7 @@ def test_cryptainer_suffix_helpers():
 def test_filesystem_cryptainer_formats_by_filename(tmp_path, cryptainer_filename, expected_format):
     payload = b"abcd" * 100
     cryptoconf = _get_enriched_cryptoconf(SIMPLE_CRYPTOCONF, keychain_uid=None)
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=payload, cryptoconf=cryptoconf, cryptainer_metadata=dict(a=[123])
     )
     ciphertext_value = cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
@@ -4990,7 +5125,7 @@ def test_filesystem_cryptainer_formats_by_filename(tmp_path, cryptainer_filename
 
 
 def test_filesystem_cryptainer_explicit_legacy_path(tmp_path):
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"xyz", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
     )
     cryptainer_filepath = tmp_path / "x.crypt"
@@ -5001,7 +5136,7 @@ def test_filesystem_cryptainer_explicit_legacy_path(tmp_path):
 
 
 def test_filesystem_cryptainer_format_contradicting_its_name(tmp_path):
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"xyz", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
     )
     dump_cryptainer_to_filesystem(tmp_path / "x.crypt.json", cryptainer=cryptainer)
@@ -5132,7 +5267,7 @@ def test_cryptainer_storage_listing_of_mixed_storage(tmp_path):
 
 
 def test_cryptainer_storage_listing_of_suffixes_in_another_letter_case(tmp_path):
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
     )
     dump_cryptainer_to_filesystem(tmp_path / "a.CRYPT.JSON", cryptainer=cryptainer)  # Offloaded payload
@@ -5179,7 +5314,7 @@ def test_cryptainer_storage_listing_of_suffixes_in_another_letter_case(tmp_path)
 
 def test_cryptainer_storage_same_basename_in_two_formats(tmp_path):
     json_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path)
-    cbor_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cbor_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path, cryptainer_file_format=DocumentFormat.CBOR
     )
     json_storage.encrypt_file("a", payload=b"json payload", cryptainer_metadata=None)
@@ -5236,7 +5371,7 @@ def _get_same_basename_warnings(caplog):
 
 def test_cryptainer_storage_warning_on_same_basename_in_another_format(tmp_path, log_records):
     caplog = log_records
-    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
         payload=b"old", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None
     )
     dump_cryptainer_to_filesystem(tmp_path / "video.mp4.crypt", cryptainer=cryptainer)  # Legacy cryptainer
@@ -5263,7 +5398,7 @@ def test_cryptainer_storage_warning_on_same_basename_in_another_format(tmp_path,
     json_snapshot = {name: (tmp_path / name).read_bytes() for name in _get_sorted_filenames(tmp_path)}
 
     # Enqueued encryption into a CBOR storage, next to both the legacy and the JSON cryptainers
-    cbor_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, 
+    cbor_storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL,
         default_cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_dir=tmp_path, cryptainer_file_format=DocumentFormat.CBOR
     )
     caplog.clear()

@@ -18,7 +18,7 @@ from wacryptolib.cryptainer import CryptainerBase, CRYPTAINER_TRUSTEE_TYPES, log
     get_revelation_request_data
 from wacryptolib.cryptainer._validation import KEY_STRUCT_SCHEMA, SHARED_SECRET_SHARD_SCHEMA
 from wacryptolib.exceptions import KeyDoesNotExist, KeyLoadingError, DecryptionError, DecryptionIntegrityError, \
-    KeystoreDoesNotExist, SignatureVerificationError, SchemaValidationError
+    KeystoreDoesNotExist, SignatureVerificationError, SchemaValidationError, FunctionalError, AuthorizationError
 from wacryptolib.jsonrpc_client import JsonRpcProxy, status_slugs_response_error_handler
 from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring, SUPPORTED_SYMMETRIC_KEY_ALGOS, \
     SUPPORTED_ASYMMETRIC_KEY_ALGOS, check_symkey_dict_sanity
@@ -64,6 +64,21 @@ def _describe_value_shape(value) -> str:
         return "%s of length %d" % (type_name, len(value))
     except TypeError:  # E.g. an integer
         return type_name
+
+
+# Errors of a trustee which only lose the cryptainer branches relying on it (e.g. an unreachable or failing server, a
+# missing or unreadable keystore), rather than aborting the whole decryption, since the trustee identity comes from the
+# unauthenticated cryptainer, so a tampered one could otherwise make any cryptainer undecryptable by the tooling.
+_LOCAL_TRUSTEE_FAILURE_ERRORS = (FunctionalError, JSONRPCError, OSError, ValueError)
+
+
+def _get_trustee_failure_errors(trustee: dict) -> tuple:
+    """Return the exception classes which mean that a trustee failed, without aborting the decryption."""
+    if trustee.get("trustee_type") == CRYPTAINER_TRUSTEE_TYPES.JSONRPC_API_TRUSTEE:
+        # Error responses are re-raised client-side as any builtin exception class, or as Exception, the fallback
+        # class of jsonrpc_client.exception_mapper, when their status slugs are unknown
+        return (Exception,)
+    return _LOCAL_TRUSTEE_FAILURE_ERRORS
 
 
 def _check_key_struct_sanity(key_struct):
@@ -978,12 +993,20 @@ class CryptainerDecryptor(CryptainerBase):
             "Attempting actual decryption of key using asymmetric algorithm %s (via trustee)" % cipher_algo
         )
 
+        trustee_failure_errors = _get_trustee_failure_errors(trustee)
+
         try:
             trustee_proxy = get_trustee_proxy(trustee=trustee, keystore_pool=self._keystore_pool)
         except KeystoreDoesNotExist as exc:
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                entry_message="Trustee key storage not found (%s)" % trustee["keystore_uid"],
+                entry_message="Trustee key storage not found (%s)" % trustee_id,
+                entry_exception=exc,
+            )
+        except trustee_failure_errors as exc:
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                entry_message="Trustee unusable (%s)" % trustee_id,
                 entry_exception=exc,
             )
 
@@ -1049,6 +1072,21 @@ class CryptainerDecryptor(CryptainerBase):
                     entry_exception=exc,
                 )
 
+            except AuthorizationError as exc:  # E.g. a trustee waiting for the approval of its owner
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                    entry_message="Decryption not authorized by trustee %s (%s/%s)" % (trustee_id, cipher_algo, keychain_uid),
+                    entry_exception=exc,
+                )
+
+            except trustee_failure_errors as exc:  # E.g. an unreachable server, only this branch is lost
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                    entry_message="Trustee %s failed decrypting key with asymmetric algorithm %s"
+                    % (trustee_id, cipher_algo),
+                    entry_exception=exc,
+                )
+
         return key_bytes
 
     def _verify_payload_signature(
@@ -1067,15 +1105,24 @@ class CryptainerDecryptor(CryptainerBase):
         payload_hash_algo = cryptoconf["payload_digest_algo"]
         payload_signature_algo = cryptoconf["payload_signature_algo"]
         keychain_uid = cryptoconf.get("keychain_uid") or default_keychain_uid
-        trustee_proxy = get_trustee_proxy(
-            trustee=cryptoconf["payload_signature_trustee"], keystore_pool=self._keystore_pool
-        )
+        trustee = cryptoconf["payload_signature_trustee"]
         try:
+            trustee_proxy = get_trustee_proxy(trustee=trustee, keystore_pool=self._keystore_pool)
             public_key_pem = trustee_proxy.fetch_public_key(
                 keychain_uid=keychain_uid, key_algo=payload_signature_algo, must_exist=True
             )
         except KeyDoesNotExist as exc:
             message = "Public signature key %s/%s not found" % (payload_signature_algo, keychain_uid)
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.SIGNATURE_ERROR,
+                entry_message=message,
+                entry_exception=exc,
+            )
+            return
+        except _get_trustee_failure_errors(trustee) as exc:  # E.g. a missing keystore or an unreachable server
+            message = "Public signature key %s/%s not obtained from trustee %s" % (
+                payload_signature_algo, keychain_uid, get_trustee_id(trustee)
+            )
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SIGNATURE_ERROR,
                 entry_message=message,

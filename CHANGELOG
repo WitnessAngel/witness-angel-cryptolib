@@ -273,6 +273,15 @@ Development
   quote their content: their message only gives the structure, the parser error class or the type and length of the
   value, and they have no chained exception, since parser and schema messages leaked key bytes into operation reports,
   logs and the output of `cryptainer decrypt`
+* Decryption only gives up the cryptainer branches of a trustee which fails, instead of aborting: an unreachable or
+  failing JSON-RPC trustee (any error, remote errors being re-raised as builtin exceptions), and a local or authenticator
+  trustee raising a `FunctionalError`, `OSError` or `ValueError` (e.g. a missing keystore), are reported as
+  ASYMMETRIC_DECRYPTION_ERROR entries, so the other shards of a shared secret are still tried; likewise, a signature
+  trustee whose keystore is missing or whose server is unreachable gives a SIGNATURE_ERROR entry instead of an
+  exception raised after the payload was decrypted
+* `TrusteeApi.decrypt_with_private_key()` now calls `_check_keypair_authorization()` before loading the private key,
+  like `request_decryption_authorization()`, so that subclasses gating decryption there are no longer bypassed; the
+  decryptor reports the `AuthorizationError` as an ASYMMETRIC_DECRYPTION_ERROR entry
 
 
 Version 0.12

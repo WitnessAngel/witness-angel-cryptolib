@@ -225,9 +225,13 @@ class TrusteeApi:  # TODO rename this?
         Return the message (probably a symmetric key) decrypted with the corresponding key,
         as bytestring. Here again passphrases and cryptainer_metadata can be provided.
 
-        Raises if key existence, authorization or passphrase errors occur.
+        Raises if key existence, authorization (AuthorizationError, see `_check_keypair_authorization()`) or
+        passphrase errors occur.
         """
         cipher_algo = _normalize_algo(cipher_algo, SUPPORTED_ASYMMETRIC_CIPHER_ALGOS)
+
+        # Same gate as request_decryption_authorization(), checked before any private key is loaded
+        self._check_keypair_authorization(keychain_uid=keychain_uid, key_algo=cipher_algo)
 
         logger.debug(
             "Trustee proxy: decrypting cipherdict with private key %s/%s (%d passphrases submitted)",

@@ -464,6 +464,8 @@ wolfSSL need under MinGW. The interop tests then run with the Windows Python, `W
 CMake options: `WA_CRYPTO_BACKEND` (`MBEDTLS` or `WOLFCRYPT`, required), `WA_DOCUMENT_FORMATS` (`JSON;CBOR`,
 `JSON` or `CBOR`), `WA_ENABLE_SANITIZERS` (ASan/UBSan), `WA_BUILD_TOOLS` (CLI and test driver, ON),
 `WA_BUILD_FUZZERS` (Clang, libFuzzer), `WA_LIBRARY_ONLY` (cross-compilation checks), `WA_USE_SYSTEM_CRYPTO_LIBRARIES`.
+The test driver encrypts with a predictable generator by default (CLI specification section 4.5), so it is a test
+target: it is only built when `BUILD_TESTING` is ON too (the CTest default), and has no install rule.
 
 CMake generates `wa_flightbox/wa_flightbox_version.h` from `include/wa_flightbox/wa_flightbox_version.h.in` and the
 project version, into the `wa_flightbox_generated_include` directory of the build tree, a public include directory

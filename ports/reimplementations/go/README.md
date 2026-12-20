@@ -63,7 +63,7 @@ supported API: the `internal/` packages can't be imported from outside the modul
 | `internal/hosttools` | What the two commands and `flightbox.EncryptToFiles` share: the encryption of a reader into output files or into a flightbox file, file reading, exclusive and temporary output files, the renaming without replacement, file naming, argument parsing |
 | `internal/testsupport` | The splitmix64 generator and the clock of the test drivers, and the loaders of the shared test vectors |
 | `cmd/wa_flightbox_encrypt_file_cli` | Encrypts a file, with the arguments and outputs of the C and Rust tools |
-| `cmd/wa_flightbox_test_driver` | The test driver of the interoperability tests |
+| `cmd/wa_flightbox_test_driver` | The test driver of the interoperability tests, built with the `wa_test_driver` tag only |
 
 The tests read the JSON vectors of [`../rust/test_vectors/`](../rust/test_vectors) in place, so the three
 implementations are tested against the same bytes.
@@ -401,11 +401,14 @@ Requirements: Go 1.26 or later, nothing else. The race detector needs cgo and a 
 
 ```sh
 cd ports/reimplementations/go
-gofmt -l . && go vet ./...
+gofmt -l . && go vet -tags wa_test_driver ./...
 go test ./...                       # the example above included
 GOARCH=386 go test ./...            # 32-bit int, on amd64 Linux or Windows
-go build -o build/host/ ./cmd/...   # the two host tools
+go build -tags wa_test_driver -o build/host/ ./cmd/...   # the two host tools
 ```
+
+The test driver encrypts with a predictable generator by default (CLI specification section 4.5), so it is only built
+with the `wa_test_driver` tag: without it, `go build ./cmd/...` and `go install ./cmd/...` give the CLI alone.
 
 Cross-compiling needs no C toolchain:
 

@@ -52,10 +52,12 @@ use wa_flightbox::{
     CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, FinishedCryptainer,
     OutputSink, Value, decode_document_from_cbor, internals, write_document,
 };
-use wa_flightbox_backend_conformance::test_support::{DeterministicHooks, ReplayedRandomHooks};
+// Bytes from hexadecimal digits of any case (`None` for anything else), and lowercase digits of bytes
+use wa_flightbox_backend_conformance::test_support::{
+    DeterministicHooks, ReplayedRandomHooks, encode_hex, try_decode_hex as decode_hex,
+};
 use wa_flightbox_host_tools::{
-    HostPlatformHooks, ToolBackend, command_line_arguments, decode_hex, encode_hex, open_output_file,
-    parse_document_format, read_file,
+    HostPlatformHooks, ToolBackend, command_line_arguments, open_output_file, parse_document_format, read_file,
 };
 
 const SYMKEY_KEY_SIZE: usize = 32;

@@ -79,15 +79,16 @@ cargo fmt --all --check
 # No public item keeps a name retired by the API unification of the flightbox implementations
 "$PYTHON" "$REPOSITORY_DIR/scripts/flightbox/check_retired_api_names.py" --tree rust
 (cd fuzz && cargo fmt --check)
-CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo clippy --all-targets -- -D warnings
+# The test driver of the host tools is only built with their test-driver feature
+CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo clippy --all-targets --features wa_flightbox_host_tools/test-driver -- -D warnings
 CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 # RUSTCRYPTO BACKEND #
 
 log_step "rustcrypto: RustCrypto backend, JSON and CBOR"
 CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo test
-# The host tools themselves, which the tests of their crate do not link
-CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo build
+# The host tools themselves, which the tests of their crate do not link, the test driver included
+CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo build --features wa_flightbox_host_tools/test-driver
 # The core crate alone has no dependency but zeroize, and builds without any document format: it then refuses
 # every cryptainer creation
 CARGO_TARGET_DIR="$BUILD_ROOT/rustcrypto" cargo build -p wa_flightbox --no-default-features
@@ -121,11 +122,11 @@ for document_format in cbor json; do
     fi
     log_step "$build_name: RustCrypto backend, $document_format only"
     CARGO_TARGET_DIR="$BUILD_ROOT/$build_name" cargo test --no-default-features \
-        --features "$feature,backend-rustcrypto"
+        --features "$feature,backend-rustcrypto,test-driver"
     CARGO_TARGET_DIR="$BUILD_ROOT/$build_name" cargo build --no-default-features \
-        --features "$feature,backend-rustcrypto"
+        --features "$feature,backend-rustcrypto,test-driver"
     CARGO_TARGET_DIR="$BUILD_ROOT/$build_name" cargo clippy --all-targets --no-default-features \
-        --features "$feature,backend-rustcrypto" -- -D warnings
+        --features "$feature,backend-rustcrypto,test-driver" -- -D warnings
     driver="$BUILD_ROOT/$build_name/debug/wa_flightbox_test_driver"
     # The check itself is checked: the enabled writer must be found by the same search
     if ! nm -C "$driver" | grep -F "wa_flightbox::encoding::$enabled_module::" >/dev/null; then
@@ -181,7 +182,7 @@ if [ -z "$WOLFSSL_SOURCE_DIR" ]; then
     skip_step "wolfCrypt backend: no wolfSSL sources (WA_WOLFSSL_SOURCE_DIR unset and WA_NO_FETCH=1)"
 else
     export WA_WOLFSSL_SOURCE_DIR="$WOLFSSL_SOURCE_DIR"
-    WOLFCRYPT_FEATURES=(--no-default-features --features "backend-wolfcrypt,extended-json,wa-cbor")
+    WOLFCRYPT_FEATURES=(--no-default-features --features "backend-wolfcrypt,extended-json,wa-cbor,test-driver")
     CARGO_TARGET_DIR="$BUILD_ROOT/wolfcrypt" cargo test -p wa_flightbox_backend_wolfcrypt
     CARGO_TARGET_DIR="$BUILD_ROOT/wolfcrypt" cargo test -p wa_flightbox_host_tools "${WOLFCRYPT_FEATURES[@]}"
     CARGO_TARGET_DIR="$BUILD_ROOT/wolfcrypt" cargo build -p wa_flightbox_host_tools "${WOLFCRYPT_FEATURES[@]}"

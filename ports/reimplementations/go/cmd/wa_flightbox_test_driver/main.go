@@ -2,6 +2,11 @@
 // SPDX-FileCopyrightText: Copyright Prolifik SARL
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+// The driver encrypts with a predictable generator by default, so it is left out of builds and installs unless the
+// wa_test_driver tag is given: go build -tags wa_test_driver ./cmd/...
+
+//go:build wa_test_driver
+
 // Command wa_flightbox_test_driver exposes the primitives, the codecs, profile loading and deterministic cryptainer
 // creation to the interoperability suite (ports/reimplementations/c-language/tests/interop), with the protocol of the C
 // test driver of the same name: each subcommand runs one library function on hex arguments (or @FILE for the raw

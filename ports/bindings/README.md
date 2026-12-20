@@ -98,7 +98,7 @@ and `payload_ciphertext_base64` are those of the equivalent offloaded WA-CBOR cr
 the chunks.
 
 To regenerate them, from the repository root, after building the Rust host tools
-(`cargo build -p wa_flightbox_host_tools` in `ports/reimplementations/rust`), with wacryptolib importable:
+(`cargo build -p wa_flightbox_host_tools --features test-driver` in `ports/reimplementations/rust`), with wacryptolib importable:
 
 ```
 PYTHONPATH=src python ports/bindings/golden_parity_cases/generate_golden_parity_cases.py

@@ -21,15 +21,29 @@ backend-wolfcrypt = ["dep:wa_flightbox_backend_wolfcrypt"]
 # At least one document format
 extended-json = ["wa_flightbox/extended-json"]
 wa-cbor = ["wa_flightbox/wa-cbor"]
+# The deterministic test driver of the interoperability tests (CLI specification section 4), which encrypts with a
+# predictable generator: off by default, so that `cargo install` and release builds only give the encryption CLI
+test-driver = ["dep:wa_flightbox_backend_conformance"]
 
 [dependencies]
 wa_flightbox.workspace = true
 wa_flightbox_backend_rustcrypto = { workspace = true, optional = true }
 wa_flightbox_backend_wolfcrypt = { workspace = true, optional = true }
 # The deterministic and replayed hooks of the test driver
-wa_flightbox_backend_conformance.workspace = true
+wa_flightbox_backend_conformance = { workspace = true, optional = true }
 getrandom = "0.4"
 same-file = "1"
+
+[dev-dependencies]
+# The shared device profile samples
+wa_flightbox_backend_conformance.workspace = true
+
+[[bin]]
+name = "wa_flightbox_encrypt_file_cli"
+
+[[bin]]
+name = "wa_flightbox_test_driver"
+required-features = ["test-driver"]
 
 [lints]
 workspace = true

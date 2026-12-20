@@ -13,7 +13,7 @@
 #   5. the Gradle checks of the JVM modules: the wrapper's tests on JDK 11, on JDK 25, under -Xcheck:jni and against
 #      the release library, the Kotlin check, and the host tools (installDist, and their tests on JDK 11); the tests
 #      write the cryptainers they make with OS randomness into <build root>/binding_outputs;
-#   6. the Rust host tools (cargo build -p wa_flightbox_host_tools), into <build root>/native_rust.
+#   6. the Rust host tools (cargo build -p wa_flightbox_host_tools --features test-driver), into <build root>/native_rust.
 # The list of the interop builds is then written to <build root>/interop_build_dirs.txt: the Java host tools, the
 # Rust host tools, and the C builds of WA_C_BUILD_ROOT that exist, so that parity is checked between them:
 #   WA_FLIGHTBOX_C_BUILD_DIR=<its content> pytest ports/reimplementations/c-language/tests/interop
@@ -149,7 +149,7 @@ done
 
 log_step "Rust host tools (wa_flightbox_host_tools), for the parity tests"
 (cd "$REPOSITORY_DIR/ports/reimplementations/rust" &&
-    CARGO_TARGET_DIR="$(native_path "$RUST_HOST_TOOLS_TARGET_DIR")" cargo build --locked -p wa_flightbox_host_tools)
+    CARGO_TARGET_DIR="$(native_path "$RUST_HOST_TOOLS_TARGET_DIR")" cargo build --locked -p wa_flightbox_host_tools --features test-driver)
 
 log_step "Java bindings built and tested"
 if [ "${#SKIPPED_STEPS[@]}" -ne 0 ]; then

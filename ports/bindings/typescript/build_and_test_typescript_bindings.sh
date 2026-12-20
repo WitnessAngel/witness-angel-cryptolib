@@ -274,7 +274,7 @@ BINDING_OUTPUTS_DIR="$BUILD_ROOT/binding_outputs"
 # 2. NATIVE RUST HOST TOOLS #
 
 build_native_host_tools() {
-    (cd "$RUST_DIR" && CARGO_TARGET_DIR="$BUILD_ROOT/native_rust" cargo build --locked -j "$JOBS" -p wa_flightbox_host_tools)
+    (cd "$RUST_DIR" && CARGO_TARGET_DIR="$BUILD_ROOT/native_rust" cargo build --locked -j "$JOBS" -p wa_flightbox_host_tools --features test-driver)
 }
 NATIVE_TOOLS_BUILT=0
 if [ "$BUILD_ONLY" = "0" ] && run_step "Native Rust host tools" build_native_host_tools; then
@@ -636,7 +636,7 @@ fi
 wasi_host_tools() {
     rustup target add --toolchain 1.96.1 wasm32-wasip1 &&
         (cd "$RUST_DIR" && CARGO_TARGET_DIR="$BUILD_ROOT/wasi_rust" cargo build --locked --release -j "$JOBS" \
-            -p wa_flightbox_host_tools --target wasm32-wasip1) || return 1
+            -p wa_flightbox_host_tools --features test-driver --target wasm32-wasip1) || return 1
     rm -rf "$WASI_TOOLS_DIR"
     mkdir -p "$WASI_TOOLS_DIR"
     local tool

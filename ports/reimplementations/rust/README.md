@@ -39,7 +39,7 @@ A cargo workspace. File and item names follow those of the C library, so that bo
 | `wa_flightbox_backend_rustcrypto` | Default crypto backend, pure Rust: `no_std`, `#![forbid(unsafe_code)]` |
 | `wa_flightbox_backend_wolfcrypt` | wolfCrypt 5.8 backend through FFI bindings, `unsafe` confined to one module |
 | `wa_flightbox_backend_conformance` | The acceptance tests of a backend, generic over the trait, and test helpers |
-| `wa_flightbox_host_tools` | `wa_flightbox_encrypt_file_cli` and `wa_flightbox_test_driver`, with the arguments and outputs of the C tools |
+| `wa_flightbox_host_tools` | `wa_flightbox_encrypt_file_cli` and `wa_flightbox_test_driver` (the latter with the `test-driver` feature only), with the arguments and outputs of the C tools |
 | `wa_flightbox_footprint_probe` | A bare-metal static library calling the whole API, for cross-builds and code sizes |
 | `fuzz/` | `cargo-fuzz` targets (its own workspace, nightly toolchain) |
 | `test_vectors/` | Expected values as JSON files, generated from wacryptolib and pycryptodome by `generate_rust_test_vectors.py`; `tests/test_rust_flightbox_test_vectors.py` checks that they are up to date |
@@ -390,10 +390,14 @@ tree and drive any mix of C and Rust builds:
 
 ```sh
 tox -e rust_flightbox
-# or, by hand:
+# or, by hand, after cargo build --features wa_flightbox_host_tools/test-driver:
 WA_FLIGHTBOX_C_BUILD_DIR=ports/reimplementations/rust/target/debug \
     pytest ports/reimplementations/c-language/tests/interop
 ```
+
+The test driver encrypts with a predictable generator by default (CLI specification section 4.5), so it is only built
+with the non-default `test-driver` feature of `wa_flightbox_host_tools`: plain builds and `cargo install` give the
+CLI alone.
 
 The script needs, beyond Rust: libclang and a C compiler (wolfCrypt backend), `arm-none-eabi` binutils (code
 sizes), a nightly toolchain with `cargo-fuzz`, and `cargo-deny`. It skips, with a message, the steps whose tool
@@ -401,7 +405,7 @@ is missing, unless `WA_REQUIRE_ALL_STEPS=1`. When the C builds of `tox -e c_flig
 interoperability run, which then compares Rust and C outputs.
 
 The host tools also build for `wasm32-wasip1` (`cargo build --release --target wasm32-wasip1 -p
-wa_flightbox_host_tools`), where their `build-info` reports `"target_architecture": "wasm32"`. The TypeScript
+wa_flightbox_host_tools --features test-driver`), where their `build-info` reports `"target_architecture": "wasm32"`. The TypeScript
 bindings (`ports/bindings/typescript/`, `tox -e typescript_flightbox`) run that build under Node.js's WASI, through the
 launchers of `ports/bindings/typescript/interop/`, together with a native build in the interoperability tests. This puts
 the 32-bit code paths of the RustCrypto backend through the suite. Under WASI, the check that an output is not an

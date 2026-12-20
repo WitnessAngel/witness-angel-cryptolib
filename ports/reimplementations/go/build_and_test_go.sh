@@ -118,7 +118,8 @@ if [ -n "$unformatted_files" ]; then
     echo "$unformatted_files" >&2
     exit 1
 fi
-go vet ./...
+# The test driver only builds with the wa_test_driver tag
+go vet -tags wa_test_driver ./...
 bash ./check_dependency_allowlist.sh
 go mod verify
 
@@ -220,7 +221,8 @@ done
 HOST_TOOLS_DIR="$BUILD_ROOT/host"
 rm -rf "$HOST_TOOLS_DIR"
 mkdir -p "$HOST_TOOLS_DIR"
-CGO_ENABLED=0 go build -trimpath -o "$HOST_TOOLS_DIR/" ./cmd/...
+# The host tools of the interop tests: the CLI, and the test driver
+CGO_ENABLED=0 go build -trimpath -tags wa_test_driver -o "$HOST_TOOLS_DIR/" ./cmd/...
 
 # SAME BYTES ON 32 AND 64 BITS #
 
@@ -232,8 +234,8 @@ elif [ "$CAN_RUN_386" = "1" ]; then
     rm -rf "$parity_dir"
     mkdir -p "$parity_dir/profiles"
     for goarch in 386 amd64; do
-        CGO_ENABLED=0 GOOS="$HOST_GOOS" GOARCH="$goarch" go build -trimpath -o "$parity_dir/$goarch/" \
-            ./cmd/wa_flightbox_test_driver
+        CGO_ENABLED=0 GOOS="$HOST_GOOS" GOARCH="$goarch" go build -trimpath -tags wa_test_driver \
+            -o "$parity_dir/$goarch/" ./cmd/wa_flightbox_test_driver
     done
     "$PYTHON" -I - "$(native_path "$SOURCE_DIR/../rust/test_vectors/device_profile_samples.json")" \
         "$(native_path "$parity_dir/profiles")" <<'EOF'

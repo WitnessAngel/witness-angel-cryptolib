@@ -263,7 +263,7 @@ run_decryption_check() {
     local rust_cli="${WA_RUST_ENCRYPT_FILE_CLI:-}"
     if [ -z "$rust_cli" ]; then
         (cd "$REPOSITORY_DIR/ports/reimplementations/rust" && CARGO_TARGET_DIR="$BUILD_ROOT/native_rust" \
-            cargo build --locked -p wa_flightbox_host_tools) || return 1
+            cargo build --locked -p wa_flightbox_host_tools --features test-driver) || return 1
         rust_cli="$BUILD_ROOT/native_rust/debug/wa_flightbox_encrypt_file_cli"
     fi
     (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \

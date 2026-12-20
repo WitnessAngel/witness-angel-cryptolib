@@ -8,9 +8,10 @@ corpus helpers.
 
 They drive the test driver (wa_flightbox_test_driver) and the CLI (wa_flightbox_encrypt_file_cli) of the builds
 listed in WA_FLIGHTBOX_C_BUILD_DIR, separated by os.pathsep (":" on POSIX): directories holding these two tools,
-that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON, cargo target directories of
-the Rust tools (such as ports/reimplementations/rust/target/debug), output directories of the Go tools (built by
-"go build -o DIR/ ./cmd/..." in ports/reimplementations/go), directories of the wasm32-wasip1 build of the Rust tools
+that is CMake build directories of the C library configured with -DWA_BUILD_TOOLS=ON -DBUILD_TESTING=ON, cargo
+target directories of the Rust tools built with the test-driver feature (such as
+ports/reimplementations/rust/target/debug), output directories of the Go tools (built by
+"go build -tags wa_test_driver -o DIR/ ./cmd/..." in ports/reimplementations/go), directories of the wasm32-wasip1 build of the Rust tools
 beside their Node.js launchers (<tool>.mjs, run by WA_FLIGHTBOX_NODE or "node"), the bin directory of the Java
 host tools (ports/bindings/java/flightbox-host-tools/build/install/flightbox-host-tools/bin, start scripts run by the
 JVM of JAVA_HOME, as <tool>.bat on Windows), or the SwiftPM bin directory of the Swift host tools
@@ -276,8 +277,9 @@ class CBuild:
         if launcher.is_file():
             return [os.environ.get(NODE_ENVIRONMENT_VARIABLE) or "node", "--no-warnings", str(launcher)]
         raise RuntimeError(
-            "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON; Rust: build wa_flightbox_host_tools; Go: "
-            "go build -o DIR/ ./cmd/... in ports/reimplementations/go; Java: gradlew "
+            "%s not found in %s (C: configure with -DWA_BUILD_TOOLS=ON -DBUILD_TESTING=ON; Rust: build "
+            "wa_flightbox_host_tools --features test-driver; Go: go build -tags wa_test_driver -o DIR/ ./cmd/... "
+            "in ports/reimplementations/go; Java: gradlew "
             ":flightbox-host-tools:installDist in ports/bindings/java; Swift: swift build in "
             "ports/bindings/swift/host_tools)"
             % (name, self.build_dir)

@@ -7,7 +7,9 @@
 //! C tools of `ports/reimplementations/c-language/tools`, so that the same interoperability tests drive both:
 //!
 //! - `wa_flightbox_encrypt_file_cli` encrypts a file into a cryptainer with a device profile;
-//! - `wa_flightbox_test_driver` runs one library function per subcommand, and prints a JSON object.
+//! - `wa_flightbox_test_driver` runs one library function per subcommand, and prints a JSON object. It encrypts
+//!   with a predictable generator by default, so it is only built with the `test-driver` feature, which is off by
+//!   default: `cargo build -p wa_flightbox_host_tools --features test-driver` gives both tools.
 //!
 //! The crypto backend is chosen by a cargo feature, `backend-rustcrypto` (default) or `backend-wolfcrypt`, and
 //! the document formats by `extended-json` and `wa-cbor` (both default).
@@ -37,9 +39,6 @@ use wa_flightbox::{
     DocumentFormat, FLIGHTBOX_FILE_SUFFIX, OFFLOADED_PAYLOAD_SUFFIX, OutputSink, PlatformHooks, RandomFailure,
     SinkError, TEMPORARY_FILE_SUFFIX,
 };
-/// Hexadecimal conversions of the test driver: bytes from digits of any case (`None` for anything else), and
-/// lowercase digits of bytes.
-pub use wa_flightbox_backend_conformance::test_support::{encode_hex, try_decode_hex as decode_hex};
 
 /// The crypto backend of this build.
 #[cfg(feature = "backend-rustcrypto")]
@@ -351,6 +350,8 @@ mod tests {
 
     #[test]
     fn formats_and_hex_are_parsed_as_the_c_tools_do() {
+        // The hexadecimal conversions of the test driver
+        use wa_flightbox_backend_conformance::test_support::{encode_hex, try_decode_hex as decode_hex};
         assert_eq!(parse_document_format("JSON"), Some(DocumentFormat::ExtendedJson));
         assert_eq!(parse_document_format("cbor"), Some(DocumentFormat::Cbor));
         assert_eq!(parse_document_format("yaml"), None);

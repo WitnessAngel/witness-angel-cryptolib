@@ -26,7 +26,7 @@ set_property(CACHE WA_CRYPTO_BACKEND PROPERTY STRINGS MBEDTLS WOLFCRYPT)
 set(WA_DOCUMENT_FORMATS "JSON;CBOR" CACHE STRING "Document formats compiled in: JSON, CBOR, or both")
 option(WA_USE_SYSTEM_CRYPTO_LIBRARIES "Use installed Mbed TLS / wolfSSL instead of fetching pinned versions" OFF)
 option(WA_ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-option(WA_BUILD_TOOLS "Build the host command-line tool and test driver" ON)
+option(WA_BUILD_TOOLS "Build the host command-line tool, and the test driver when BUILD_TESTING is ON" ON)
 option(WA_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
 option(WA_LIBRARY_ONLY "Only compile the library (cross-compilation checks: no tests, no tools)" OFF)
 
@@ -240,12 +240,18 @@ if(WA_BUILD_TOOLS)
     add_executable(wa_flightbox_encrypt_file_cli tools/wa_flightbox_encrypt_file_cli.c)
     target_link_libraries(wa_flightbox_encrypt_file_cli PRIVATE wa_host_platform_hooks wa_tool_common wa_flightbox)
 
-    # The driver uses internal functions, and the deterministic hooks of the unit tests
-    add_executable(wa_flightbox_test_driver tools/wa_flightbox_test_driver.c tests/unit/wa_test_support.c)
-    target_include_directories(wa_flightbox_test_driver PRIVATE tests/unit)
-    target_link_libraries(wa_flightbox_test_driver PRIVATE wa_host_platform_hooks wa_tool_common wa_flightbox_internal)
+    set(WA_TOOL_TARGETS wa_host_platform_hooks wa_tool_common wa_flightbox_encrypt_file_cli)
+    # The driver uses internal functions, and the deterministic hooks of the unit tests: it encrypts with a
+    # predictable generator by default, so it is a test target, left out of builds without tests
+    if(BUILD_TESTING)
+        add_executable(wa_flightbox_test_driver tools/wa_flightbox_test_driver.c tests/unit/wa_test_support.c)
+        target_include_directories(wa_flightbox_test_driver PRIVATE tests/unit)
+        target_link_libraries(wa_flightbox_test_driver PRIVATE wa_host_platform_hooks wa_tool_common
+            wa_flightbox_internal)
+        list(APPEND WA_TOOL_TARGETS wa_flightbox_test_driver)
+    endif()
 
-    foreach(tool_target wa_host_platform_hooks wa_tool_common wa_flightbox_encrypt_file_cli wa_flightbox_test_driver)
+    foreach(tool_target IN LISTS WA_TOOL_TARGETS)
         target_compile_options(${tool_target} PRIVATE ${WA_STRICT_WARNING_FLAGS})
         set_target_properties(${tool_target} PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         # Host tools use POSIX file, clock and randomness APIs beyond C99

@@ -463,7 +463,9 @@ wa_flightbox_test_driver SUBCOMMAND ARGUMENTS...
 ```
 
 Each call runs one function of the port and prints one JSON object on stdout. The driver is a test tool. It reaches
-internal functions of the port and a deterministic platform, and MUST NOT be shipped as a production tool.
+internal functions of the port and a deterministic platform, and MUST NOT be shipped as a production tool. So it is
+left out of default builds and installs: C builds it only when `BUILD_TESTING` is ON (with `WA_BUILD_TOOLS`), Rust
+only with the `test-driver` feature of `wa_flightbox_host_tools`, and Go only with the `wa_test_driver` build tag.
 
 ### 4.2 Arguments, output and exit codes
 

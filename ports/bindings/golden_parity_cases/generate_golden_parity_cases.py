@@ -381,7 +381,7 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     driver_path = arguments.driver or get_default_driver_path()
     if not driver_path.is_file():
-        parser.error("no test driver at %s: build wa_flightbox_host_tools, or give --driver" % driver_path)
+        parser.error("no test driver at %s: build wa_flightbox_host_tools --features test-driver, or give --driver" % driver_path)
     cases = generate_cases(driver_path)
     arguments.output.write_text(dump_cases(cases), encoding="utf8", newline="\n")
     print("%d cases written to %s" % (len(cases), arguments.output))

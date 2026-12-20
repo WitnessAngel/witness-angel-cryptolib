@@ -508,7 +508,10 @@ class FlightboxFileStreamWriter:
     """Append-only writer of a flightbox file: label and head at creation (committed to the storage device), one
     chunk per non-empty `write()`, and the tail at `finish()`, before the file is closed.
 
-    It is usable as the output stream of a payload encryption pipeline. It never seeks back."""
+    It is usable as the output stream of a payload encryption pipeline. It never seeks back.
+
+    If the label and the head can't be written and committed, the file is closed and deleted, since it holds no
+    loadable cryptainer; a file which couldn't even be opened is left untouched."""
 
     def __init__(self, filepath, head_bytes: bytes):
         self._stream = open(filepath, "wb")
@@ -517,6 +520,8 @@ class FlightboxFileStreamWriter:
             _commit_to_storage_device(self._stream)
         except BaseException:
             self.close()
+            with suppress(OSError):  # A cleanup failure must not replace the original error
+                Path(filepath).unlink(missing_ok=True)
             raise
 
     @property

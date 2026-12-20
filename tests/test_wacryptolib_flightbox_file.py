@@ -675,6 +675,44 @@ def test_one_call_failed_write(tmp_path):
     assert not (tmp_path / "x.flightbox~").exists()
 
 
+class _StreamWithFailingWrite:
+    def __init__(self, stream):
+        self._stream = stream
+
+    @property
+    def closed(self):
+        return self._stream.closed
+
+    def write(self, data):
+        raise OSError(28, "Disk full")
+
+    def close(self):
+        self._stream.close()
+
+
+def _make_head_write_fail(monkeypatch, failing_call):
+    """Make the writing of the label and the head of flightbox files fail, at their write or at their commit."""
+    if failing_call == "fsync":
+        monkeypatch.setattr(_flightbox_file.os, "fsync", mock.Mock(side_effect=OSError(28, "Disk full")))
+    else:
+        monkeypatch.setattr(
+            _flightbox_file, "open", lambda *args, **kwargs: _StreamWithFailingWrite(open(*args, **kwargs)), raising=False
+        )
+
+
+@pytest.mark.parametrize("failing_call", ["fsync", "write"])
+def test_one_call_failed_head_write(tmp_path, monkeypatch, failing_call):
+    cryptainer = _encrypt_cryptainer(b"x")
+    path = tmp_path / "x.flightbox"
+    path.write_bytes(b"existing")
+    _make_head_write_fail(monkeypatch, failing_call)
+
+    with pytest.raises(OSError, match="Disk full"):
+        write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]  # No orphan temporary file
+    assert path.read_bytes() == b"existing"
+
+
 # --- 3.1: suffix, format value and document reading ---
 
 
@@ -1239,6 +1277,22 @@ def test_pipeline_flightbox_failure_without_recovery(tmp_path, failure):
         pipeline.abort()
     assert pipeline._output_data_stream.closed
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("dump_initial_cryptainer", [True, False])
+@pytest.mark.parametrize("failing_call", ["fsync", "write"])
+def test_pipeline_flightbox_failed_head_write(tmp_path, monkeypatch, failing_call, dump_initial_cryptainer):
+    path = tmp_path / "x.flightbox"
+    path.write_bytes(b"existing")
+    _make_head_write_fail(monkeypatch, failing_call)
+
+    with pytest.raises(OSError, match="Disk full"):
+        _build_flightbox_pipeline(
+            path, keystore_pool=InMemoryKeystorePool(), dump_initial_cryptainer=dump_initial_cryptainer
+        )
+    # Even with a recovery copy asked, since the temporary file holds no loadable cryptainer
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]
+    assert path.read_bytes() == b"existing"
 
 
 def test_pipeline_flightbox_refused_inputs_create_no_file(tmp_path):

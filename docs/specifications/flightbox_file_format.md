@@ -115,7 +115,8 @@ The file MUST be written under its final name followed by `~` (e.g. `video.mp4.f
 name (`video.mp4.flightbox`) only after the commit of the tail. An existing file of the final name is replaced by
 this rename only. When the writing fails or is aborted, no file is left under the final name, and an existing file of
 that name is left untouched; the temporary file is kept, as a loadable unfinished cryptainer, when the caller asked to
-keep a recovery copy, and deleted otherwise.
+keep a recovery copy, and deleted otherwise. A failure before the commit of the head always deletes the temporary file,
+which then holds no loadable cryptainer.
 
 The head SHOULD be encoded before the file is created, so that a cryptainer which cannot be encoded creates no file.
 

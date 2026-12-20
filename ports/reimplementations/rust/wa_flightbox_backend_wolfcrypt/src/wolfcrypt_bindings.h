@@ -9,6 +9,8 @@
 #include "wolfssl/wolfcrypt/settings.h" /* Includes user_settings.h, with WOLFSSL_USER_SETTINGS */
 
 #include "wolfssl/wolfcrypt/aes.h"
+#include "wolfssl/wolfcrypt/error-crypt.h"
+#include "wolfssl/wolfcrypt/wolfmath.h"
 #include "wolfssl/wolfcrypt/chacha.h"
 #include "wolfssl/wolfcrypt/curve25519.h"
 #include "wolfssl/wolfcrypt/hmac.h"
@@ -27,4 +29,10 @@ enum {
     WA_WOLFCRYPT_ML_KEM_768 = WC_ML_KEM_768,
     WA_WOLFCRYPT_RSA_PUBLIC_ENCRYPT = RSA_PUBLIC_ENCRYPT,
     WA_WOLFCRYPT_SP_INT_BITS = SP_INT_BITS
+};
+
+/* Allocation failures, of wolfCrypt and of its big number layer: negative, so of type int, compared with results */
+enum {
+    WA_WOLFCRYPT_MEMORY_E = MEMORY_E,
+    WA_WOLFCRYPT_MP_MEM = MP_MEM
 };

@@ -32,8 +32,14 @@ mod bindings {
 }
 
 /// A wolfCrypt function failed, or was given lengths it cannot take.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct WolfCryptFailure;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WolfCryptFailure {
+    /// Any failure but an allocation failure
+    Failure,
+    /// An allocation failed: `MEMORY_E`, or `MP_MEM` from the big number layer. A failed allocation inside the
+    /// modular exponentiation of RSA comes back as `MP_EXPTMOD_E`, like any other failure of it, hence as `Failure`.
+    OutOfMemory,
+}
 
 type FfiResult<T> = Result<T, WolfCryptFailure>;
 
@@ -46,12 +52,16 @@ pub(crate) const MAXIMUM_RSA_MODULUS_LENGTH: usize = bindings::WA_WOLFCRYPT_SP_I
 const AES_BLOCK_SIZE: usize = 16;
 
 fn check(result: c_int) -> FfiResult<()> {
-    if result == 0 { Ok(()) } else { Err(WolfCryptFailure) }
+    match result {
+        0 => Ok(()),
+        bindings::WA_WOLFCRYPT_MEMORY_E | bindings::WA_WOLFCRYPT_MP_MEM => Err(WolfCryptFailure::OutOfMemory),
+        _ => Err(WolfCryptFailure::Failure),
+    }
 }
 
 /// The length as wolfCrypt takes it. Callers pass chunks of `MAXIMUM_CHUNK_LENGTH` at most.
 fn word32_length(length: usize) -> FfiResult<u32> {
-    u32::try_from(length).map_err(|_| WolfCryptFailure)
+    u32::try_from(length).map_err(|_| WolfCryptFailure::Failure)
 }
 
 /// A wolfCrypt structure in its own heap block, zero-filled at creation and wiped when dropped. The block never
@@ -129,7 +139,7 @@ impl Aes256Context {
         use_counter_mode: bool,
     ) -> FfiResult<()> {
         if input.len() != output.len() || !input.len().is_multiple_of(AES_BLOCK_SIZE) {
-            return Err(WolfCryptFailure);
+            return Err(WolfCryptFailure::Failure);
         }
         if input.is_empty() {
             return Ok(());
@@ -160,7 +170,7 @@ impl Aes256Context {
                 let last_block = output_chunk
                     .rchunks_exact(AES_BLOCK_SIZE)
                     .next()
-                    .ok_or(WolfCryptFailure)?;
+                    .ok_or(WolfCryptFailure::Failure)?;
                 register.copy_from_slice(last_block);
             }
         }
@@ -261,7 +271,7 @@ impl ChaCha20Poly1305Context {
     /// Encrypt `input` into `output`, of the same length, and authenticate the ciphertext.
     pub(crate) fn encrypt(&mut self, input: &[u8], output: &mut [u8]) -> FfiResult<()> {
         if input.len() != output.len() {
-            return Err(WolfCryptFailure);
+            return Err(WolfCryptFailure::Failure);
         }
         for (input_chunk, output_chunk) in input
             .chunks(MAXIMUM_CHUNK_LENGTH)
@@ -424,7 +434,7 @@ pub(crate) fn rsa_compute_public_operation(
         || input.len() != modulus.len()
         || output.len() != modulus.len()
     {
-        return Err(WolfCryptFailure);
+        return Err(WolfCryptFailure::Failure);
     }
     let modulus_length = word32_length(modulus.len())?;
     let public_exponent_length = word32_length(public_exponent.len())?;
@@ -453,7 +463,7 @@ pub(crate) fn rsa_compute_public_operation(
             if i64::from(bindings::wc_RsaEncryptSize(rsa_key.as_ptr())) == i64::from(modulus_length) {
                 Ok(())
             } else {
-                Err(WolfCryptFailure)
+                Err(WolfCryptFailure::Failure)
             }
         })
         .and_then(|()| {
@@ -469,7 +479,7 @@ pub(crate) fn rsa_compute_public_operation(
             if i64::from(written_length) == i64::from(modulus_length) && output_length == modulus_length {
                 Ok(())
             } else {
-                Err(WolfCryptFailure)
+                Err(WolfCryptFailure::Failure)
             }
         })
     };
@@ -517,4 +527,24 @@ pub(crate) fn ml_kem_768_encapsulate_derandomized(
     // SAFETY: the key was initialized by wc_MlKemKey_Init
     unsafe { bindings::wc_MlKemKey_Free(ml_kem_key.as_mut_ptr()) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocation_failures_are_told_apart() {
+        assert_eq!(check(0), Ok(()));
+        assert_eq!(
+            check(bindings::WA_WOLFCRYPT_MEMORY_E),
+            Err(WolfCryptFailure::OutOfMemory)
+        );
+        assert_eq!(check(bindings::WA_WOLFCRYPT_MP_MEM), Err(WolfCryptFailure::OutOfMemory));
+        assert_eq!(check(-1), Err(WolfCryptFailure::Failure));
+        assert_eq!(
+            check(bindings::WA_WOLFCRYPT_MEMORY_E - 1),
+            Err(WolfCryptFailure::Failure)
+        );
+    }
 }

@@ -33,8 +33,13 @@ use zeroize::Zeroize;
 
 use crate::wolfcrypt_ffi::WolfCryptFailure;
 
-fn backend_failure(_failure: WolfCryptFailure) -> Error {
-    Error::new(ErrorKind::CryptoBackendFailure)
+/// A wolfCrypt failure as an error of the library: allocation failures are out-of-memory errors, as in the C
+/// library's adapter.
+fn backend_failure(failure: WolfCryptFailure) -> Error {
+    Error::new(match failure {
+        WolfCryptFailure::Failure => ErrorKind::CryptoBackendFailure,
+        WolfCryptFailure::OutOfMemory => ErrorKind::OutOfMemory,
+    })
 }
 
 fn invalid_argument() -> Error {

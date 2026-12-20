@@ -202,6 +202,10 @@ class OperationReport:
             entry_criticity=DecryptionErrorCriticity.INFO,
         )
 
+    def add_entries_of_report(self, other_report: "OperationReport"):
+        """Append the entries of another report, as they are (with their nesting levels)."""
+        self._entries.extend(other_report.get_all_entries())
+
     def get_all_entries(self):
         return self._entries[:]  # COPY
 

@@ -27,7 +27,7 @@ use wa_flightbox::{
 use wa_flightbox_host_tools::{
     FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_payload_path, command_line_arguments,
     enabled_document_format_names, file_exists, files_are_same, move_file_aside, open_output_file,
-    open_temporary_output_file, parse_document_format, read_file, replace_file,
+    open_temporary_output_file, parse_document_format, read_file, replace_file, sync_directory_of_file,
 };
 
 const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -338,7 +338,8 @@ fn encrypt_payload<S: OutputSink>(
 /// what is at the path of the payload file belongs to the cryptainer being replaced, even when the new one is
 /// inline: it is moved aside first, put back if an output cannot be moved, and deleted once both are. So a failure
 /// leaves the existing files as they were; if they cannot be put back, nothing is deleted and the paths of the
-/// previous and new files are reported. Whether it succeeded.
+/// previous and new files are reported. A directory which cannot be synchronized afterwards is reported too, the
+/// outputs being kept. Whether it succeeded.
 fn commit_outputs(
     arguments: &CliArguments,
     cryptainer_output: &mut CliOutput,
@@ -366,6 +367,14 @@ fn commit_outputs(
             if std::fs::remove_file(&backup_path).is_err() {
                 eprintln!("Warning: cannot delete {backup_path}, the previous version of {payload_path}");
             }
+        }
+        // The files are synchronized already; their creation, renaming and deletion are with their directory
+        if sync_directory_of_file(&cryptainer_output.final_path).is_err() {
+            eprintln!(
+                "Error: cannot synchronize the directory of {}",
+                cryptainer_output.final_path
+            );
+            return false;
         }
         return true;
     }

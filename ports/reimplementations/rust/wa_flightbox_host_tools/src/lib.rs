@@ -155,9 +155,35 @@ pub fn open_temporary_output_file(final_path: &str) -> Option<(File, String)> {
     open_new_sibling_file(final_path, "tmp")
 }
 
-/// Move a complete file to its final path, replacing what is there.
+/// Move a complete file to its final path, replacing what is there. The renaming is made durable by
+/// [`sync_directory_of_file`] on Unix. On Windows, this is the standard library's renaming, without the
+/// write-through flag of `MoveFileExW` that the C and Go tools pass (this crate has no unsafe code, nor a Windows
+/// API dependency): NTFS journals the renaming, but may not have written it when the tool exits.
 pub fn replace_file(source_path: &str, destination_path: &str) -> std::io::Result<()> {
     std::fs::rename(source_path, destination_path)
+}
+
+/// Have the operating system write the directory holding `path` to its storage device, so that the creations,
+/// renamings and deletions of files made in it before survive a power loss (the files themselves are synchronized
+/// by [`FileSink::close`]). On Unix, a file system which cannot synchronize a directory (`EINVAL`) has nothing to
+/// do. Elsewhere, nothing is done: there is no directory to synchronize on Windows (see [`replace_file`]).
+pub fn sync_directory_of_file(path: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let directory_path = std::path::Path::new(path)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        match File::open(directory_path)?.sync_all() {
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+            result => result,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// Move the file at `path` to a new name next to it (`path.old-NNN`), leaving nothing at `path`: the new path, to
@@ -190,8 +216,8 @@ impl FileSink {
     }
 
     /// Write what is still buffered, have the operating system write the file to its storage device, and close
-    /// it: after a success, the content survives a power loss. A renaming of the file made afterwards may not, the
-    /// parent directory not being flushed (unlike the C and Go tools; flightbox CLI specification, section 7).
+    /// it: after a success, the content survives a power loss. Its name in its directory does not, until
+    /// [`sync_directory_of_file`] succeeds after the file is created or renamed.
     pub fn close(self) -> std::io::Result<()> {
         let file = self.writer.into_inner().map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()

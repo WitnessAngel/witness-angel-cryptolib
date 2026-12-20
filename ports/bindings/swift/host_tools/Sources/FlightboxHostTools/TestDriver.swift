@@ -46,8 +46,9 @@ public func runTestDriverCommandLine(_ arguments: [String]?) -> Int32 {
         return exitUsageError
     }
     do {
-        printOutput(try driverBuildInformation())
-        return exitSuccess
+        let information = try driverBuildInformation()
+        // A standard output that cannot be written gives exit 1 without a line, as in the drivers of the other ports
+        return printOutput(information) ? exitSuccess : exitFailure
     } catch {
         printError("Error: cannot read the build information: \(error)")
         return exitFailure

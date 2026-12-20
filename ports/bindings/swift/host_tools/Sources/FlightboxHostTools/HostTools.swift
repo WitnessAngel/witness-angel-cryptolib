@@ -18,10 +18,11 @@ let exitSuccess: Int32 = 0
 let exitFailure: Int32 = 1
 let exitUsageError: Int32 = 2
 
-/// Print a line on the standard output.
-func printOutput(_ line: String, terminator: String = "\n") {
+/// Print a line on the standard output; whether it was written.
+@discardableResult
+func printOutput(_ line: String, terminator: String = "\n") -> Bool {
     var text = line + terminator
-    _ = text.withUTF8 { writeFully(STDOUT_FILENO, UnsafeRawBufferPointer($0)) }
+    return text.withUTF8 { writeFully(STDOUT_FILENO, UnsafeRawBufferPointer($0)) }
 }
 
 /// Print a line on the standard error.

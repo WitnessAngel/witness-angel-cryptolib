@@ -3148,6 +3148,85 @@ def test_cryptainer_decryption_with_passphrases_and_mock_authenticator_from_simp
         )
         assert operation_report.get_error_count() == 1
 
+    # Malformed gateway answers are reported and ignored, instead of escaping as KeyError or TypeError (CPY3-9)
+    def _get_malformed_gateway_answer(mutator):
+        revelation_request_list = _build_fake_gateway_revelation_request_list(revelation_requests_info)
+        return mutator(revelation_request_list)
+
+    def _set_field(container_getter, key, value):
+        def _mutator(revelation_request_list):
+            container_getter(revelation_request_list)[key] = value
+            return revelation_request_list
+        return _mutator
+
+    def _del_field(container_getter, key):
+        def _mutator(revelation_request_list):
+            del container_getter(revelation_request_list)[key]
+            return revelation_request_list
+        return _mutator
+
+    first_request = lambda request_list: request_list[0]  # noqa: E731
+    first_symkey_decryption = lambda request_list: request_list[0]["symkey_decryption_requests"][0]  # noqa: E731
+
+    for mutator, entry_msg_match, exception_class in [
+        (lambda request_list: "garbage", "Malformed revelation request list", None),
+        (lambda request_list: {"a": request_list}, "Malformed revelation request list", None),
+        (lambda request_list: request_list + ["garbage"], "Malformed revelation request from", SchemaValidationError),
+        (_del_field(first_request, "revelation_request_status"), "Malformed revelation request from",
+         SchemaValidationError),
+        (_set_field(first_request, "revelation_response_keychain_uid", "abc"), "Malformed revelation request from",
+         SchemaValidationError),
+        (_set_field(first_request, "revelation_response_key_algo", "AES_CBC"), "Malformed revelation request from",
+         SchemaValidationError),
+        (_set_field(first_request, "symkey_decryption_requests", None), "Malformed revelation request from",
+         SchemaValidationError),
+        (_del_field(first_symkey_decryption, "cryptainer_uid"), "Malformed revelation request from",
+         SchemaValidationError),
+        (_set_field(first_symkey_decryption, "symkey_decryption_response_data", None),
+         "Malformed symkey decryption in a revelation request", SchemaValidationError),
+        (_del_field(first_symkey_decryption, "symkey_decryption_request_data"),
+         "Malformed symkey decryption in a revelation request", SchemaValidationError),
+    ]:
+        with _patched_gateway_revelation_request_list(return_value=_get_malformed_gateway_answer(mutator)):
+            result_payload, operation_report = decrypt_payload_from_cryptainer(
+                cryptainer=cryptainer,
+                keystore_pool=keystore_pool,
+                passphrase_mapper=passphrase_mapper,
+                gateway_urls=gateway_urls,
+                revelation_requestor_uid=revelation_requestor_uid,
+            )
+        assert result_payload == payload  # Through the local trustees
+        _check_operation_report_entry(
+            operation_report=operation_report,
+            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+            entry_criticity=DecryptionErrorCriticity.ERROR,
+            entry_msg_match=entry_msg_match,
+            exception_class=exception_class,
+        )
+        assert operation_report.get_error_count() == 1
+
+    # Error responses of the gateway, re-raised client-side as any builtin exception class, are reported too
+    with mock.patch(
+        "wacryptolib.jsonrpc_client.JsonRpcProxy.list_requestor_revelation_requests",
+        create=True,
+        side_effect=RuntimeError("Some server failure"),
+    ):
+        result_payload, operation_report = decrypt_payload_from_cryptainer(
+            cryptainer=cryptainer,
+            keystore_pool=keystore_pool,
+            passphrase_mapper=passphrase_mapper,
+            gateway_urls=gateway_urls,
+            revelation_requestor_uid=revelation_requestor_uid,
+        )
+    assert result_payload == payload
+    _check_operation_report_entry(
+        operation_report=operation_report,
+        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+        entry_criticity=DecryptionErrorCriticity.WARNING,
+        entry_msg_match="reach remote server",
+        exception_class=RuntimeError,
+    )
+
     # keystore pool without trustee and response keypair
     keystore_pool1 = InMemoryKeystorePool()
     response_keychain_uid = revelation_requests_info[0]["response_keychain_uid"]

@@ -82,6 +82,25 @@ def _get_trustee_failure_errors(trustee: dict) -> tuple:
     return _LOCAL_TRUSTEE_FAILURE_ERRORS
 
 
+# What the decryptor reads in the revelation requests returned by a gateway, which is not trusted to return well-formed
+# answers (other fields are ignored); symkey decryptions are checked once they are known to be DECRYPTED ones of the
+# cryptainer, since the others may lack their response data
+_GATEWAY_REVELATION_REQUEST_SCHEMA = Schema(
+    {
+        "revelation_request_status": str,
+        "revelation_response_keychain_uid": uuid.UUID,
+        "revelation_response_key_algo": Or(*SUPPORTED_ASYMMETRIC_KEY_ALGOS),
+        "symkey_decryption_requests": [
+            Schema({"cryptainer_uid": uuid.UUID, "symkey_decryption_status": str}, ignore_extra_keys=True)
+        ],
+    },
+    ignore_extra_keys=True,
+)
+_GATEWAY_DECRYPTED_SYMKEY_DECRYPTION_SCHEMA = Schema(
+    {"symkey_decryption_request_data": bytes, "symkey_decryption_response_data": bytes}, ignore_extra_keys=True
+)
+
+
 def _check_key_struct_sanity(key_struct):
     _validate_data_tree(data_tree=key_struct, validation_schema=KEY_STRUCT_SCHEMA)
 
@@ -381,13 +400,37 @@ class CryptainerDecryptor(CryptainerBase):
             gateway_revelation_request_list = gateway_proxy.list_requestor_revelation_requests(
                 revelation_requestor_uid=revelation_requestor_uid
             )
-        except (JSONRPCError, OSError) as exc:
+        except Exception as exc:  # Error responses are re-raised as any builtin exception class, see jsonrpc_client
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
                 entry_message="Unable to reach remote server %s" % gateway_url,
                 entry_exception=exc,
             )
-        return gateway_revelation_request_list
+            return gateway_revelation_request_list
+
+        if not isinstance(gateway_revelation_request_list, list):
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                entry_message="Malformed revelation request list from remote server %s (got %s)"
+                % (gateway_url, type(gateway_revelation_request_list).__name__),
+                entry_criticity=DecryptionErrorCriticity.ERROR,
+            )
+            return []
+
+        valid_revelation_requests = []
+        for revelation_request in gateway_revelation_request_list:
+            try:
+                _validate_data_tree(revelation_request, _GATEWAY_REVELATION_REQUEST_SCHEMA)
+            except SchemaValidationError as exc:
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                    entry_message="Malformed revelation request from remote server %s, ignored" % gateway_url,
+                    entry_criticity=DecryptionErrorCriticity.ERROR,
+                    entry_exception=exc,
+                )
+                continue
+            valid_revelation_requests.append(revelation_request)
+        return valid_revelation_requests
 
     def _get_multiple_gateway_revelation_request_list(
         self, gateway_urls: list, revelation_requestor_uid: uuid.UUID, operation_report: OperationReport
@@ -432,6 +475,16 @@ class CryptainerDecryptor(CryptainerBase):
                             symkey_decryption["cryptainer_uid"] == cryptainer["cryptainer_uid"]
                             and symkey_decryption["symkey_decryption_status"] == "DECRYPTED"
                         ):
+                            try:
+                                _validate_data_tree(symkey_decryption, _GATEWAY_DECRYPTED_SYMKEY_DECRYPTION_SCHEMA)
+                            except SchemaValidationError as exc:
+                                operation_report.add_entry(
+                                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                                    entry_message="Malformed symkey decryption in a revelation request, ignored",
+                                    entry_criticity=DecryptionErrorCriticity.ERROR,
+                                    entry_exception=exc,
+                                )
+                                continue
                             symkey_decryption_accepted_for_cryptainer = dict(
                                 symkey_decryption.items()
                             )  # FIXME use .copy()

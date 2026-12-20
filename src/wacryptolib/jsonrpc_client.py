@@ -30,12 +30,21 @@ def status_slugs_response_error_handler(exc):  # FIXME no need to pass it explic
     and reraises them client-side.
     """
     assert isinstance(exc, ProtocolError), exc
-    error_data = exc.server_data["error"]["data"]
-    if error_data:
-        status_slugs = error_data["status_slugs"]
-        status_message = error_data["message_untranslated"]
-        exception_class = exception_mapper.get_closest_exception_class_for_status_slugs(status_slugs)
-        raise exception_class(status_message) from exc
+    # The error response comes from the server, so it is not trusted to have the expected shape: anything else than
+    # a well-formed status slug list is reraised as the ProtocolError itself, never as a KeyError or TypeError
+    server_data = getattr(exc, "server_data", None)
+    error = server_data.get("error") if isinstance(server_data, dict) else None
+    error_data = error.get("data") if isinstance(error, dict) else None
+    if isinstance(error_data, dict):
+        status_slugs = error_data.get("status_slugs")
+        status_message = error_data.get("message_untranslated")
+        if (
+            isinstance(status_slugs, list)
+            and all(isinstance(slug, str) for slug in status_slugs)
+            and isinstance(status_message, str)
+        ):
+            exception_class = exception_mapper.get_closest_exception_class_for_status_slugs(status_slugs)
+            raise exception_class(status_message) from exc
     raise exc from None
 
 

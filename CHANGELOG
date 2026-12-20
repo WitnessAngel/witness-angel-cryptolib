@@ -494,6 +494,7 @@ Development
 * The encryptor specification states that the cryptainer metadata is final once step 1 ran (section 6.5), and the compatibility schema of cryptainer sidecars accepts `METADATA_INTEGRITY_ERROR` and `FLIGHTBOX_FILE_ERROR` in decryption scenarios
 * **BREAKING** (builds of the native flightbox tools): the deterministic test drivers (`wa_flightbox_test_driver`), which encrypt with a predictable generator by default, are no longer built and installed next to the CLIs: the Rust driver needs the new non-default `test-driver` feature of `wa_flightbox_host_tools`, the C driver is only built with `BUILD_TESTING=ON`, and the Go driver with the `wa_test_driver` build tag; the driver protocol, `--seed 1` by default included, is unchanged (RS2-3, C2-3, RS-22)
 * The C, Rust and Go flightbox encryptors refuse a random draw of 16 bytes or more that comes back all zero, with their randomness failure status, as section 3.1 of the encryptor specification now recommends (RS3-1, C2-6)
+* Decryption validates the revelation requests returned by gateways (`gateway_urls`) before using them: a malformed list, request or decrypted symkey decryption is reported as an `ASYMMETRIC_DECRYPTION_ERROR` entry of `ERROR` criticity and ignored, the local trustees being tried instead, rather than raising `KeyError` or `TypeError`, and any error of the gateway call (remote errors being re-raised as builtin exceptions) is reported like an unreachable gateway; `status_slugs_response_error_handler()` re-raises a malformed error response as the `ProtocolError` itself (CPY3-9)
 
 
 

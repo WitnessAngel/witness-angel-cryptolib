@@ -129,6 +129,24 @@ def test_status_slugs_response_error_handler():
     with pytest.raises(ProtocolError, match="problems occurred"):
         status_slugs_response_error_handler(exc)
 
+    # Malformed error responses of a server are reraised as such, never as KeyError or TypeError (CPY3-9)
+    for server_data in [
+        None,
+        "garbage",
+        {},
+        {"error": None},
+        {"error": "garbage"},
+        {"error": {"code": 400}},
+        {"error": {"code": 400, "data": {"message_untranslated": "bigfailure"}}},
+        {"error": {"code": 400, "data": {"status_slugs": ["RuntimeError"]}}},
+        {"error": {"code": 400, "data": {"status_slugs": "RuntimeError", "message_untranslated": "bigfailure"}}},
+        {"error": {"code": 400, "data": {"status_slugs": [1], "message_untranslated": "bigfailure"}}},
+        {"error": {"code": 400, "data": {"status_slugs": ["RuntimeError"], "message_untranslated": None}}},
+    ]:
+        exc = ProtocolError("problems occurred", server_data=server_data)
+        with pytest.raises(ProtocolError, match="problems occurred"):
+            status_slugs_response_error_handler(exc)
+
 
 def test_real_network_is_blocked_during_tests():
     # Ensured by pytest-socket ("--disable-socket" in pyproject.toml), so that unmocked remote calls fail loudly

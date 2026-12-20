@@ -49,7 +49,10 @@ mod tests {
         cbor.extend(0u8..16);
         let metadata = decode_metadata(&profile(64), Some(&cbor)).unwrap().unwrap();
         assert_eq!(metadata.get("k").and_then(Value::as_bytes), Some(&[1u8][..]));
-        assert_eq!(metadata.get("u").and_then(Value::as_uuid).map(|uuid| uuid[15]), Some(15));
+        assert_eq!(
+            metadata.get("u").and_then(Value::as_uuid).map(|uuid| uuid[15]),
+            Some(15)
+        );
         assert_eq!(decode_metadata(&profile(64), None).unwrap(), None);
     }
 
@@ -87,7 +90,9 @@ mod tests {
         // The limit of the profile applies
         assert!(decode_metadata(&profile(16), Some(&nested_arrays(15))).is_ok());
         assert_eq!(
-            decode_metadata(&profile(16), Some(&nested_arrays(16))).unwrap_err().status(),
+            decode_metadata(&profile(16), Some(&nested_arrays(16)))
+                .unwrap_err()
+                .status(),
             Status::NestingTooDeep
         );
     }

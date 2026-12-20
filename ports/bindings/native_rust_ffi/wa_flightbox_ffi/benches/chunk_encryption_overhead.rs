@@ -72,9 +72,9 @@ fn run_library_directly(device_profile: &DeviceProfile, payload: &[u8], chunk_le
         )
         .unwrap();
         for chunk in payload.chunks(chunk_length) {
-            encryptor.encrypt_payload_chunk(chunk).unwrap();
+            encryptor.encrypt_chunk(chunk).unwrap();
         }
-        black_box(encryptor.finalize().unwrap());
+        black_box(encryptor.finalize_cryptainer().unwrap());
     }
     start.elapsed()
 }
@@ -84,10 +84,14 @@ fn run_in_place(profile: &LoadedProfile, payload: &[u8], chunk_length: usize) ->
     let encryptor = Encryptor::create(profile, None, OptionValues::default(), true).unwrap();
     for chunk in payload.chunks(chunk_length) {
         encryptor
-            .encrypt_chunk_in_place(chunk, |payload_ciphertext| Ok::<usize, BindingError>(black_box(payload_ciphertext).len()))
+            .encrypt_chunk_in_place(chunk, |payload_ciphertext| {
+                Ok::<usize, BindingError>(black_box(payload_ciphertext).len())
+            })
             .unwrap();
     }
-    encryptor.finish(|finished| Ok::<usize, BindingError>(finished.cryptainer_document().len())).unwrap();
+    encryptor
+        .finalize_cryptainer(|finished| Ok::<usize, BindingError>(finished.cryptainer_document().len()))
+        .unwrap();
     start.elapsed()
 }
 
@@ -102,7 +106,9 @@ fn run_copied(profile: &LoadedProfile, payload: &[u8], chunk_length: usize) -> D
         encryptor.encrypt_copied_chunk(chunk.len(), &mut source).unwrap();
         black_box(source.delivered_byte_count);
     }
-    encryptor.finish(|finished| Ok::<usize, BindingError>(finished.cryptainer_document().len())).unwrap();
+    encryptor
+        .finalize_cryptainer(|finished| Ok::<usize, BindingError>(finished.cryptainer_document().len()))
+        .unwrap();
     start.elapsed()
 }
 
@@ -115,8 +121,13 @@ fn throughput(duration: Duration) -> f64 {
 }
 
 fn main() {
-    let payload: Vec<u8> = (0..PAYLOAD_LENGTH as u32).map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-    println!("payload of {} MiB, best of {RUN_COUNT} runs, MiB/s and overhead against the library directly", PAYLOAD_LENGTH >> 20);
+    let payload: Vec<u8> = (0..PAYLOAD_LENGTH as u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    println!(
+        "payload of {} MiB, best of {RUN_COUNT} runs, MiB/s and overhead against the library directly",
+        PAYLOAD_LENGTH >> 20
+    );
     for sample_name in SAMPLE_NAMES {
         let profile_cbor = device_profile_sample(sample_name);
         let device_profile = DeviceProfile::load_from_cbor(&profile_cbor, &EncryptorLimits::default()).unwrap();

@@ -21,7 +21,7 @@ function offloaded_payload_suffix
 function wasmencryptor_close
 function wasmencryptor_create
 function wasmencryptor_encrypt_chunk
-function wasmencryptor_finalize
+function wasmencryptor_finalize_cryptainer
 function wasmerror_cause
 function wasmerror_description
 function wasmerror_instance_terminated

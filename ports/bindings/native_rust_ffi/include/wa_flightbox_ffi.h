@@ -10,8 +10,8 @@
  * - A null handle gives WA_FFI_STATUS_INVALID_ARGUMENT; releasing a null handle does nothing.
  * - A byte input is a pointer and a length; (NULL, 0) is an empty input, NULL with another length is refused.
  * - Output pointers must not be null. Byte outputs are lent, the pointer being NULL for a length of 0: those of a
- *   chunk call until the next call on the encryptor or its release, those of wa_ffi_encryptor_finish until its
- *   release.
+ *   chunk call until the next call on the encryptor or its release, those of wa_ffi_encryptor_finalize_cryptainer
+ *   until its release.
  * - A failed load or creation writes the error location, NUL-terminated and possibly truncated, into error_location
  *   when it is not NULL; a successful one writes an empty string.
  * - Calls on one encryptor must not overlap (an overlapping call gives WA_FFI_STATUS_WRONG_STATE); an encryptor may
@@ -153,9 +153,9 @@ void wa_ffi_profile_release(wa_ffi_profile_t *profile);
 // Create an encryptor from a profile, with the randomness and the clock of the operating system. Metadata is the
 // WA-CBOR encoding of a map, given when `has_metadata` is true; otherwise `metadata_cbor` must be null and
 // `metadata_cbor_length` 0. An offloaded encryptor lends its payload ciphertext through the chunk calls and
-// `wa_ffi_encryptor_finish`; an inline one stores it in the cryptainer. On success `*encryptor_out` is a new
-// handle, to release with `wa_ffi_encryptor_release`; on error it is null and the location, possibly empty, is
-// written into `error_location` when it is not null. The encryptor keeps no reference to the profile.
+// `wa_ffi_encryptor_finalize_cryptainer`; an inline one stores it in the cryptainer. On success `*encryptor_out`
+// is a new handle, to release with `wa_ffi_encryptor_release`; on error it is null and the location, possibly
+// empty, is written into `error_location` when it is not null. The encryptor keeps no reference to the profile.
 //
 // # Safety
 // `profile` must be a live profile handle, `metadata_cbor` valid for reads of `metadata_cbor_length` bytes,
@@ -191,11 +191,11 @@ int32_t wa_ffi_encryptor_encrypt_chunk(const wa_ffi_encryptor_t *encryptor,
 //
 // # Safety
 // `encryptor` must be a live encryptor handle, and the four output pointers valid for writes.
-int32_t wa_ffi_encryptor_finish(const wa_ffi_encryptor_t *encryptor,
-                                const uint8_t **remaining_payload_ciphertext_out,
-                                size_t *remaining_payload_ciphertext_length_out,
-                                const uint8_t **cryptainer_out,
-                                size_t *cryptainer_length_out);
+int32_t wa_ffi_encryptor_finalize_cryptainer(const wa_ffi_encryptor_t *encryptor,
+                                             const uint8_t **remaining_payload_ciphertext_out,
+                                             size_t *remaining_payload_ciphertext_length_out,
+                                             const uint8_t **cryptainer_out,
+                                             size_t *cryptainer_length_out);
 
 // Release an encryptor in any state, wiping its secrets; an unfinished cryptainer is abandoned. A null handle does
 // nothing.
@@ -219,8 +219,8 @@ const char *wa_ffi_document_format_cryptainer_suffix(uint32_t document_format);
 // The suffix appended to a cryptainer file name to name its offloaded payload file (`".payload"`), static.
 const char *wa_ffi_offloaded_payload_suffix(void);
 
-// The build information, a static JSON object: library, version, backend, document formats, edges, and
-// `"test_support"`.
+// The build information, a static JSON object: implementation, version, native library version, backend,
+// document formats, edges, and `"test_support"`.
 const char *wa_ffi_build_information(void);
 
 #if defined(WA_FFI_TEST_SUPPORT)

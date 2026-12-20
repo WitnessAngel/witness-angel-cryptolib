@@ -81,10 +81,14 @@ fn native_verdicts() {
                     )
                     .unwrap();
                     for chunk in payload.chunks(CHUNK_SIZE) {
-                        encryptor.encrypt_payload_chunk(chunk).unwrap();
+                        encryptor.encrypt_chunk(chunk).unwrap();
                     }
                     let mut cryptainer = Vec::new();
-                    encryptor.finalize().unwrap().write_cryptainer(&mut cryptainer).unwrap();
+                    encryptor
+                        .finalize_cryptainer()
+                        .unwrap()
+                        .write_to(&mut cryptainer)
+                        .unwrap();
                     (digest(&cryptainer), digest(&payload_ciphertext))
                 });
                 verdicts.push(verdict(&name, "WA_STATUS_OK", "", Some(outputs)));

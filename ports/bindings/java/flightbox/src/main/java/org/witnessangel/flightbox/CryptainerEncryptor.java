@@ -286,7 +286,7 @@ public final class CryptainerEncryptor implements AutoCloseable {
      */
     public synchronized FinishedCryptainer finish() throws FlightboxException, IOException {
         long handle = openHandle();
-        byte[] remainingPayloadCiphertext = NativeBridge.finishEncryptor(handle);
+        byte[] remainingPayloadCiphertext = NativeBridge.finalizeCryptainer(handle);
         byte[] document = NativeBridge.finishedCryptainer(handle);
         nativeObject.release();
         if (document == null) {

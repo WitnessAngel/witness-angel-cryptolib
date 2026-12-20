@@ -139,9 +139,7 @@ fn main() -> ExitCode {
         for (position, byte) in chunk[..length].iter_mut().enumerate() {
             *byte = payload_byte(offset + position as u64);
         }
-        encryptor
-            .encrypt_payload_chunk(&chunk[..length])
-            .expect("an encrypted chunk");
+        encryptor.encrypt_chunk(&chunk[..length]).expect("an encrypted chunk");
         offset += length as u64;
     }
     let mut cryptainer_sink = HashingSink {
@@ -149,9 +147,9 @@ fn main() -> ExitCode {
         length: 0,
     };
     encryptor
-        .finalize()
+        .finalize_cryptainer()
         .expect("a finished cryptainer")
-        .write_cryptainer(&mut cryptainer_sink)
+        .write_to(&mut cryptainer_sink)
         .expect("a written cryptainer");
     println!(
         "{{\"payload_length\": {}, \"payload_ciphertext_length\": {}, \"payload_ciphertext_sha256\": \"{}\", \

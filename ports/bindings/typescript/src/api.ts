@@ -181,7 +181,7 @@ export class CryptainerEncryptor {
     finalize(): FinishedCryptainer {
         enterModule();
         const handle = CryptainerEncryptor.handleOf(this);
-        const finished = callModule(() => handle.finalize());
+        const finished = callModule(() => handle.finalize_cryptainer());
         try {
             return callModule(() => {
                 const documentFormat = finished.document_format as DocumentFormat;

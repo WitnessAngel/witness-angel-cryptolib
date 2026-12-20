@@ -117,7 +117,10 @@ mod tests {
         );
         assert_eq!(limits.to_encryptor_limits().unwrap(), EncryptorLimits::default());
         let options = OptionValues::default();
-        assert_eq!((options.document_format, options.payload_processing_slice_size), (1, 4096));
+        assert_eq!(
+            (options.document_format, options.payload_processing_slice_size),
+            (1, 4096)
+        );
         let library_options = options.to_encryptor_options().unwrap();
         assert_eq!(library_options.document_format, DocumentFormat::ExtendedJson);
         assert_eq!(library_options.payload_processing_slice_size, 4096);
@@ -157,7 +160,10 @@ mod tests {
             );
             assert_eq!(cryptainer_suffix_of_code(code), None);
         }
-        assert_eq!(cryptainer_suffix_of_code(DOCUMENT_FORMAT_EXTENDED_JSON), Some(".crypt.json"));
+        assert_eq!(
+            cryptainer_suffix_of_code(DOCUMENT_FORMAT_EXTENDED_JSON),
+            Some(".crypt.json")
+        );
         assert_eq!(cryptainer_suffix_of_code(DOCUMENT_FORMAT_CBOR), Some(".crypt.cbor"));
     }
 }

@@ -149,7 +149,7 @@ pub fn run_encryptor(mut encryptor: WasmEncryptor, payload: &Uint8Array, chunk_s
             break;
         }
     }
-    let finished: WasmFinished = encryptor.finalize().unwrap();
+    let finished: WasmFinished = encryptor.finalize_cryptainer().unwrap();
     payload_ciphertext.extend_from_slice(&finished.remaining_payload_ciphertext().unwrap().to_vec());
     let cryptainer = finished.cryptainer().unwrap().to_vec();
     encryptor.close();

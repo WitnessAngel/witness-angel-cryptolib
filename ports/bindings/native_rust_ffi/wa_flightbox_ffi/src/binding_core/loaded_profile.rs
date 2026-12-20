@@ -60,7 +60,10 @@ mod tests {
             ..LimitValues::default()
         };
         assert_eq!(
-            LoadedProfile::load(&bytes, custom).unwrap().limits().max_cbor_nesting_depth(),
+            LoadedProfile::load(&bytes, custom)
+                .unwrap()
+                .limits()
+                .max_cbor_nesting_depth(),
             32
         );
     }
@@ -75,7 +78,9 @@ mod tests {
         let error = LoadedProfile::load(b"\xff", limits).unwrap_err();
         assert_eq!(error.status(), Status::InvalidArgument);
         assert_eq!(
-            LoadedProfile::load(b"\xff", LimitValues::default()).unwrap_err().status(),
+            LoadedProfile::load(b"\xff", LimitValues::default())
+                .unwrap_err()
+                .status(),
             Status::DecodingError
         );
     }

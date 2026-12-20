@@ -115,7 +115,9 @@ fn encode_base64(bytes: &[u8]) -> Vec<u8> {
 
 /// A plaintext of distinct 16-byte pieces, none of them all zeros.
 fn plaintext(length: usize) -> Vec<u8> {
-    (0..length as u32).map(|index| (index.wrapping_mul(131) ^ (index >> 8).wrapping_mul(29)) as u8 | 1).collect()
+    (0..length as u32)
+        .map(|index| (index.wrapping_mul(131) ^ (index >> 8).wrapping_mul(29)) as u8 | 1)
+        .collect()
 }
 
 /// The patterns of the key bytes of a creation and of the chunk bytes of the plaintext.
@@ -198,7 +200,7 @@ fn use_and_release(encryptor: Encryptor, plaintext: &[u8], release_state: Releas
         ReleaseState::Finished => {
             copied_outcome.unwrap();
             encryptor
-                .finish(|finished_outputs| {
+                .finalize_cryptainer(|finished_outputs| {
                     delivered_byte_count += finished_outputs.remaining_payload_ciphertext().len();
                     Ok::<usize, BindingError>(finished_outputs.cryptainer_document().len())
                 })

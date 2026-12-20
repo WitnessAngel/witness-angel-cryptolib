@@ -71,7 +71,7 @@ fn chunks_of_the_wrong_type_are_refused() {
             kind(error_of(encryptor.encrypt_chunk(Uint8Array::new_with_length(1).into()))),
             ErrorKind::WrongState
         );
-        assert_eq!(kind(error_of(encryptor.finalize())), ErrorKind::WrongState);
+        assert_eq!(kind(error_of(encryptor.finalize_cryptainer())), ErrorKind::WrongState);
         encryptor.close();
     }
 }
@@ -155,13 +155,22 @@ fn library_outputs(profile_name: &str, payload: &[u8], format: DocumentFormat, o
             &mut payload_ciphertext,
         )
         .unwrap();
-        encryptor.encrypt_payload_chunk(payload).unwrap();
-        encryptor.finalize().unwrap().write_cryptainer(&mut cryptainer).unwrap();
+        encryptor.encrypt_chunk(payload).unwrap();
+        encryptor
+            .finalize_cryptainer()
+            .unwrap()
+            .write_to(&mut cryptainer)
+            .unwrap();
     } else {
         let mut encryptor =
-            CryptainerEncryptor::<RustCryptoBackend>::create(&device_profile, None, &options, &mut hooks).unwrap();
-        encryptor.encrypt_payload_chunk(payload).unwrap();
-        encryptor.finalize().unwrap().write_cryptainer(&mut cryptainer).unwrap();
+            CryptainerEncryptor::<RustCryptoBackend>::create_inline(&device_profile, None, &options, &mut hooks)
+                .unwrap();
+        encryptor.encrypt_chunk(payload).unwrap();
+        encryptor
+            .finalize_cryptainer()
+            .unwrap()
+            .write_to(&mut cryptainer)
+            .unwrap();
     }
     RunOutputs {
         payload_ciphertext,
@@ -189,7 +198,7 @@ fn chunk_outputs_are_prefixes_of_the_library_ciphertext() {
         assert!(returned.len() <= submitted as usize);
         assert_eq!(returned[..], expected.payload_ciphertext[..returned.len()]);
     }
-    let finished = encryptor.finalize().unwrap();
+    let finished = encryptor.finalize_cryptainer().unwrap();
     returned.extend_from_slice(&finished.remaining_payload_ciphertext().unwrap().to_vec());
     assert_eq!(returned, expected.payload_ciphertext);
     assert_eq!(finished.cryptainer().unwrap().to_vec(), expected.cryptainer);
@@ -203,7 +212,7 @@ fn inline_cryptainers_hold_their_ciphertext() {
     let profile = load_sample(profile_name);
     let mut encryptor = deterministic(&profile, "json", false, SEED);
     assert_eq!(encryptor.encrypt_chunk(payload.into()).unwrap().length(), 0);
-    let finished = encryptor.finalize().unwrap();
+    let finished = encryptor.finalize_cryptainer().unwrap();
     assert_eq!(finished.remaining_payload_ciphertext().unwrap().length(), 0);
     let cryptainer = finished.cryptainer().unwrap().to_vec();
     assert_eq!(cryptainer, expected.cryptainer);

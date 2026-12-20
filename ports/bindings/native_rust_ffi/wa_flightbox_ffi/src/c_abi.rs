@@ -14,7 +14,7 @@
 //!   with any other length gives `WA_FFI_STATUS_INVALID_ARGUMENT`, before any other effect.
 //! - Output pointers must not be null. A byte output is lent: a pointer and a length into memory owned by the
 //!   encryptor, the pointer being null when the length is 0. Bytes lent by a chunk call stay valid until the next
-//!   call on that encryptor or its release; bytes lent by `wa_ffi_encryptor_finish` until its release.
+//!   call on that encryptor or its release; bytes lent by `wa_ffi_encryptor_finalize_cryptainer` until its release.
 //! - A failed load or creation writes the error location, NUL-terminated and truncated to the buffer, into
 //!   `error_location` when it is not null; a successful one writes an empty string.
 //! - Calls on one encryptor must not overlap; an overlapping call gives `WA_FFI_STATUS_WRONG_STATE`. An encryptor may
@@ -276,7 +276,11 @@ unsafe fn store_handle<T>(
 /// # Safety
 /// Both output pointers must be valid for writes.
 unsafe fn lend_bytes(bytes: &[u8], bytes_out: *mut *const u8, length_out: *mut usize) {
-    let pointer = if bytes.is_empty() { std::ptr::null() } else { bytes.as_ptr() };
+    let pointer = if bytes.is_empty() {
+        std::ptr::null()
+    } else {
+        bytes.as_ptr()
+    };
     // SAFETY: both pointers were checked non-null and are valid for writes, by the contract of the caller.
     unsafe {
         bytes_out.write(pointer);
@@ -411,9 +415,9 @@ unsafe fn create_encryptor(
 /// Create an encryptor from a profile, with the randomness and the clock of the operating system. Metadata is the
 /// WA-CBOR encoding of a map, given when `has_metadata` is true; otherwise `metadata_cbor` must be null and
 /// `metadata_cbor_length` 0. An offloaded encryptor lends its payload ciphertext through the chunk calls and
-/// `wa_ffi_encryptor_finish`; an inline one stores it in the cryptainer. On success `*encryptor_out` is a new
-/// handle, to release with `wa_ffi_encryptor_release`; on error it is null and the location, possibly empty, is
-/// written into `error_location` when it is not null. The encryptor keeps no reference to the profile.
+/// `wa_ffi_encryptor_finalize_cryptainer`; an inline one stores it in the cryptainer. On success `*encryptor_out`
+/// is a new handle, to release with `wa_ffi_encryptor_release`; on error it is null and the location, possibly
+/// empty, is written into `error_location` when it is not null. The encryptor keeps no reference to the profile.
 ///
 /// # Safety
 /// `profile` must be a live profile handle, `metadata_cbor` valid for reads of `metadata_cbor_length` bytes,
@@ -483,7 +487,13 @@ pub unsafe extern "C" fn wa_ffi_encryptor_encrypt_chunk(
         encryptor.encrypt_chunk_in_place(chunk, |payload_ciphertext| {
             // SAFETY: both output pointers are valid for writes; the lent bytes stay in the encryptor, unchanged
             // until its next call or its release.
-            unsafe { lend_bytes(payload_ciphertext, payload_ciphertext_out, payload_ciphertext_length_out) };
+            unsafe {
+                lend_bytes(
+                    payload_ciphertext,
+                    payload_ciphertext_out,
+                    payload_ciphertext_length_out,
+                )
+            };
             Ok(())
         })
     })
@@ -496,7 +506,7 @@ pub unsafe extern "C" fn wa_ffi_encryptor_encrypt_chunk(
 /// # Safety
 /// `encryptor` must be a live encryptor handle, and the four output pointers valid for writes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wa_ffi_encryptor_finish(
+pub unsafe extern "C" fn wa_ffi_encryptor_finalize_cryptainer(
     encryptor: *const WaFfiEncryptor,
     remaining_payload_ciphertext_out: *mut *const u8,
     remaining_payload_ciphertext_length_out: *mut usize,
@@ -513,12 +523,16 @@ pub unsafe extern "C" fn wa_ffi_encryptor_finish(
         }
         // SAFETY: the four output pointers are non-null and valid for writes, by the contract of the caller.
         unsafe {
-            lend_bytes(&[], remaining_payload_ciphertext_out, remaining_payload_ciphertext_length_out);
+            lend_bytes(
+                &[],
+                remaining_payload_ciphertext_out,
+                remaining_payload_ciphertext_length_out,
+            );
             lend_bytes(&[], cryptainer_out, cryptainer_length_out);
         }
         // SAFETY: by the contract of the caller, a non-null encryptor handle is live.
         let encryptor = unsafe { encryptor_of(encryptor) }?;
-        encryptor.finish(|finished_outputs| {
+        encryptor.finalize_cryptainer(|finished_outputs| {
             // SAFETY: the four output pointers are valid for writes; the finished outputs stay in the encryptor,
             // unchanged until its release.
             unsafe {
@@ -527,7 +541,11 @@ pub unsafe extern "C" fn wa_ffi_encryptor_finish(
                     remaining_payload_ciphertext_out,
                     remaining_payload_ciphertext_length_out,
                 );
-                lend_bytes(finished_outputs.cryptainer_document(), cryptainer_out, cryptainer_length_out);
+                lend_bytes(
+                    finished_outputs.cryptainer_document(),
+                    cryptainer_out,
+                    cryptainer_length_out,
+                );
             }
             Ok(())
         })
@@ -614,11 +632,13 @@ pub extern "C" fn wa_ffi_document_format_cryptainer_suffix(document_format: u32)
 /// The suffix appended to a cryptainer file name to name its offloaded payload file (`".payload"`), static.
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_ffi_offloaded_payload_suffix() -> *const c_char {
-    value_of(std::ptr::null(), || static_c_strings().offloaded_payload_suffix.as_ptr())
+    value_of(std::ptr::null(), || {
+        static_c_strings().offloaded_payload_suffix.as_ptr()
+    })
 }
 
-/// The build information, a static JSON object: library, version, backend, document formats, edges, and
-/// `"test_support"`.
+/// The build information, a static JSON object: implementation, version, native library version, backend,
+/// document formats, edges, and `"test_support"`.
 #[unsafe(no_mangle)]
 pub extern "C" fn wa_ffi_build_information() -> *const c_char {
     CStr::from_bytes_with_nul(BUILD_INFORMATION_NUL_TERMINATED.as_bytes()).map_or(std::ptr::null(), CStr::as_ptr)

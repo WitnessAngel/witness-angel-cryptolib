@@ -189,7 +189,7 @@ public final class CryptainerEncryptor: @unchecked Sendable {
         var remainingPayloadCiphertextLength = 0
         var cryptainer: UnsafePointer<UInt8>?
         var cryptainerLength = 0
-        let status = wa_ffi_encryptor_finish(
+        let status = wa_ffi_encryptor_finalize_cryptainer(
             handle,
             &remainingPayloadCiphertext,
             &remainingPayloadCiphertextLength,

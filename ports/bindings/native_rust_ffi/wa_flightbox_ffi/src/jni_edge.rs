@@ -180,7 +180,7 @@ const NATIVE_BRIDGE_METHODS: &[NativeMethod<'static>] = &[
             length: jint
         ) -> [jbyte],
     },
-    flightbox_native_method! { static fn finish_encryptor(encryptor_handle: jlong) -> [jbyte], },
+    flightbox_native_method! { static fn finalize_cryptainer(encryptor_handle: jlong) -> [jbyte], },
     flightbox_native_method! { static fn finished_cryptainer(encryptor_handle: jlong) -> [jbyte], },
     flightbox_native_method! { static fn release_encryptor(encryptor_handle: jlong), },
     flightbox_native_method! { static fn status_name(status: jint) -> JString, },
@@ -226,7 +226,11 @@ fn register_natives(env: &mut Env<'_>) -> jni::errors::Result<()> {
     let exception_class = match env.find_class(jni_str!("org/witnessangel/flightbox/FlightboxException")) {
         Ok(class) => class,
         Err(error) => {
-            throw_load_error(env, jni_str!("java/lang/NoClassDefFoundError"), FLIGHTBOX_EXCEPTION_CLASS);
+            throw_load_error(
+                env,
+                jni_str!("java/lang/NoClassDefFoundError"),
+                FLIGHTBOX_EXCEPTION_CLASS,
+            );
             return Err(error);
         }
     };
@@ -307,7 +311,9 @@ fn array_bytes(env: &Env<'_>, array: &JByteArray<'_>) -> EdgeResult<Vec<u8>> {
     }
     let length = array.len(env)?;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(length).map_err(|_| BindingError::new(Status::OutOfMemory))?;
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| BindingError::new(Status::OutOfMemory))?;
     bytes.resize(length, 0);
     array.get_region(env, 0, signed_bytes(&mut bytes))?;
     Ok(bytes)
@@ -404,8 +410,13 @@ fn create_encryptor<'local>(
     payload_processing_slice_size: jint,
     offloaded: jboolean,
 ) -> EdgeResult<jlong> {
-    let (profile, metadata_cbor, options) =
-        creation_arguments(env, profile_handle, &metadata_cbor, document_format, payload_processing_slice_size)?;
+    let (profile, metadata_cbor, options) = creation_arguments(
+        env,
+        profile_handle,
+        &metadata_cbor,
+        document_format,
+        payload_processing_slice_size,
+    )?;
     let encryptor = Encryptor::create(profile, metadata_cbor.as_deref(), options, offloaded)?;
     Ok(handle_of(encryptor))
 }
@@ -491,13 +502,13 @@ fn encrypt_chunk_from_direct_buffer<'local>(
     encryptor.encrypt_chunk_in_place(bytes, |payload_ciphertext| output_array(env, payload_ciphertext))
 }
 
-fn finish_encryptor<'local>(
+fn finalize_cryptainer<'local>(
     env: &mut Env<'local>,
     _class: JClass<'local>,
     encryptor_handle: jlong,
 ) -> EdgeResult<JByteArray<'local>> {
     let encryptor = encryptor_of(encryptor_handle)?;
-    encryptor.finish(|finished_outputs| output_array(env, finished_outputs.remaining_payload_ciphertext()))
+    encryptor.finalize_cryptainer(|finished_outputs| output_array(env, finished_outputs.remaining_payload_ciphertext()))
 }
 
 fn finished_cryptainer<'local>(
@@ -625,8 +636,13 @@ pub mod test_support {
         seed: jlong,
         start_time: jlong,
     ) -> EdgeResult<jlong> {
-        let (profile, metadata_cbor, options) =
-            creation_arguments(env, profile_handle, &metadata_cbor, document_format, payload_processing_slice_size)?;
+        let (profile, metadata_cbor, options) = creation_arguments(
+            env,
+            profile_handle,
+            &metadata_cbor,
+            document_format,
+            payload_processing_slice_size,
+        )?;
         // Seeds are 64-bit patterns: a negative Java long is the same bits
         let seed = u64::from_ne_bytes(seed.to_ne_bytes());
         let start_time = u64::try_from(start_time).map_err(|_| invalid_argument())?;
@@ -635,7 +651,11 @@ pub mod test_support {
         Ok(handle_of(encryptor))
     }
 
-    fn trigger_panic<'local>(_env: &mut Env<'local>, _class: JClass<'local>, encryptor_handle: jlong) -> EdgeResult<()> {
+    fn trigger_panic<'local>(
+        _env: &mut Env<'local>,
+        _class: JClass<'local>,
+        encryptor_handle: jlong,
+    ) -> EdgeResult<()> {
         Ok(encryptor_of(encryptor_handle)?.panic_while_locked()?)
     }
 

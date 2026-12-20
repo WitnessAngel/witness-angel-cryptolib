@@ -36,7 +36,10 @@ fn load_profile(bytes: &[u8], limits: WaFfiEncryptorLimits) -> (i32, *mut WaFfiP
             location.len(),
         )
     };
-    let location = unsafe { CStr::from_ptr(location.as_ptr()) }.to_str().unwrap().to_owned();
+    let location = unsafe { CStr::from_ptr(location.as_ptr()) }
+        .to_str()
+        .unwrap()
+        .to_owned();
     (status, profile, location)
 }
 
@@ -81,7 +84,7 @@ fn finish<'a>(encryptor: *const WaFfiEncryptor) -> (i32, &'a [u8], &'a [u8]) {
     let (mut remaining, mut remaining_length) = (null(), usize::MAX);
     let (mut cryptainer, mut cryptainer_length) = (null(), usize::MAX);
     let status = unsafe {
-        wa_ffi_encryptor_finish(
+        wa_ffi_encryptor_finalize_cryptainer(
             encryptor,
             &mut remaining,
             &mut remaining_length,
@@ -127,7 +130,10 @@ fn defaults_and_constants() {
     assert_eq!(options.document_format, WA_FFI_DOCUMENT_FORMAT_EXTENDED_JSON);
     assert_eq!(options.payload_processing_slice_size, 4096);
     assert_eq!(
-        c_string(wa_ffi_document_format_cryptainer_suffix(WA_FFI_DOCUMENT_FORMAT_EXTENDED_JSON)).as_deref(),
+        c_string(wa_ffi_document_format_cryptainer_suffix(
+            WA_FFI_DOCUMENT_FORMAT_EXTENDED_JSON
+        ))
+        .as_deref(),
         Some(".crypt.json")
     );
     assert_eq!(
@@ -137,20 +143,31 @@ fn defaults_and_constants() {
     assert_eq!(c_string(wa_ffi_document_format_cryptainer_suffix(0)), None);
     assert_eq!(c_string(wa_ffi_document_format_cryptainer_suffix(3)), None);
     assert_eq!(c_string(wa_ffi_offloaded_payload_suffix()).as_deref(), Some(".payload"));
-    let information: serde_json::Value =
-        serde_json::from_str(&c_string(wa_ffi_build_information()).unwrap()).unwrap();
-    assert_eq!(information["library"], "wa_flightbox_ffi");
+    let information: serde_json::Value = serde_json::from_str(&c_string(wa_ffi_build_information()).unwrap()).unwrap();
+    assert_eq!(information["implementation"], "rust");
     assert_eq!(information["test_support"], cfg!(feature = "test-support"));
 }
 
 #[test]
 fn status_names_and_descriptions_are_those_of_the_rust_library() {
-    assert_eq!(c_string(wa_ffi_status_name(WA_FFI_STATUS_OK)).as_deref(), Some("WA_STATUS_OK"));
-    assert_eq!(c_string(wa_ffi_status_description(WA_FFI_STATUS_OK)).as_deref(), Some("success"));
+    assert_eq!(
+        c_string(wa_ffi_status_name(WA_FFI_STATUS_OK)).as_deref(),
+        Some("WA_STATUS_OK")
+    );
+    assert_eq!(
+        c_string(wa_ffi_status_description(WA_FFI_STATUS_OK)).as_deref(),
+        Some("success")
+    );
     for (index, kind) in wa_flightbox::ErrorKind::ALL.iter().enumerate() {
         let status = i32::try_from(index + 1).unwrap();
-        assert_eq!(c_string(wa_ffi_status_name(status)).as_deref(), Some(kind.status_name()));
-        assert_eq!(c_string(wa_ffi_status_description(status)).as_deref(), Some(kind.description()));
+        assert_eq!(
+            c_string(wa_ffi_status_name(status)).as_deref(),
+            Some(kind.status_name())
+        );
+        assert_eq!(
+            c_string(wa_ffi_status_description(status)).as_deref(),
+            Some(kind.description())
+        );
     }
     assert_eq!(
         c_string(wa_ffi_status_name(WA_FFI_STATUS_MISSING_PUBLIC_KEY)).as_deref(),
@@ -215,7 +232,17 @@ fn null_arguments_give_the_invalid_argument_status() {
         // Metadata bytes without has_metadata: inconsistent
         let metadata = [0xa0u8];
         assert_eq!(
-            wa_ffi_encryptor_create(profile, metadata.as_ptr(), 1, false, options, true, &mut encryptor, null_mut(), 0),
+            wa_ffi_encryptor_create(
+                profile,
+                metadata.as_ptr(),
+                1,
+                false,
+                options,
+                true,
+                &mut encryptor,
+                null_mut(),
+                0
+            ),
             WA_FFI_STATUS_INVALID_ARGUMENT
         );
         assert!(encryptor.is_null());
@@ -249,11 +276,23 @@ fn null_arguments_give_the_invalid_argument_status() {
         );
         let (mut remaining, mut remaining_length, mut cryptainer, mut cryptainer_length) = (null(), 0, null(), 0);
         assert_eq!(
-            wa_ffi_encryptor_finish(null(), &mut remaining, &mut remaining_length, &mut cryptainer, &mut cryptainer_length),
+            wa_ffi_encryptor_finalize_cryptainer(
+                null(),
+                &mut remaining,
+                &mut remaining_length,
+                &mut cryptainer,
+                &mut cryptainer_length
+            ),
             WA_FFI_STATUS_INVALID_ARGUMENT
         );
         assert_eq!(
-            wa_ffi_encryptor_finish(encryptor, &mut remaining, &mut remaining_length, null_mut(), &mut cryptainer_length),
+            wa_ffi_encryptor_finalize_cryptainer(
+                encryptor,
+                &mut remaining,
+                &mut remaining_length,
+                null_mut(),
+                &mut cryptainer_length
+            ),
             WA_FFI_STATUS_INVALID_ARGUMENT
         );
     }
@@ -288,7 +327,7 @@ fn lent_outputs_stay_valid_for_their_documented_lifetime() {
     let (mut remaining, mut remaining_length, mut cryptainer, mut cryptainer_length) = (null(), 0, null(), 0);
     unsafe {
         assert_eq!(
-            wa_ffi_encryptor_finish(
+            wa_ffi_encryptor_finalize_cryptainer(
                 encryptor,
                 &mut remaining,
                 &mut remaining_length,
@@ -358,10 +397,30 @@ fn released_unfinished_encryptors_and_creation_errors() {
     };
     let float_metadata = [0xa1u8, 0x61, b'r', 0xf9, 0x3e, 0x00];
     let failures = [
-        (&[0xa0u8][..], true, wa_ffi_default_encryptor_options(), WA_FFI_STATUS_OK),
-        (&[0x80u8][..], true, wa_ffi_default_encryptor_options(), WA_FFI_STATUS_INVALID_PROFILE),
-        (&float_metadata[..], true, wa_ffi_default_encryptor_options(), WA_FFI_STATUS_UNSUPPORTED_TYPE),
-        (&[][..], true, wa_ffi_default_encryptor_options(), WA_FFI_STATUS_DECODING_ERROR),
+        (
+            &[0xa0u8][..],
+            true,
+            wa_ffi_default_encryptor_options(),
+            WA_FFI_STATUS_OK,
+        ),
+        (
+            &[0x80u8][..],
+            true,
+            wa_ffi_default_encryptor_options(),
+            WA_FFI_STATUS_INVALID_PROFILE,
+        ),
+        (
+            &float_metadata[..],
+            true,
+            wa_ffi_default_encryptor_options(),
+            WA_FFI_STATUS_UNSUPPORTED_TYPE,
+        ),
+        (
+            &[][..],
+            true,
+            wa_ffi_default_encryptor_options(),
+            WA_FFI_STATUS_DECODING_ERROR,
+        ),
         (&[][..], false, invalid_options, WA_FFI_STATUS_INVALID_ARGUMENT),
     ];
     for (metadata, has_metadata, options, expected_status) in failures {
@@ -395,11 +454,24 @@ fn error_locations_are_written_and_truncated() {
     assert_eq!(status, WA_FFI_STATUS_UNSUPPORTED_FORMAT);
     assert!(profile.is_null());
     assert_eq!(location, "device_profile_format");
-    for (capacity, expected) in [(1, ""), (7, "device"), (22, "device_profile_format"), (40, "device_profile_format")] {
+    for (capacity, expected) in [
+        (1, ""),
+        (7, "device"),
+        (22, "device_profile_format"),
+        (40, "device_profile_format"),
+    ] {
         let mut buffer = [0x55 as c_char; 40];
         let mut profile = null_mut();
-        let status =
-            unsafe { wa_ffi_profile_load(bytes.as_ptr(), bytes.len(), limits, &mut profile, buffer.as_mut_ptr(), capacity) };
+        let status = unsafe {
+            wa_ffi_profile_load(
+                bytes.as_ptr(),
+                bytes.len(),
+                limits,
+                &mut profile,
+                buffer.as_mut_ptr(),
+                capacity,
+            )
+        };
         assert_eq!(status, WA_FFI_STATUS_UNSUPPORTED_FORMAT);
         assert_eq!(c_string(buffer.as_ptr()).as_deref(), Some(expected));
         // Nothing written beyond the capacity
@@ -408,7 +480,16 @@ fn error_locations_are_written_and_truncated() {
     // A capacity of 0 writes nothing
     let mut buffer = [0x55 as c_char; 4];
     let mut profile = null_mut();
-    let status = unsafe { wa_ffi_profile_load(bytes.as_ptr(), bytes.len(), limits, &mut profile, buffer.as_mut_ptr(), 0) };
+    let status = unsafe {
+        wa_ffi_profile_load(
+            bytes.as_ptr(),
+            bytes.len(),
+            limits,
+            &mut profile,
+            buffer.as_mut_ptr(),
+            0,
+        )
+    };
     assert_eq!(status, WA_FFI_STATUS_UNSUPPORTED_FORMAT);
     assert!(buffer.iter().all(|byte| *byte == 0x55));
     // Limits out of range are refused before the bytes are read
@@ -420,7 +501,10 @@ fn error_locations_are_written_and_truncated() {
 /// Spec "Same verdicts as the Rust library" and "Missing public key": every profile sample of the shared vectors,
 /// with the status and location of the Rust library.
 #[test]
-#[cfg_attr(miri, ignore = "loads 146 profiles, some with 8192-bit RSA keys: too slow under Miri")]
+#[cfg_attr(
+    miri,
+    ignore = "loads 146 profiles, some with 8192-bit RSA keys: too slow under Miri"
+)]
 fn every_profile_sample_has_the_verdict_of_the_rust_library() {
     let samples = wa_flightbox_backend_conformance::test_support::vectors::device_profile_samples();
     let samples = samples.as_array().unwrap();
@@ -437,7 +521,11 @@ fn every_profile_sample_has_the_verdict_of_the_rust_library() {
                 assert_eq!(location, "", "{name}");
             }
             Err(error) => {
-                assert_eq!(c_string(wa_ffi_status_name(status)).as_deref(), Some(error.kind().status_name()), "{name}");
+                assert_eq!(
+                    c_string(wa_ffi_status_name(status)).as_deref(),
+                    Some(error.kind().status_name()),
+                    "{name}"
+                );
                 assert_eq!(location, error.location(), "{name}");
                 assert!(profile.is_null());
             }
@@ -461,7 +549,11 @@ mod test_support_entry_points {
     use super::*;
     use wa_flightbox_ffi::c_abi::test_support::*;
 
-    fn deterministic_encryptor(profile: *const WaFfiProfile, metadata: Option<&[u8]>, seed: u64) -> *mut WaFfiEncryptor {
+    fn deterministic_encryptor(
+        profile: *const WaFfiProfile,
+        metadata: Option<&[u8]>,
+        seed: u64,
+    ) -> *mut WaFfiEncryptor {
         let mut encryptor = null_mut();
         let (pointer, length) = metadata.map_or((null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         let status = unsafe {
@@ -580,11 +672,23 @@ mod test_support_entry_points {
     fn a_panic_is_contained_and_fails_the_encryptor() {
         let profile = light_profile();
         let encryptor = deterministic_encryptor(profile, None, 1);
-        assert_eq!(unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) }, WA_FFI_STATUS_INTERNAL_ERROR);
-        assert_eq!(encrypt_chunk(encryptor, b"after the panic"), (WA_FFI_STATUS_WRONG_STATE, Vec::new()));
+        assert_eq!(
+            unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) },
+            WA_FFI_STATUS_INTERNAL_ERROR
+        );
+        assert_eq!(
+            encrypt_chunk(encryptor, b"after the panic"),
+            (WA_FFI_STATUS_WRONG_STATE, Vec::new())
+        );
         assert_eq!(finish(encryptor).0, WA_FFI_STATUS_WRONG_STATE);
-        assert_eq!(unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) }, WA_FFI_STATUS_WRONG_STATE);
-        assert_eq!(unsafe { wa_ffi_test_encryptor_trigger_panic(null()) }, WA_FFI_STATUS_INVALID_ARGUMENT);
+        assert_eq!(
+            unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) },
+            WA_FFI_STATUS_WRONG_STATE
+        );
+        assert_eq!(
+            unsafe { wa_ffi_test_encryptor_trigger_panic(null()) },
+            WA_FFI_STATUS_INVALID_ARGUMENT
+        );
         unsafe {
             wa_ffi_encryptor_release(encryptor);
             wa_ffi_profile_release(profile);
@@ -596,7 +700,10 @@ mod test_support_entry_points {
         // A chunk call after a failed one: the wrong-state error and no bytes (spec "Chunk after a failure")
         let profile = light_profile();
         let encryptor = deterministic_encryptor(profile, None, 1);
-        assert_eq!(unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) }, WA_FFI_STATUS_INTERNAL_ERROR);
+        assert_eq!(
+            unsafe { wa_ffi_test_encryptor_trigger_panic(encryptor) },
+            WA_FFI_STATUS_INTERNAL_ERROR
+        );
         let (status, output) = encrypt_chunk(encryptor, &[0u8; 64]);
         assert_eq!((status, output.len()), (WA_FFI_STATUS_WRONG_STATE, 0));
         unsafe {

@@ -27,7 +27,7 @@ pub fn linear_memory_after_a_long_recording(chunk_length: u32) -> f64 {
         submitted += u64::from(chunk_length);
         returned += u64::from(output.length());
     }
-    let finished = encryptor.finalize().unwrap();
+    let finished = encryptor.finalize_cryptainer().unwrap();
     returned += u64::from(finished.remaining_payload_ciphertext().unwrap().length());
     let elapsed_seconds = (now_milliseconds() - started) / 1000.0;
     assert!(returned >= PAYLOAD_LENGTH);

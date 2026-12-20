@@ -32,7 +32,11 @@ fn load_profile(bytes: &[u8]) -> (i32, *mut WaFfiProfile) {
     (status, profile)
 }
 
-fn create_encryptor(profile: *const WaFfiProfile, metadata_cbor: &[u8], has_metadata: bool) -> (i32, *mut WaFfiEncryptor) {
+fn create_encryptor(
+    profile: *const WaFfiProfile,
+    metadata_cbor: &[u8],
+    has_metadata: bool,
+) -> (i32, *mut WaFfiEncryptor) {
     let mut encryptor = null_mut();
     let status = unsafe {
         wa_ffi_encryptor_create(
@@ -53,7 +57,8 @@ fn create_encryptor(profile: *const WaFfiProfile, metadata_cbor: &[u8], has_meta
 
 #[test]
 fn every_profile_and_encryptor_is_counted_until_released() {
-    let profile_cbor = wa_flightbox_backend_conformance::test_support::device_profile_sample("empty_plaintext_signatures");
+    let profile_cbor =
+        wa_flightbox_backend_conformance::test_support::device_profile_sample("empty_plaintext_signatures");
     assert_eq!(counts(), (0, 0));
 
     // Failed loads and creations leave nothing alive
@@ -63,7 +68,10 @@ fn every_profile_and_encryptor_is_counted_until_released() {
     assert_eq!(status, WA_FFI_STATUS_OK);
     let (_, second_profile) = load_profile(&profile_cbor);
     assert_eq!(counts(), (2, 0));
-    assert_eq!(create_encryptor(profile, &[0xa0, 0x00], true).0, WA_FFI_STATUS_DECODING_ERROR);
+    assert_eq!(
+        create_encryptor(profile, &[0xa0, 0x00], true).0,
+        WA_FFI_STATUS_DECODING_ERROR
+    );
     assert_eq!(counts(), (2, 0));
 
     // Encryptors in each state, released in each order relative to their profile
@@ -77,7 +85,7 @@ fn every_profile_and_encryptor_is_counted_until_released() {
     let mut cryptainer_length = 0;
     unsafe {
         assert_eq!(
-            wa_ffi_encryptor_finish(
+            wa_ffi_encryptor_finalize_cryptainer(
                 finished_encryptor,
                 &mut remaining,
                 &mut remaining_length,
@@ -86,7 +94,10 @@ fn every_profile_and_encryptor_is_counted_until_released() {
             ),
             WA_FFI_STATUS_OK
         );
-        assert_eq!(wa_ffi_test_encryptor_trigger_panic(failed_encryptor), WA_FFI_STATUS_INTERNAL_ERROR);
+        assert_eq!(
+            wa_ffi_test_encryptor_trigger_panic(failed_encryptor),
+            WA_FFI_STATUS_INTERNAL_ERROR
+        );
         wa_ffi_profile_release(second_profile);
         assert_eq!(counts(), (1, 3));
         wa_ffi_encryptor_release(failed_encryptor);

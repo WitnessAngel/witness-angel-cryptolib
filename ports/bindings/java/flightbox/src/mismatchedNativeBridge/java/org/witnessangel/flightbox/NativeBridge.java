@@ -34,7 +34,7 @@ final class NativeBridge {
     static native byte[] encryptChunkFromDirectBuffer(long encryptorHandle, ByteBuffer chunk, int position, int length)
             throws FlightboxException;
 
-    static native byte[] finishEncryptor(long encryptorHandle) throws FlightboxException;
+    static native byte[] finalizeCryptainer(long encryptorHandle) throws FlightboxException;
 
     static native byte[] finishedCryptainer(long encryptorHandle) throws FlightboxException;
 

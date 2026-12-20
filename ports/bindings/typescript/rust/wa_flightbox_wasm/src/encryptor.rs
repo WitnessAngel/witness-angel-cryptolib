@@ -109,10 +109,10 @@ enum OpenEncryptor {
 }
 
 impl OpenEncryptor {
-    fn encrypt_payload_chunk(&mut self, piece: &[u8]) -> Result<(), WasmError> {
+    fn encrypt_chunk(&mut self, piece: &[u8]) -> Result<(), WasmError> {
         match self {
-            Self::Inline(encryptor) => encryptor.encrypt_payload_chunk(piece)?,
-            Self::Offloaded(encryptor, _) => encryptor.encrypt_payload_chunk(piece)?,
+            Self::Inline(encryptor) => encryptor.encrypt_chunk(piece)?,
+            Self::Offloaded(encryptor, _) => encryptor.encrypt_chunk(piece)?,
         }
         Ok(())
     }
@@ -247,7 +247,7 @@ impl EncryptorCore {
                 CryptainerEncryptor::<Backend, _>::create_offloaded(profile, metadata, options, hooks, queue.clone())?;
             OpenEncryptor::Offloaded(encryptor, queue)
         } else {
-            OpenEncryptor::Inline(CryptainerEncryptor::<Backend>::create(
+            OpenEncryptor::Inline(CryptainerEncryptor::<Backend>::create_inline(
                 profile, metadata, options, hooks,
             )?)
         };
@@ -349,7 +349,7 @@ impl EncryptorCore {
                 .ok_or(WasmError::new(ErrorKind::InternalError))?;
             let piece_result = chunk
                 .read_piece(begin, piece)
-                .and_then(|()| encryptor.encrypt_payload_chunk(piece));
+                .and_then(|()| encryptor.encrypt_chunk(piece));
             piece.zeroize();
             piece_result?;
             if let Some(queue) = encryptor.queue() {
@@ -383,7 +383,7 @@ impl EncryptorCore {
 
     /// End of step 2 and step 3, then the serialization: at most once. Any error moves the encryptor to the failed
     /// state.
-    pub fn finalize(&mut self) -> Result<FinishedOutputs, WasmError> {
+    pub fn finalize_cryptainer(&mut self) -> Result<FinishedOutputs, WasmError> {
         let outputs = self.finalize_unscrubbed();
         // The secrets of the library are dropped by now, on success and on error alike
         scrub_unused_stack();
@@ -397,14 +397,14 @@ impl EncryptorCore {
             return Err(WasmError::new(ErrorKind::WrongState));
         };
         let (finished, remaining_payload_ciphertext) = match *encryptor {
-            OpenEncryptor::Inline(encryptor) => (encryptor.finalize()?, Vec::new()),
+            OpenEncryptor::Inline(encryptor) => (encryptor.finalize_cryptainer()?, Vec::new()),
             OpenEncryptor::Offloaded(encryptor, queue) => {
-                let finished = encryptor.finalize()?;
+                let finished = encryptor.finalize_cryptainer()?;
                 (finished, queue.take()?)
             }
         };
         let mut cryptainer = Vec::new();
-        finished.write_cryptainer(&mut cryptainer)?;
+        finished.write_to(&mut cryptainer)?;
         self.state = EncryptorState::Finished;
         Ok(FinishedOutputs {
             remaining_payload_ciphertext,
@@ -490,9 +490,9 @@ impl WasmEncryptor {
     }
 
     /// End of step 2, step 3 and the serialization, at most once.
-    pub fn finalize(&mut self) -> Result<WasmFinished, WasmError> {
+    pub fn finalize_cryptainer(&mut self) -> Result<WasmFinished, WasmError> {
         Ok(WasmFinished {
-            outputs: self.core.finalize()?,
+            outputs: self.core.finalize_cryptainer()?,
         })
     }
 
@@ -607,12 +607,12 @@ mod tests {
             &mut expected_payload_ciphertext,
         )
         .unwrap();
-        library_encryptor.encrypt_payload_chunk(&payload).unwrap();
+        library_encryptor.encrypt_chunk(&payload).unwrap();
         let mut expected_cryptainer = Vec::new();
         library_encryptor
-            .finalize()
+            .finalize_cryptainer()
             .unwrap()
-            .write_cryptainer(&mut expected_cryptainer)
+            .write_to(&mut expected_cryptainer)
             .unwrap();
 
         let mut core = create(true, "cbor");
@@ -628,7 +628,7 @@ mod tests {
                 expected_payload_ciphertext[..payload_ciphertext.len()]
             );
         }
-        let finished = core.finalize().unwrap();
+        let finished = core.finalize_cryptainer().unwrap();
         payload_ciphertext.extend_from_slice(&finished.remaining_payload_ciphertext);
         assert_eq!(payload_ciphertext, expected_payload_ciphertext);
         assert_eq!(finished.cryptainer, expected_cryptainer);
@@ -639,7 +639,7 @@ mod tests {
     fn inline_chunks_return_nothing() {
         let mut core = create(false, "json");
         assert!(encrypt(&mut core, &[5; 255]).unwrap().is_empty());
-        let finished = core.finalize().unwrap();
+        let finished = core.finalize_cryptainer().unwrap();
         assert!(finished.remaining_payload_ciphertext.is_empty());
         assert!(finished.cryptainer.starts_with(b"{"));
     }
@@ -648,9 +648,9 @@ mod tests {
     fn states_are_enforced() {
         // After finalization
         let mut core = create(true, "json");
-        core.finalize().unwrap();
+        core.finalize_cryptainer().unwrap();
         assert_eq!(encrypt(&mut core, b"x").unwrap_err().kind(), ErrorKind::WrongState);
-        assert_eq!(core.finalize().unwrap_err().kind(), ErrorKind::WrongState);
+        assert_eq!(core.finalize_cryptainer().unwrap_err().kind(), ErrorKind::WrongState);
         core.close();
         core.close();
         assert_eq!(core.check_open().unwrap_err().kind(), ErrorKind::WrongState);
@@ -660,7 +660,7 @@ mod tests {
         encrypt(&mut core, b"abc").unwrap();
         core.close();
         assert_eq!(encrypt(&mut core, b"x").unwrap_err().kind(), ErrorKind::WrongState);
-        assert_eq!(core.finalize().unwrap_err().kind(), ErrorKind::WrongState);
+        assert_eq!(core.finalize_cryptainer().unwrap_err().kind(), ErrorKind::WrongState);
 
         // After a failure: a chunk source that fails midway
         struct FailingSource;
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert!(core.scratch.iter().all(|byte| *byte == 0));
         assert_eq!(encrypt(&mut core, b"x").unwrap_err().kind(), ErrorKind::WrongState);
-        assert_eq!(core.finalize().unwrap_err().kind(), ErrorKind::WrongState);
+        assert_eq!(core.finalize_cryptainer().unwrap_err().kind(), ErrorKind::WrongState);
         core.fail();
         core.close();
     }

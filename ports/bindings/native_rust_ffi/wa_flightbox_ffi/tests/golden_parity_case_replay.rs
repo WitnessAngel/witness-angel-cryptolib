@@ -29,7 +29,10 @@ fn decode_base64(text: &str) -> Vec<u8> {
     let mut accumulator = 0u32;
     let mut bit_count = 0;
     for character in text.bytes().filter(|character| *character != b'=') {
-        let value = BASE64_ALPHABET.iter().position(|candidate| *candidate == character).expect("base64 text");
+        let value = BASE64_ALPHABET
+            .iter()
+            .position(|candidate| *candidate == character)
+            .expect("base64 text");
         accumulator = accumulator << 6 | value as u32;
         bit_count += 6;
         if bit_count >= 8 {
@@ -115,7 +118,9 @@ impl GoldenCase {
 }
 
 fn location_text(location: &[c_char]) -> String {
-    unsafe { CStr::from_ptr(location.as_ptr()) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(location.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Replay a case through the C ABI in chunks of `chunk_size` (0: the whole payload in one call): the payload
@@ -142,8 +147,18 @@ fn replay(profile: *const WaFfiProfile, case: &GoldenCase, chunk_size: usize) ->
             location.len(),
         )
     };
-    assert_eq!(status, WA_FFI_STATUS_OK, "{}: creation at {}", case.name, location_text(&location));
-    let chunk_size = if chunk_size == 0 { case.payload.len().max(1) } else { chunk_size };
+    assert_eq!(
+        status,
+        WA_FFI_STATUS_OK,
+        "{}: creation at {}",
+        case.name,
+        location_text(&location)
+    );
+    let chunk_size = if chunk_size == 0 {
+        case.payload.len().max(1)
+    } else {
+        chunk_size
+    };
     let mut payload_ciphertext = Vec::new();
     for chunk in case.payload.chunks(chunk_size) {
         let mut output = null();
@@ -166,7 +181,7 @@ fn replay(profile: *const WaFfiProfile, case: &GoldenCase, chunk_size: usize) ->
     let mut cryptainer_length = 0;
     let cryptainer = unsafe {
         assert_eq!(
-            wa_ffi_encryptor_finish(
+            wa_ffi_encryptor_finalize_cryptainer(
                 encryptor,
                 &mut remaining,
                 &mut remaining_length,
@@ -213,7 +228,11 @@ fn every_golden_case_is_reproduced_byte_for_byte_at_every_chunk_size() {
         assert!(!case.chunk_sizes.is_empty());
         for &chunk_size in &case.chunk_sizes {
             let (payload_ciphertext, cryptainer) = replay(profile, &case, chunk_size);
-            assert!(cryptainer == case.cryptainer, "{}, chunk size {chunk_size}: cryptainer differs", case.name);
+            assert!(
+                cryptainer == case.cryptainer,
+                "{}, chunk size {chunk_size}: cryptainer differs",
+                case.name
+            );
             assert!(
                 payload_ciphertext == case.payload_ciphertext,
                 "{}, chunk size {chunk_size}: payload ciphertext differs",

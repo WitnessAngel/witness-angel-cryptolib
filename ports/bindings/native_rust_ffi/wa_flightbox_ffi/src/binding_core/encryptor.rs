@@ -75,10 +75,10 @@ enum LibraryEncryptor {
 }
 
 impl LibraryEncryptor {
-    fn encrypt_payload_chunk(&mut self, chunk: &[u8]) -> Result<(), BindingError> {
+    fn encrypt_chunk(&mut self, chunk: &[u8]) -> Result<(), BindingError> {
         match self {
-            Self::Inline(encryptor) => encryptor.encrypt_payload_chunk(chunk)?,
-            Self::Offloaded { encryptor, .. } => encryptor.encrypt_payload_chunk(chunk)?,
+            Self::Inline(encryptor) => encryptor.encrypt_chunk(chunk)?,
+            Self::Offloaded { encryptor, .. } => encryptor.encrypt_chunk(chunk)?,
         }
         Ok(())
     }
@@ -98,21 +98,21 @@ impl LibraryEncryptor {
     }
 
     /// Steps 2 (end) and 3, and the serialization of the cryptainer.
-    fn finalize(self) -> Result<FinishedOutputs, BindingError> {
+    fn finalize_cryptainer(self) -> Result<FinishedOutputs, BindingError> {
         let (finished_cryptainer, remaining_payload_ciphertext) = match self {
-            Self::Inline(encryptor) => (encryptor.finalize()?, Vec::new()),
+            Self::Inline(encryptor) => (encryptor.finalize_cryptainer()?, Vec::new()),
             Self::Offloaded {
                 encryptor,
                 payload_ciphertext_queue,
             } => {
-                let finished_cryptainer = encryptor.finalize()?;
+                let finished_cryptainer = encryptor.finalize_cryptainer()?;
                 let mut remaining_payload_ciphertext = Vec::new();
                 payload_ciphertext_queue.take_queued_bytes(&mut remaining_payload_ciphertext)?;
                 (finished_cryptainer, remaining_payload_ciphertext)
             }
         };
         let mut cryptainer_document = Vec::new();
-        finished_cryptainer.write_cryptainer(&mut cryptainer_document)?;
+        finished_cryptainer.write_to(&mut cryptainer_document)?;
         Ok(FinishedOutputs {
             remaining_payload_ciphertext,
             cryptainer_document,
@@ -181,7 +181,7 @@ impl OpenEncryptor {
         source: &mut S,
     ) -> Result<(), S::Error> {
         if chunk_length == 0 {
-            return Ok(self.library_encryptor.encrypt_payload_chunk(&[])?);
+            return Ok(self.library_encryptor.encrypt_chunk(&[])?);
         }
         self.scratch_buffer()?;
         let Self {
@@ -199,7 +199,7 @@ impl OpenEncryptor {
                 .get_mut(..window_length)
                 .ok_or(BindingError::new(Status::InternalError))?;
             source.copy_window(offset, window)?;
-            library_encryptor.encrypt_payload_chunk(window)?;
+            library_encryptor.encrypt_chunk(window)?;
             offset = offset.saturating_add(window_length);
         }
         Ok(())
@@ -293,7 +293,7 @@ impl Encryptor {
                 payload_ciphertext_queue,
             }
         } else {
-            LibraryEncryptor::Inline(CryptainerEncryptor::create(
+            LibraryEncryptor::Inline(CryptainerEncryptor::create_inline(
                 device_profile,
                 metadata.as_ref(),
                 &options,
@@ -340,7 +340,7 @@ impl Encryptor {
         deliver: impl FnOnce(&[u8]) -> Result<R, E>,
     ) -> Result<R, E> {
         self.with_open_encryptor(|open_encryptor| {
-            open_encryptor.library_encryptor.encrypt_payload_chunk(chunk)?;
+            open_encryptor.library_encryptor.encrypt_chunk(chunk)?;
             let OpenEncryptor {
                 library_encryptor,
                 lent_payload_ciphertext,
@@ -375,7 +375,7 @@ impl Encryptor {
 
     /// End of step 2 and step 3, at most once: `deliver` receives the outputs, kept until the encryptor is
     /// released. A failure of the Rust library or of `deliver` fails the encryptor.
-    pub fn finish<R, E: From<BindingError>>(
+    pub fn finalize_cryptainer<R, E: From<BindingError>>(
         &self,
         deliver: impl FnOnce(&FinishedOutputs) -> Result<R, E>,
     ) -> Result<R, E> {
@@ -393,7 +393,7 @@ impl Encryptor {
             ..
         } = *open_encryptor;
         drop(scratch_buffer);
-        *state = EncryptorState::Finished(library_encryptor.finalize()?);
+        *state = EncryptorState::Finished(library_encryptor.finalize_cryptainer()?);
         Self::deliver_finished_outputs(&mut state, deliver)
     }
 
@@ -493,9 +493,11 @@ mod tests {
 
     /// The outputs of the Rust library alone, for seed 7: (cryptainer document, payload ciphertext).
     fn library_outputs(document_format: DocumentFormat, offloaded: bool, payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
-        let device_profile =
-            wa_flightbox::DeviceProfile::load_from_cbor(&device_profile_sample(PROFILE_SAMPLE), &EncryptorLimits::default())
-                .unwrap();
+        let device_profile = wa_flightbox::DeviceProfile::load_from_cbor(
+            &device_profile_sample(PROFILE_SAMPLE),
+            &EncryptorLimits::default(),
+        )
+        .unwrap();
         let options = EncryptorOptions {
             document_format,
             ..EncryptorOptions::default()
@@ -512,13 +514,22 @@ mod tests {
                 &mut payload_ciphertext,
             )
             .unwrap();
-            encryptor.encrypt_payload_chunk(payload).unwrap();
-            encryptor.finalize().unwrap().write_cryptainer(&mut cryptainer).unwrap();
+            encryptor.encrypt_chunk(payload).unwrap();
+            encryptor
+                .finalize_cryptainer()
+                .unwrap()
+                .write_to(&mut cryptainer)
+                .unwrap();
         } else {
             let mut encryptor =
-                CryptainerEncryptor::<RustCryptoBackend>::create(&device_profile, None, &options, &mut hooks).unwrap();
-            encryptor.encrypt_payload_chunk(payload).unwrap();
-            encryptor.finalize().unwrap().write_cryptainer(&mut cryptainer).unwrap();
+                CryptainerEncryptor::<RustCryptoBackend>::create_inline(&device_profile, None, &options, &mut hooks)
+                    .unwrap();
+            encryptor.encrypt_chunk(payload).unwrap();
+            encryptor
+                .finalize_cryptainer()
+                .unwrap()
+                .write_to(&mut cryptainer)
+                .unwrap();
         }
         (cryptainer, payload_ciphertext)
     }
@@ -562,7 +573,7 @@ mod tests {
 
     fn finish_into(encryptor: &Encryptor, payload_ciphertext: &mut Vec<u8>) -> Vec<u8> {
         encryptor
-            .finish(|outputs| {
+            .finalize_cryptainer(|outputs| {
                 payload_ciphertext.extend_from_slice(outputs.remaining_payload_ciphertext());
                 Ok::<_, BindingError>(outputs.cryptainer_document().to_vec())
             })
@@ -596,7 +607,10 @@ mod tests {
                         }
                     }
                     let cryptainer = finish_into(&encryptor, &mut payload_ciphertext);
-                    assert_eq!(cryptainer, expected_cryptainer, "{format_code} {offloaded} {chunk_size}");
+                    assert_eq!(
+                        cryptainer, expected_cryptainer,
+                        "{format_code} {offloaded} {chunk_size}"
+                    );
                     assert_eq!(payload_ciphertext, expected_payload_ciphertext);
                 }
             }
@@ -612,7 +626,11 @@ mod tests {
         let encryptor = deterministic_encryptor(&profile, DOCUMENT_FORMAT_EXTENDED_JSON, true);
         let mut payload_ciphertext = Vec::new();
         let mut window_lengths = Vec::new();
-        for chunk in [&payload[..0], &payload[..COPIED_CHUNK_WINDOW_LENGTH + 3], &payload[COPIED_CHUNK_WINDOW_LENGTH + 3..]] {
+        for chunk in [
+            &payload[..0],
+            &payload[..COPIED_CHUNK_WINDOW_LENGTH + 3],
+            &payload[COPIED_CHUNK_WINDOW_LENGTH + 3..],
+        ] {
             let mut source = SliceSource {
                 chunk,
                 window_lengths: &mut window_lengths,
@@ -623,12 +641,20 @@ mod tests {
             assert_eq!(
                 encryptor.scratch_buffer_state().unwrap(),
                 ScratchBufferState {
-                    length: if chunk.is_empty() { 0 } else { COPIED_CHUNK_WINDOW_LENGTH },
+                    length: if chunk.is_empty() {
+                        0
+                    } else {
+                        COPIED_CHUNK_WINDOW_LENGTH
+                    },
                     holds_only_zeros: true
                 }
             );
         }
-        assert!(window_lengths.iter().all(|length| *length <= COPIED_CHUNK_WINDOW_LENGTH));
+        assert!(
+            window_lengths
+                .iter()
+                .all(|length| *length <= COPIED_CHUNK_WINDOW_LENGTH)
+        );
         assert_eq!(window_lengths.len(), 2 + 3);
         let cryptainer = finish_into(&encryptor, &mut payload_ciphertext);
         assert_eq!(cryptainer, expected_cryptainer);
@@ -652,7 +678,10 @@ mod tests {
         // Failed, so the scratch buffer is already released (wiped by Zeroizing)
         assert_eq!(encryptor.scratch_buffer_state().unwrap().length, 0);
         assert_eq!(
-            encryptor.encrypt_chunk_in_place(b"x", |_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            encryptor
+                .encrypt_chunk_in_place(b"x", |_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
     }
@@ -704,7 +733,9 @@ mod tests {
         let profile = profile();
         let encryptor = deterministic_encryptor(&profile, DOCUMENT_FORMAT_CBOR, true);
         encryptor
-            .encrypt_chunk_in_place(&payload(3 * RETAINED_OUTPUT_CAPACITY_LIMIT), |_| Ok::<_, BindingError>(()))
+            .encrypt_chunk_in_place(&payload(3 * RETAINED_OUTPUT_CAPACITY_LIMIT), |_| {
+                Ok::<_, BindingError>(())
+            })
             .unwrap();
         for _ in 0..2 {
             encryptor
@@ -721,7 +752,8 @@ mod tests {
         let mut payload_ciphertext = Vec::new();
         collect_chunk_output(&encryptor, b"payload", &mut payload_ciphertext);
         let cryptainer = finish_into(&encryptor, &mut payload_ciphertext);
-        let wrong_state = |result: Result<(), BindingError>| assert_eq!(result.unwrap_err().status(), Status::WrongState);
+        let wrong_state =
+            |result: Result<(), BindingError>| assert_eq!(result.unwrap_err().status(), Status::WrongState);
         wrong_state(encryptor.encrypt_chunk_in_place(b"late", |_| Ok(())));
         let mut source = SliceSource {
             chunk: b"late",
@@ -730,7 +762,7 @@ mod tests {
             failing_offset: None,
         };
         wrong_state(encryptor.encrypt_copied_chunk(4, &mut source));
-        wrong_state(encryptor.finish(|_| Ok(())));
+        wrong_state(encryptor.finalize_cryptainer(|_| Ok(())));
         // Still finished: the outputs stay readable
         let again = encryptor
             .read_finished_outputs(|outputs| Ok::<_, BindingError>(outputs.cryptainer_document().to_vec()))
@@ -746,22 +778,32 @@ mod tests {
     fn a_failed_delivery_fails_the_encryptor() {
         let profile = profile();
         let encryptor = deterministic_encryptor(&profile, DOCUMENT_FORMAT_CBOR, true);
-        let failure = encryptor.encrypt_chunk_in_place(b"payload", |_| Err::<(), _>(BindingError::new(Status::OutOfMemory)));
+        let failure =
+            encryptor.encrypt_chunk_in_place(b"payload", |_| Err::<(), _>(BindingError::new(Status::OutOfMemory)));
         assert_eq!(failure.unwrap_err().status(), Status::OutOfMemory);
         assert_eq!(
-            encryptor.encrypt_chunk_in_place(b"next", |_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            encryptor
+                .encrypt_chunk_in_place(b"next", |_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
         assert_eq!(
-            encryptor.finish(|_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            encryptor
+                .finalize_cryptainer(|_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
 
         let finished = deterministic_encryptor(&profile, DOCUMENT_FORMAT_CBOR, true);
-        let failure = finished.finish(|_| Err::<(), _>(BindingError::new(Status::OutOfMemory)));
+        let failure = finished.finalize_cryptainer(|_| Err::<(), _>(BindingError::new(Status::OutOfMemory)));
         assert_eq!(failure.unwrap_err().status(), Status::OutOfMemory);
         assert_eq!(
-            finished.read_finished_outputs(|_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            finished
+                .read_finished_outputs(|_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
     }
@@ -788,11 +830,17 @@ mod tests {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| encryptor.panic_while_locked()));
         assert!(panic.is_err());
         assert_eq!(
-            encryptor.encrypt_chunk_in_place(b"x", |_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            encryptor
+                .encrypt_chunk_in_place(b"x", |_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
         assert_eq!(
-            encryptor.finish(|_| Ok::<_, BindingError>(())).unwrap_err().status(),
+            encryptor
+                .finalize_cryptainer(|_| Ok::<_, BindingError>(()))
+                .unwrap_err()
+                .status(),
             Status::WrongState
         );
     }

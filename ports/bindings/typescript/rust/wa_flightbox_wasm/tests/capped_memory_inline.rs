@@ -29,7 +29,7 @@ fn inline_exhaustion_is_an_error_not_a_trap() {
     }
     let failure = match failure {
         Some(error) => error,
-        None => error_of(encryptor.finalize()),
+        None => error_of(encryptor.finalize_cryptainer()),
     };
     assert_eq!(failure.kind(), ErrorKind::OutOfMemory);
     encryptor.close();

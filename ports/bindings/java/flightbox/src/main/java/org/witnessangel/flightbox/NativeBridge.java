@@ -39,7 +39,7 @@ final class NativeBridge {
     static native byte @Nullable [] encryptChunkFromDirectBuffer(
             long encryptorHandle, ByteBuffer chunk, int position, int length) throws FlightboxException;
 
-    static native byte @Nullable [] finishEncryptor(long encryptorHandle) throws FlightboxException;
+    static native byte @Nullable [] finalizeCryptainer(long encryptorHandle) throws FlightboxException;
 
     static native byte @Nullable [] finishedCryptainer(long encryptorHandle) throws FlightboxException;
 

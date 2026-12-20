@@ -2,8 +2,8 @@
 
 ## 1. CPython name helper
 
-- [ ] 1.1 Add a helper to `src/wacryptolib/utilities/os_utils.py` that returns the NFC form of a name, or the name unchanged when it contains lone surrogates (design D4). Verify with unit tests in `tests/test_wacryptolib_utilities.py`: an NFD `Café` becomes NFC, an NFC name is unchanged, `ﬁle²` is unchanged (not NFKC), a surrogate-escaped Latin-1 name is unchanged, and an ASCII name is unchanged.
-- [ ] 1.2 Add a test in `tests/test_wacryptolib_keygen.py` pinning the passphrase rule: strip, then NFKC, then UTF-8. An NFD passphrase unlocks a key protected with its NFC form, and a passphrase with `ﬁ` equals one with `fi`. Verify the test passes against the unchanged `keygen.py`.
+- [x] 1.1 Add a helper to `src/wacryptolib/utilities/os_utils.py` that returns the NFC form of a name, or the name unchanged when it contains lone surrogates (design D4). Verify with unit tests in `tests/test_wacryptolib_utilities.py`: an NFD `Café` becomes NFC, an NFC name is unchanged, `ﬁle²` is unchanged (not NFKC), a surrogate-escaped Latin-1 name is unchanged, and an ASCII name is unchanged.
+- [x] 1.2 Add a test in `tests/test_wacryptolib_keygen.py` pinning the passphrase rule: strip, then NFKC, then UTF-8. An NFD passphrase unlocks a key protected with its NFC form, and a passphrase with `ﬁ` equals one with `fi`. Verify the test passes against the unchanged `keygen.py`.
 
 ## 2. CPython cryptainer storage
 

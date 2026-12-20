@@ -17,7 +17,7 @@ from .document_utils import (DocumentFormat, DOCUMENT_FORMATS, RECOGNIZED_EXTENS
 from .data_utils import (split_as_chunks, recombine_chunks, MAX_SHARED_SECRET_SHARD_COUNT, is_valid_shard_index,
                          do_split_secret_into_shards, do_recombine_secret_from_shards, pad_bytes_pkcs7,
                          unpad_bytes_pkcs7)
-from .os_utils import is_file_basename, get_memory_rss_bytes, get_nice_size
+from .os_utils import is_file_basename, get_nfc_file_name, get_memory_rss_bytes, get_nice_size
 from .time_utils import generate_uuid0, get_utc_now_date, is_datetime_tz_aware, check_datetime_is_tz_aware
 from .validation_utils import validate_data_against_schema, get_validation_micro_schemas
 from .workflow_utils import synchronized, catch_and_log_exception, TaskRunnerStateMachineBase, PeriodicTaskHandler

@@ -53,6 +53,31 @@ def test_passphrase_encoding():
         _encode_passphrase(b"abcd")
 
 
+def test_passphrase_normalization_rule():
+    # Passphrases are stripped, then converted to NFKC, then encoded in UTF-8 (unlike file names, kept in NFC)
+    nfc_passphrase = "Caf\xe9 cr\xe8me"
+    nfd_passphrase = unicodedata.normalize("NFD", nfc_passphrase)
+    assert nfd_passphrase != nfc_passphrase
+    expected_bytes = nfc_passphrase.encode("utf8")
+    assert _encode_passphrase(nfc_passphrase) == expected_bytes
+    assert _encode_passphrase(nfd_passphrase) == expected_bytes
+    assert _encode_passphrase(" \t%s\n" % nfd_passphrase) == expected_bytes  # Stripped first
+    assert _encode_passphrase("\ufb01le\xb2") == _encode_passphrase("file2") == b"file2"  # Compatibility folding
+    assert _encode_passphrase("\u3000x\u3000") == b"x"  # Stripped, ideographic spaces included
+
+    # A key protected with the NFC form is unlocked with the NFD form, and with compatibility equivalents
+    key_algo = "RSA_OAEP"
+    for protecting_passphrase, unlocking_passphrase in [
+        (nfc_passphrase, nfd_passphrase),
+        ("\ufb01ne passphrase", "fine passphrase"),
+    ]:
+        keypair = wacryptolib.keygen.generate_keypair(key_algo=key_algo, passphrase=protecting_passphrase)
+        private_key = load_asymmetric_key_from_pem_bytestring(
+            key_pem=keypair["private_key"], key_algo=key_algo, passphrase=unlocking_passphrase
+        )
+        _check_is_asymmetric_key_object(private_key)
+
+
 @pytest.mark.parametrize("key_algo", SUPPORTED_ASYMMETRIC_KEY_ALGOS)
 def test_keypair_unicity(key_algo):
     if key_algo.startswith("ML_"):

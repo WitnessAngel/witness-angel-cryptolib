@@ -31,6 +31,7 @@ from wacryptolib.utilities import (
     unpad_bytes_pkcs7,
     is_file_basename,
     get_nice_size,
+    get_nfc_file_name,
 )
 
 
@@ -791,3 +792,29 @@ def test_is_file_basename(tmp_path, monkeypatch):
     (tmp_path / "subdir").mkdir()
     assert is_file_basename("Notes.json")
     assert is_file_basename("subdir")
+
+
+def test_get_nfc_file_name():
+    import unicodedata
+
+    nfc_name = "Caf\xe9.mp4"
+    nfd_name = "Cafe\u0301.mp4"
+    assert unicodedata.normalize("NFD", nfc_name) == nfd_name
+    assert get_nfc_file_name(nfd_name) == nfc_name  # Combining accent composed
+    assert get_nfc_file_name(nfc_name) == nfc_name
+    assert get_nfc_file_name("report.crypt.json") == "report.crypt.json"  # ASCII unchanged
+
+    # Hangul conjoining jamo and stacked Vietnamese accents are composed too
+    assert get_nfc_file_name("\u1112\u1161\u11ab") == "\ud55c"
+    assert get_nfc_file_name(unicodedata.normalize("NFD", "Ti\u1ebfng Vi\u1ec7t")) == "Ti\u1ebfng Vi\u1ec7t"
+
+    # NFC, not NFKC: compatibility characters are kept, so the name reads as typed
+    assert get_nfc_file_name("\ufb01le\xb2") == "\ufb01le\xb2"
+
+    # Names which aren't valid Unicode are kept as given, even around decomposed characters
+    latin1_name = b"Caf\xe9.txt".decode("utf8", "surrogateescape")
+    assert latin1_name == "Caf\udce9.txt"
+    assert get_nfc_file_name(latin1_name) == latin1_name
+    mixed_name = "Cafe\u0301" + b"\xe9".decode("utf8", "surrogateescape")
+    assert get_nfc_file_name(mixed_name) == mixed_name
+    assert get_nfc_file_name("Cafe\u0301\ud800") == "Cafe\u0301\ud800"  # Unpaired UTF-16, as on Windows

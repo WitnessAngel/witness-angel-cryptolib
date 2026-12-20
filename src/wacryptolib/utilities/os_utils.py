@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import os
+import unicodedata
 from pathlib import PurePath
-
 
 
 def get_memory_rss_bytes():
@@ -37,3 +37,20 @@ def is_file_basename(path):
     if any(separator in path for separator in ("/", os.sep, os.altsep) if separator):
         return False
     return PurePath(path).name == path  # E.g. rejects "C:" on Windows
+
+
+def get_nfc_file_name(name: str) -> str:
+    """Return the Unicode NFC form of a file name, e.g. to build the name of a new file, or to compare names.
+
+    A name which isn't a valid Unicode string, because it contains surrogate code points (e.g. undecodable bytes of a
+    POSIX file name, decoded with surrogate escapes, or unpaired UTF-16 of a Windows file name), is returned as given.
+
+    NFC (not NFKC) never changes how a name reads: e.g. the ligature "ﬁ" and the superscript "²" are kept."""
+    assert isinstance(name, str), repr(name)
+    if name.isascii():
+        return name  # Fast path, an ASCII string being already in NFC
+    try:
+        name.encode("utf-8")  # Fails on surrogates, which have no UTF-8 encoding
+    except UnicodeEncodeError:
+        return name
+    return unicodedata.normalize("NFC", name)

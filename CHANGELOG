@@ -289,6 +289,34 @@ Development
 * The MicroPython flightbox refuses RSA public keys with an even exponent (e.g. 4 or 65538), like wacryptolib, C and
   Rust: being coprime with the odd modulus, they passed its checks, although no private key matches them, so the
   cryptainers were undecryptable; the encryptor specification lists "`e` odd" among the RSA key constraints (Â§11.2)
+* Decryption compares the root `cryptainer_metadata` with the copy stored in each decrypted key struct, a mismatch being
+  reported as an entry of the new type `DecryptionErrorType.METADATA_INTEGRITY_ERROR`, of ERROR criticity, the payload
+  being still returned
+* Decryption reports a shared secret whose cipherdict has more or fewer shard ciphertexts than configured shards as an
+  ASYMMETRIC_DECRYPTION_ERROR entry, instead of pairing ciphertexts with the wrong shard configurations
+* **BREAKING**: signature timestamps are now `int(time.time())`, a real Unix UTC timestamp, instead of a naive UTC
+  datetime read as local time (off by the UTC offset of the machine); signatures made before keep being verified
+* **BREAKING**: `check_cryptainer_metadata_sanity()`, new public function, checks cryptainer metadata before any random
+  draw (allowed types, text keys, at most 63 nesting levels, no naive datetime...), and encryption applies these
+  WA-CBOR limits in Extended JSON mode too, raising `SchemaValidationError` for metadata accepted before
+* New public `check_asymmetric_encryption_key_sanity()`, and both crypto backends check RSA public keys the same way
+  before encrypting (odd modulus, odd exponent from 3 to the modulus, coprime with it), pycryptodome having encrypted
+  with even exponents such as 2 or 65536, giving undecryptable ciphertexts
+* The post-quantum functions of the fallback crypto backend raise `AlgorithmNotSupported` (a `ValidationError`), so
+  decrypting a cryptainer with ML-KEM or ML-DSA layers on that backend only loses the branches concerned
+* **BREAKING**: `CryptainerEncryptionPipeline` and `PayloadEncryptionPipeline` raise `EncryptionError`, `ValueError` or
+  `TypeError` instead of `AssertionError` on misuse (e.g. an unknown signature policy, a non-bytes payload), enter a
+  failed state after an error (later calls raising `EncryptionError`), and refuse a final cryptainer file name ending
+  with the temporary suffix `~`; new `CryptainerEncryptionPipeline.abort()`, deleting the partial outputs, and
+  `PayloadEncryptionPipeline.set_output_stream()`
+* CLI: malformed Extended JSON documents (truncated, non-UTF-8, bad `$uuid`, too deeply nested) give a clean usage
+  error (exit code 2) instead of a traceback, like WA-CBOR ones
+* MicroPython flightbox: `CHACHA20_POLY1305` is supported as payload cipher and as symmetric key cipher, and used by the
+  demo (`AES_CBC`-only payloads have no integrity without signatures); text strings which are not sequences of Unicode
+  scalar values (e.g. lone surrogates), in the metadata and the cryptoconf, are refused before any random draw by the
+  new `ValidatingFlightBox` (used by `main.py`), since wacryptolib could neither load nor decrypt such cryptainers
+* Encryptor specification: new Â§1.3 on the security properties of cryptainers at rest; text strings written to
+  cryptainers MUST be sequences of Unicode scalar values
 
 
 Version 0.12

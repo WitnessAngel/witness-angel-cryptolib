@@ -62,6 +62,10 @@ class KeyConstraintError(FlightboxError):
     """A public key violates the constraints of its algorithm."""
 
 
+class RandomnessError(FlightboxError):
+    """The random generator of the board failed its health tests (repeated or all-zero output)."""
+
+
 def _check_dict(value, required, optional, label):
     if not isinstance(value, dict):
         raise InvalidInputError("%s must be a dict" % label)

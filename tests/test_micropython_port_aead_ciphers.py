@@ -294,6 +294,101 @@ def test_micropython_payload_encryptor_misuses(port, trustee_keys):
         port.PayloadEncryptor.apply_payload_macs(cryptainer, [{}, {}])
 
 
+def test_micropython_random_draws_are_conditioned_and_health_tested(port, monkeypatch):
+    import hashlib
+
+    utilities_module = importlib.import_module("cryptainer.flightbox_utilities_implementation")
+    samples = [bytes([i]) * 64 for i in range(1, 20)]
+    drawn_samples = []
+
+    def _fake_urandom(size):
+        assert size == 64
+        drawn_samples.append(samples[len(drawn_samples)])
+        return drawn_samples[-1]
+
+    monkeypatch.setattr(utilities_module, "_last_random_sample_digest", None)
+    monkeypatch.setattr(utilities_module, "os", types.SimpleNamespace(urandom=_fake_urandom))
+
+    def _expected_block(sample):
+        return hashlib.sha256(b"WA flightbox random block\x00" + sample).digest()
+
+    # The first draw runs the startup test, then each 32-byte block hashes a fresh sample
+    assert utilities_module._get_random_bytes(10) == _expected_block(samples[1])[:10]
+    assert len(drawn_samples) == 2
+    assert utilities_module._get_random_bytes(33) == (_expected_block(samples[2]) + _expected_block(samples[3]))[:33]
+    assert utilities_module._get_random_bytes(64) == _expected_block(samples[4]) + _expected_block(samples[5])
+    assert utilities_module._get_random_bytes(0) == b""
+    assert len(drawn_samples) == 6
+
+    # A stuck generator, or one returning zeros, fails the health tests, at startup as later on
+    for stuck_samples in ([b"\x07" * 64] * 2, [bytes(64)], [b"\x01" * 64, b"\x02" * 64, b"\x02" * 64]):
+        monkeypatch.setattr(utilities_module, "_last_random_sample_digest", None)
+        stuck_samples_iterator = iter(stuck_samples)
+        monkeypatch.setattr(
+            utilities_module, "os", types.SimpleNamespace(urandom=lambda size: next(stuck_samples_iterator))
+        )
+        with pytest.raises(port.RandomnessError, match="repeated or all-zero"):
+            for _ in range(2):
+                utilities_module._get_random_bytes(16)
+    assert issubclass(port.RandomnessError, port.FlightboxError)
+    monkeypatch.setattr(utilities_module, "os", types.SimpleNamespace(urandom=lambda size: b"short"))
+    with pytest.raises(port.RandomnessError, match="returned 5 bytes"):
+        utilities_module._get_random_bytes(16)
+
+
+def test_micropython_every_random_draw_goes_through_the_conditioned_generator(port, trustee_keys, monkeypatch):
+    import os
+
+    keystore_pool, keystore_data = trustee_keys
+    utilities_module = importlib.import_module("cryptainer.flightbox_utilities_implementation")
+    secret_sharing_module = importlib.import_module("cryptainer.pycryptodome_secret_sharing")
+    assert secret_sharing_module.rng is utilities_module._get_random_bytes
+
+    real_urandom = os.urandom
+    conditioned_draw_count = []
+
+    def _counting_urandom(size):
+        conditioned_draw_count.append(size)
+        return real_urandom(size)
+
+    def _forbidden_urandom(size):
+        raise AssertionError("Unconditioned random draw of %d bytes" % size)
+
+    monkeypatch.setattr(utilities_module, "os", types.SimpleNamespace(urandom=_counting_urandom))
+    monkeypatch.setattr(os, "urandom", _forbidden_urandom)  # Used by hpke_x25519_seal by default
+    pkcs1_defaults = importlib.import_module("pkcs1.defaults")  # Draws the OAEP seeds by default
+    monkeypatch.setattr(pkcs1_defaults.default_crypto_random, "getrandbits", _forbidden_urandom)
+
+    flightbox = port.FlightBox(_build_utilities(port, keystore_data))
+    cryptoconf = dict(
+        keychain_uid=KEYCHAIN_UID,
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo="[SHARED_SECRET]",
+                        key_shared_secret_threshold=1,
+                        key_shared_secret_shards=[
+                            dict(key_cipher_layers=[_asymmetric_layer("RSA_OAEP")]),
+                            dict(key_cipher_layers=[_asymmetric_layer("ECIES_X25519")]),
+                        ],
+                    ),
+                    dict(key_cipher_algo="AES_CBC", key_cipher_layers=[_asymmetric_layer("RSA_OAEP")]),
+                ],
+                payload_ciphertext_signatures=[],
+            )
+        ],
+    )
+    cryptainer, secrets = flightbox.generate_cryptainer_base_and_secrets(cryptoconf, cryptainer_metadata=None)
+    assert conditioned_draw_count  # Without any unconditioned draw
+
+    monkeypatch.undo()
+    cryptainer = _finish_cryptainer(cryptainer, secrets, payload=b"payload")
+    decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+    assert decrypted_payload == b"payload", operation_report.get_error_entries()
+
+
 def test_micropython_demo_uses_an_aead_payload_cipher():
     main_source = (MICROPYTHON_DIR / "main.py").read_text(encoding="utf8")
     payload_cipher_algos = re.findall(r"""payload_cipher_algo\s*=\s*["'](\w+)["']""", main_source)

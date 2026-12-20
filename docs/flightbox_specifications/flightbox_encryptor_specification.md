@@ -270,6 +270,25 @@ seeds, UUID random parts) MUST come from a cryptographically secure RNG (`os.ura
 equivalent, hardware RNG on microcontrollers). A seedable/pseudo-random generator MUST NOT be
 used.
 
+On microcontrollers, the generator behind `os.urandom()` or its equivalent depends on the board,
+and is only secure under conditions which the integrator MUST check in the documentation of the
+chip and of its firmware, before deploying an encryptor:
+
+- the generator MUST be seeded by a physical entropy source when the first secret is drawn. For
+  example, the hardware RNG of ESP32 chips only gives true random numbers while the RF subsystem
+  (Wi-Fi or Bluetooth) is running, or while the bootloader entropy source is enabled; otherwise
+  its output is pseudo-random, and such a board MUST enable one of them before encrypting;
+- raw entropy sources which are biased or correlated (e.g. the ring oscillator bit of the RP2040)
+  MUST be conditioned before use, by the firmware or by the encryptor; a dedicated TRNG (e.g. that
+  of the RP2350, or of STM32 chips) SHOULD be preferred when the board has one;
+- implementations SHOULD route every draw through a single function, which can then condition the
+  output (e.g. hash a larger sample, or run a hash-DRBG seeded from it) and run health tests: a
+  startup test, and a repetition test refusing a sample equal to the previous one or all zeros.
+  A failed test MUST stop the encryption before any output is produced.
+
+The MicroPython port does so (§10.1); the C, Rust and Go encryptors take their generator from
+the integrator, through their random hook, and refuse all-zero draws of 16 bytes or more.
+
 ### 3.2 UUID0 (`generate_uuid0`)
 
 Used for `cryptainer_uid` and for the default `keychain_uid`. 16 bytes:
@@ -1222,6 +1241,12 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   (via `pyaes`), as symmetric key cipher layers, and as payload ciphers, for which step 1 generates
   the symkeys; no `AES_EAX`; asymmetric: `RSA_OAEP` (via `pkcs1`, SHA-512) and
   `ECIES_X25519` (pure-Python HPKE seal);
+- every random draw (symkeys, nonces and IVs, UUID random bits, Shamir coefficients, HPKE ephemeral keys,
+  RSA-OAEP seeds) goes through `_get_random_bytes()`, which conditions `os.urandom()`: each 32-byte block
+  of output is the SHA-256 of a fresh 64-byte sample, enough for a generator giving at least 5 bits of
+  min-entropy per byte; its first call runs a startup test, and a sample equal to the previous one, or
+  all zeros, raises `RandomnessError`. The conditions of §3.1 on the board's generator still apply
+  (e.g. RF or bootloader entropy enabled on ESP32 boards);
 - step 2 streamed by `PayloadEncryptor` (`src/cryptainer/payload_encryption.py`), with one cipher
   context per payload cipher layer (§7): `encrypt(chunk)`, then `finalize()` giving the last bytes and
   the `payload_macs` of each layer, which `apply_payload_macs()` writes into the cryptainer; it refuses
@@ -1517,7 +1542,8 @@ cryptainer.
 11. Sub-trees reused in the cryptoconf MUST be duplicated in the cryptainer (§6.6).
 12. Symkeys and the `secrets` structure MUST stay in memory only, and SHOULD be wiped after
     use where the language allows it.
-13. Every random value MUST come from a CSPRNG (§3.1).
+13. Every random value MUST come from a CSPRNG (§3.1), seeded by a physical entropy source on
+    microcontrollers, under the conditions of the board (§3.1).
 14. The parts of file names chosen by an implementation MUST be lowercase:
     - cryptainer and payload suffixes;
     - extensions, including record extensions taken from a configuration;

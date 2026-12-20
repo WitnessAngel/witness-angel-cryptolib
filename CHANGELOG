@@ -477,6 +477,11 @@ Development
   wrapping, refuses a symmetric key and nonce or IV it already used, since encrypting a payload chunk by chunk with
   it reused the ChaCha20 nonce; the encryptor specification requires one cipher context per payload layer over the
   whole payload (§7, rule 28)
+* MicroPython flightbox: every random draw (symkeys, nonces, IVs, UUID random bits, Shamir coefficients, HPKE
+  ephemeral keys, RSA-OAEP seeds) goes through `_get_random_bytes()`, which hashes 64-byte samples of `os.urandom()`
+  into 32-byte blocks, runs a startup test, and raises the new `RandomnessError` on a repeated or all-zero sample;
+  the encryptor specification lists the conditions of board generators (e.g. RF or bootloader entropy enabled on
+  ESP32, conditioning of raw sources like the RP2040 ring oscillator) in §3.1
 
 
 

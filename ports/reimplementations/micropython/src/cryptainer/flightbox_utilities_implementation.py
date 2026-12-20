@@ -4,6 +4,7 @@ from .input_validation import (
     InvalidInputError,
     KeyConstraintError,
     MissingPublicKeyError,
+    RandomnessError,
     UnsupportedFeatureError,
     validate_flightbox_inputs,
 )
@@ -13,6 +14,7 @@ import binascii
 import hashlib
 import logging
 from extjson import dump_to_json_bytes
+from . import pycryptodome_secret_sharing as _pycryptodome_secret_sharing
 from .pycryptodome_secret_sharing import Shamir as _Shamir
 from data_utils import MAX_SHARED_SECRET_SHARD_COUNT, do_split_secret_into_shards, split_as_chunks
 from .fallback_adapter import encrypt_via_rsa_oaep, encrypt_via_aes_cbc
@@ -32,9 +34,44 @@ def _shamir_128b_split_func(*args, **kwargs):
     return _Shamir.split(*args, **kwargs)
 
 
+_RANDOM_SAMPLE_SIZE = 64  # Bytes of os.urandom() hashed into each 32-byte block of output
+_RANDOM_CONDITIONING_PREFIX = b"WA flightbox random block\x00"
+_last_random_sample_digest = None  # For the repetition test, None until the startup test
+
+
+def _draw_random_sample():
+    """Draw a raw sample from os.urandom(), refusing it if it repeats the previous one or is all zeros (a stuck or
+    unseeded generator), like the continuous test of FIPS 140-2."""
+    global _last_random_sample_digest
+    sample = os.urandom(_RANDOM_SAMPLE_SIZE)
+    if not isinstance(sample, bytes) or len(sample) != _RANDOM_SAMPLE_SIZE:
+        raise RandomnessError("os.urandom() returned %d bytes instead of %d" % (len(sample), _RANDOM_SAMPLE_SIZE))
+    sample_digest = hashlib.sha256(sample).digest()
+    if sample == bytes(_RANDOM_SAMPLE_SIZE) or sample_digest == _last_random_sample_digest:
+        raise RandomnessError("The random generator of the board returned repeated or all-zero bytes")
+    _last_random_sample_digest = sample_digest
+    return sample
+
+
 def _get_random_bytes(nbytes):
-    """Like pycryptodome, we rely on the randomness of the OS!"""
-    return os.urandom(nbytes)
+    """Every random draw of the port (symkeys, nonces and IVs, UUID random bits, Shamir coefficients, HPKE ephemeral
+    keys, RSA-OAEP seeds) goes through this function, which conditions os.urandom(): each 32-byte block of output is
+    the SHA-256 of a fresh 64-byte sample, so that a generator giving at least 5 bits of min-entropy per byte still
+    yields full-entropy blocks. The first call runs a startup test (a first sample, only compared with the next),
+    and each sample is compared with the previous one (see the requirements of section 3.1 of the encryptor
+    specification on the generator of each board)."""
+    if _last_random_sample_digest is None:
+        _draw_random_sample()  # Startup test: the next sample must differ from this one
+    blocks = []
+    remaining = nbytes
+    while remaining > 0:
+        blocks.append(hashlib.sha256(_RANDOM_CONDITIONING_PREFIX + _draw_random_sample()).digest())
+        remaining -= 32
+    return b"".join(blocks)[:nbytes]
+
+
+# The verbatim copy of pycryptodome's Shamir draws its coefficients from its "rng" global
+_pycryptodome_secret_sharing.rng = _get_random_bytes
 
 
 _EPOCH_2000_UNIX_TIME = 946684800  # Seconds from 1970-01-01 to 2000-01-01 (UTC)
@@ -60,7 +97,7 @@ def _generate_uuid0() -> UUID:  # Adapted from "uuid0" MIT package
     tsi = _get_unix_time_in_ten_thousandths_of_second()
     # Pack as an 8-byte uint and drop the first 2 bytes:
     t_bytes = struct.pack('>Q', tsi)[2:]
-    r_bytes = os.urandom(10)
+    r_bytes = _get_random_bytes(10)
 
     return UUID(bytes=t_bytes + r_bytes)
 
@@ -166,7 +203,7 @@ def _perform_chunked_encryption_via_rsa_oaep(plaintext: bytes, key_dict: dict) -
     plaintext_chunks = split_as_chunks(plaintext, chunk_size=RSA_OAEP_CHUNKS_SIZE,
                                        must_pad=False, accept_incomplete_chunk=True)
 
-    ciphertext_chunks = encrypt_via_rsa_oaep(plaintext_chunks, public_key=key)
+    ciphertext_chunks = encrypt_via_rsa_oaep(plaintext_chunks, public_key=key, get_random_bytes=_get_random_bytes)
     return dict(ciphertext_chunks=ciphertext_chunks)
 
 
@@ -281,7 +318,9 @@ class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
             return _perform_chunked_encryption_via_rsa_oaep(plaintext=plaintext, key_dict=key_dict)
         elif cipher_algo == "ECIES_X25519":
             import hpke_x25519_seal  # Lazy, to spare RAM on RSA-only deployments
-            kem_ciphertext, ciphertext = hpke_x25519_seal.seal(key_dict["key"], plaintext)
+            kem_ciphertext, ciphertext = hpke_x25519_seal.seal(
+                key_dict["key"], plaintext, ephemeral_private_key=_get_random_bytes(32)
+            )
             return dict(kem_ciphertext=kem_ciphertext, ciphertext=ciphertext)
         elif cipher_algo == "CHACHA20_POLY1305":
             return _encrypt_via_chacha20_poly1305(plaintext=plaintext, key_dict=key_dict)

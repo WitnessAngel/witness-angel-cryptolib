@@ -1322,8 +1322,8 @@ Deno and Bun. What differs from the Rust profile:
   Node.js file helper are built on these calls;
 - all randomness comes from `crypto.getRandomValues` and the clock from `Date.now()`; nothing in the release
   module takes random bytes, a seed or a time;
-- metadata is given as WA-CBOR bytes or as a tree of JavaScript values, refused when it has a type outside the
-  sub-profile (floats among others);
+- metadata is a `CryptainerMetadata`, made from WA-CBOR bytes or from a tree of JavaScript values, and refused
+  when it is made if it has a type outside the sub-profile (floats among others);
 - a trap of the module (a bug, or an allocation that cannot fail gracefully) leaves its instance unusable, and every
   later call of the page or Worker is refused;
 - the module is isolated from nothing in its JavaScript realm: any script of the page can read its memory, or
@@ -1347,8 +1347,8 @@ or later). What differs from the Rust profile:
   platforms) and the clock from the system time; no release library takes random bytes, a seed or a time, a
   deterministic generator existing only in a separate test build, which the release builds are checked not to
   contain;
-- metadata is given as WA-CBOR bytes, or as a tree of values of the language that the layer encodes, with the types
-  of the sub-profile only;
+- metadata is a `CryptainerMetadata`, made from WA-CBOR bytes or from a tree of values of the language that the
+  layer encodes, with the types of the sub-profile only;
 - the native layer reports every error as a status of "Error categories" (section 5) with the location of the
   faulty item; a Rust panic is caught at the boundary and reported as an internal error, after which the encryptor
   refuses every call, while a second panic during unwinding, or the failure of a small allocation, aborts the
@@ -1388,6 +1388,46 @@ Reading the C, Rust or Go sources is not needed, but the test vector generators 
 are written in Python against wacryptolib and give expected bytes for each primitive; the Rust tree
 stores their output as JSON files (`ports/reimplementations/rust/test_vectors/`), which the Go tests read
 in place.
+
+### 10.7 Encryptor API across languages
+
+The C, Rust and Go libraries and the TypeScript, Java and Swift bindings give each operation the same name, in the
+casing of their language (snake_case with the `wa_` prefix in C, snake_case in Rust, exported CamelCase in Go,
+lowerCamelCase in TypeScript, Java and Swift), apart from the idioms listed in the table. Payload ciphertext is
+returned by each chunk call and by the finalizing call in TypeScript, and pushed to the destination given at
+creation everywhere else. Errors read `WA_STATUS_<NAME>: <description>`, followed by ` (at <location>)` when the
+error has a location, and by `: <detail>` when it wraps a detail or a cause (C returns status codes only). This table
+is updated in the same change as any operation it names.
+
+| Operation | C | Rust | Go | TypeScript | Java | Swift |
+|---|---|---|---|---|---|---|
+| Load a device profile | `wa_device_profile_load_from_cbor` | `DeviceProfile::load_from_cbor` | `LoadDeviceProfile` | `DeviceProfile.load` | `DeviceProfile.load` | `DeviceProfile(cbor:limits:)` |
+| Limits | `WA_MAX_*` macros (compile time) | `EncryptorLimits` | `EncryptorLimits`, `DefaultEncryptorLimits()`, `NewEncryptorLimits(...)` | `EncryptorLimits`, `DEFAULT_ENCRYPTOR_LIMITS` | `EncryptorLimits` | `EncryptorLimits` |
+| Limits of a profile | — | `limits()` | `Limits()` | `limits` | `getLimits()` | `limits` |
+| Metadata | `wa_value_t` tree | `Value` tree | `map[string]any`, `DecodeMetadataFromCBOR` | `CryptainerMetadata.of(tree)`, `CryptainerMetadata.fromWaCbor(bytes)` | `CryptainerMetadata.of(Map)`, `CryptainerMetadata.fromWaCbor(byte[])` | `CryptainerMetadata(_:)`, `CryptainerMetadata(waCbor:)` |
+| Options | `wa_cryptainer_encryptor_options_t` (`document_format`, `platform_hooks`) | `EncryptorOptions` (`document_format`, `payload_processing_slice_size`) | `EncryptorOptions` (`DocumentFormat`, `PayloadProcessingSliceSize`, `Hooks`, `MaxInlineCiphertextSize`) | `documentFormat`, `payloadProcessingSliceSize` | `EncryptorOptions` (`withDocumentFormat`, `withPayloadProcessingSliceSize`) | `EncryptorOptions` (`documentFormat`, `payloadProcessingSliceSize`) |
+| Create, inline | `wa_cryptainer_encryptor_create_inline` | `CryptainerEncryptor::create_inline` | `NewInlineEncryptor` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor(inline:)` |
+| Create, offloaded | `wa_cryptainer_encryptor_create_offloaded` (payload sink) | `CryptainerEncryptor::create_offloaded` (sink) | `NewOffloadedEncryptor` (`io.Writer`) | `CryptainerEncryptor.createOffloaded` | `CryptainerEncryptor.createOffloaded` (`OutputStream`) | `CryptainerEncryptor(offloaded:)` (closure or `FileHandle`) |
+| Encrypt a chunk | `wa_cryptainer_encryptor_encrypt_chunk` | `encrypt_chunk` | `Write`, `ReadFrom` | `encryptChunk` | `encryptChunk` | `encrypt(chunk:)` |
+| Getters | `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded` | `document_format()`, `is_offloaded()` | `DocumentFormat()`, `IsOffloaded()` | `documentFormat`, `isOffloaded` | `getDocumentFormat()`, `isOffloaded()` | `documentFormat`, `isOffloaded` |
+| Finalize | `wa_cryptainer_encryptor_finalize_cryptainer` | `finalize_cryptainer` | `FinalizeCryptainer` | `finalizeCryptainer()` | `finalizeCryptainer()` | `finalizeCryptainer()` |
+| Finished cryptainer document | `wa_cryptainer_encryptor_write_cryptainer` | `FinishedCryptainer::write_to` | `FinishedCryptainer.WriteTo` | `document` | `toByteArray()`, `writeTo(OutputStream)` | `document`, `write(to:)` |
+| Its format and suffix | `wa_cryptainer_encryptor_get_document_format`, `wa_document_format_get_cryptainer_suffix` | `document_format()`, `cryptainer_suffix()` | `DocumentFormat()`, `CryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` | `getDocumentFormat()`, `getCryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` |
+| Payload ciphertext left at finalization | pushed to the sink | pushed to the sink | written to the writer | `remainingPayloadCiphertext` | written to the stream | given to the closure or written to the file |
+| Release | `wa_cryptainer_encryptor_destroy`, `wa_device_profile_destroy` | drop | `Close` (encryptor) | `close()` | `close()` | `close()` |
+| One call | `wa_cryptainer_encrypt_payload_in_one_call` | `encrypt_payload_in_one_call` | `EncryptPayloadInOneCall` | `encryptPayloadInOneCall` | `CryptainerEncryptor.encryptPayloadInOneCall` | `CryptainerEncryptor.encryptPayloadInOneCall` |
+| File helper | — | — | `EncryptToFiles` | `encryptToFiles` (`./node`) | `CryptainerFiles.encryptToFiles` | `CryptainerFiles.encryptToFiles` |
+| Basename helpers | — | — | `NormalizeCryptainerBasename`, `CryptainerFileName` | `normalizeCryptainerBasename`, `cryptainerFileName` | `CryptainerFiles.normalizeCryptainerBasename`, `CryptainerFiles.cryptainerFileName` | `CryptainerFiles.normalizedCryptainerBasename`, `CryptainerFiles.cryptainerFileName` |
+| Payload file suffix | `WA_OFFLOADED_PAYLOAD_SUFFIX` | `OFFLOADED_PAYLOAD_SUFFIX` | `OffloadedPayloadSuffix` | `OFFLOADED_PAYLOAD_SUFFIX` | `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` | `offloadedPayloadSuffix` |
+| Version | `WA_FLIGHTBOX_VERSION` | `VERSION` | `Version` | `FLIGHTBOX_VERSION` | `FlightboxLibrary.getVersion()` | `FlightboxLibrary.version` |
+| Build information | `wa_flightbox_get_build_information()` | `build_information::<B>()` | `GetBuildInformation()` | `getBuildInformation()` | `FlightboxLibrary.getBuildInformation()` | `FlightboxLibrary.buildInformation` |
+
+The build information holds at least `implementation` (`c`, `rust`, `go`, `typescript`, `java` or `swift`),
+`version`, `backend`, `document_formats` and `test_support`, in the casing of each language; the bindings add the
+version of the Rust library they wrap, and the `build-info` subcommand of each test driver prints the same fields.
+In wacryptolib, `CryptainerEncryptionPipeline.finalize_cryptainer()` is the finalizing call, `finalize()` being a
+deprecated alias; `PayloadEncryptionPipeline.finalize()` and the encryption nodes keep their name, since they make no
+cryptainer.
 
 ---
 

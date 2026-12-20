@@ -192,7 +192,8 @@ final class BufferedOutputFile {
     }
 
     /// Write what is still buffered, have the operating system write the file to its storage device, and close it:
-    /// after a success, the content survives a power loss, and so does a renaming of the file made afterwards.
+    /// after a success, the content survives a power loss. A renaming of the file made afterwards may not, the parent
+    /// directory not being flushed (unlike the C and Go tools; flightbox CLI specification, section 7).
     func finish() -> Bool {
         let isWritten = flush() && synchronize(fileDescriptor)
         let isClosed = close(fileDescriptor) == 0

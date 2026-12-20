@@ -86,12 +86,13 @@ MAY differ, but implementations SHOULD print the C messages, which the interop s
 
 - Arguments are text. On Windows, a tool MUST read its command line in UTF-16 (the wide-character command line) and
   convert it to UTF-8, so that every file name is reachable; the ANSI code page of `main()`'s arguments cannot name
-  every file. On POSIX systems, C and Go take arguments as given; Rust requires them in UTF-8 on every system, and
-  the JVM decodes them with the locale (section 7).
+  every file. On POSIX systems, C takes arguments as given; Rust, Go and Swift require them in UTF-8 on every
+  system, and the JVM decodes them with the locale (section 7).
 - An argument that cannot be converted (an unpaired surrogate on Windows, or invalid UTF-8 where the language requires
   Unicode arguments) MUST be refused before anything else is done, rather than silently changed. Which exit code this
-  gives is an open point (section 8). Under Node.js (WASI) and in Java, such characters arrive already replaced by
-  U+FFFD, so the tools cannot see them.
+  gives is an open point (section 8). Under Node.js (WASI), such characters arrive already replaced by U+FFFD, and
+  in Java on Windows by the ANSI conversion of the command line (most likely `?` or a best-fit character), so the
+  tools cannot see them.
 - Wildcards are never expanded by the tools.
 - `-` alone names stdin wherever a file is read, where this specification allows it.
 
@@ -184,12 +185,14 @@ Arguments are read from left to right:
 1. `-h` or `--help` stops the parsing: the usage is printed on stdout and the tool exits with 0, even if later
    arguments are invalid. An invalid argument before it gives a usage error instead.
 2. An option that takes a value takes the next argument as its value, whatever it is (even if it starts with `-`). An
-   option given again replaces its earlier value. `--option=value`, grouped short options (`-pf`) and the `--`
-   end-of-options marker are not supported.
+   option given again replaces its earlier value. The value of `--chunk-size` and of `--format` is checked where it
+   appears, against the rules below: an invalid value is a usage error even if a later occurrence of the option
+   replaces it, and the first error from the left is the one reported. `--option=value`, grouped short options
+   (`-pf`) and the `--` end-of-options marker are not supported.
 3. Any other argument that starts with `-` and is not `-` alone is an unknown option.
 4. The first remaining argument is `INPUT_FILE`; a second one is an unexpected argument.
 
-Then:
+Then, once every argument is read (the last two rules excepted, checked in step 2):
 
 - `INPUT_FILE` and `-p` are required;
 - at most one of `INPUT_FILE`, `PROFILE` and `METADATA` may be `-`;
@@ -289,6 +292,10 @@ Both refusals happen before anything is read or encrypted. The outputs created w
 exclusively (`O_EXCL`, `CREATE_NEW`), so an output that appears during the run makes it fail rather than be
 overwritten: `Error: cannot create <path> (existing file?)`.
 
+Existence is that of the target of a symbolic link, every port following links: a link to nothing is not an existing
+output, so the run reads and encrypts, then fails at the exclusive creation with the line above. With `--force
+--bundle`, such a link at the payload path is neither moved aside nor deleted.
+
 ### 3.6 Replacing outputs (`--force`)
 
 With `--force`, a failure before or during the commit (steps 1 to 5 below) MUST leave the existing outputs as they
@@ -363,10 +370,11 @@ Contexts of status error lines:
 | `finalization failed` | finalization (step 10) |
 | `cryptainer writing failed` | cryptainer output (step 12) |
 
-Other error lines (besides those of sections 3.2, 3.5 and 3.6):
+Other error lines (besides those of sections 3.2, 3.3, 3.5 and 3.6):
 
 ```
 Error: cannot read the command line
+Error: the arguments are not valid Unicode
 Error: cannot read the profile <path>
 Error: cannot read the metadata <path>
 Error: cannot open the input file <path>
@@ -397,7 +405,9 @@ internal functions of the port and a deterministic platform, and MUST NOT be shi
 - **Output**: one JSON object, on one line, ending with a newline. Byte strings are lowercase hex strings, numbers
   are JSON integers, `"status"` holds a status name (section 2.4). Readers MUST parse it as JSON, not depend on key order or
   white space. Implementations SHOULD print the C layout, `{"key": value, "key": value}`, keys in the order of
-  section 4.3 (the extra fields of section 4.4 may come first: Rust and Go print `implementation` before `backend`).
+  section 4.3. The extra fields of section 4.4 come where the port puts them: Rust, Go and Java print
+  `implementation` first and their other extra fields just before `status`; the Swift driver prints compact JSON
+  with sorted keys (section 7).
 - **Data fields** are printed only when the status is `WA_STATUS_OK`, unless section 4.3 says otherwise. Exception, in
   C and Rust: tree fields are printed one format after the other, so if the WA-CBOR writer fails after the Extended
   JSON one succeeded, the object holds `"json"` next to the error status.
@@ -407,8 +417,10 @@ internal functions of the port and a deterministic platform, and MUST NOT be shi
 - **Exit codes**: 0 when the subcommand ran, even if it reports an error status; 2 on usage errors (an unknown
   subcommand, a wrong argument count, an invalid argument, an unreadable `@FILE`), with the usage text on stderr; 1 on
   a failure of the driver itself (an unreadable file named by an option, not by `@`; a file that cannot be written; out
-  of memory; stdout that cannot be written), with an `Error:` line on stderr, except when stdout cannot be written or
-  memory runs out, where every port exits with 1 silently.
+  of memory; stdout that cannot be written), with an `Error:` line on stderr, except when stdout cannot be written,
+  where every port exits with 1 without a line. Out of memory is reported where the port can catch it (C and Java:
+  `Error: cannot read an input file, or out of memory`; the C `hpke-seal` and `wrap-key` exit with 1 without a line),
+  and is a crash elsewhere (section 7).
 
 ### 4.3 Subcommands
 
@@ -490,7 +502,7 @@ prints:
 |---|---|---|
 | `status` | yes | status of the whole operation: profile loading, metadata decoding, creation, chunks, finalization, writing |
 | `location` | yes | location of the faulty item, `""` when there is none |
-| `random_call_count` | SHOULD | number of calls to the random generator, zero-length calls included |
+| `random_call_count` | SHOULD | number of calls to the random generator; a draw of zero bytes makes no call |
 | `peak_allocated_bytes`, `leaked_block_count`, `unwiped_secret_release_count` | MAY | figures of an instrumented allocator (C only) |
 
 An unreadable profile, payload or metadata file (`Error: cannot read an input file, or out of memory`) or a failure to
@@ -544,8 +556,8 @@ response. The current directory is that of the driver process. A client MUST run
   tools look for the native library next to their JARs, and set the system property
   `org.witnessangel.flightbox.library.path` to it when it is there and the property is not set already (it can be set
   through `JAVA_OPTS` in the start scripts); otherwise the library is looked for in `java.library.path`, then in the
-  desktop natives JAR. The Java CLI decodes `-m` metadata with a function that only test-support builds of the native
-  library have, which the installation of the host tools ships.
+  desktop natives JAR (not part of the installation of the host tools). The Java CLI decodes `-m` metadata with a
+  function that only test-support builds of the native library have, which the installation of the host tools ships.
 - **Swift.** The tools run on macOS and Linux only, so the Windows rules of sections 3.5 to 3.7 do not apply to them.
   They link the test-support build of the native library, whose function `wa_ffi_test_check_metadata_decoding` decodes
   `-m` metadata. Their test driver only offers `build-info`, so the interop suite runs the file tests of
@@ -596,26 +608,26 @@ As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C
 
 | Topic | Differences |
 |---|---|
-| Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust (on every system, so native Rust cannot take a non-UTF-8 file name on POSIX), Go and Swift: `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters by U+FFFD (non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver does not convert its arguments to UTF-8 on Windows; the Rust, Go and Swift drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
+| Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust, Go and Swift (on every system, so they cannot take a non-UTF-8 file name on POSIX): `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters (by `?` or a best-fit character with the ANSI code page of Windows; non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver does not convert its arguments to UTF-8 on Windows; the Rust, Go and Swift drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
 | Same-file check (Rust, POSIX) | Rust uses the `same_file` crate, which opens both paths for reading: an unreadable output is never recognised as an input, and a FIFO at an output path blocks the tool, this check coming before the existence check. C and Go compare the device and inode from `stat` |
-| Formats of the build | Go and Java always have both formats: the usage always says `(default: json)` and the format check never fails |
-| Usage text | Rust and Java word the `--bundle` and `--force` lines differently |
+| Formats of the build | Go, Java and Swift always have both formats: the usage always says `(default: json)` and the format check never fails |
+| Usage text | Rust, Java and Swift word the `--bundle` and `--force` lines differently |
 | Payload output creation | C creates it before the encryptor (section 3.4, step 8); Rust, Go, Java and Swift after |
 | Read-only check before the commit (Windows) | Rust and Java have none. A read-only payload file is moved aside and replaced; Rust then deletes its `.old-NNN` copy (the standard library deletes read-only files; exit 0, no warning), Java warns that it cannot (exit 0, the copy left behind). A read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The suite tests the read-only payload case for C only, and its comment on the non-C behaviour is out of date for Rust |
 | Permissions kept on replacement, `0644` default | Rust, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files; Go behaves like C. The suite tests this for C only |
 | Directory flush after the commit | Rust, Java and Swift have none |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through |
-| Status of write failures | Java and Swift report every cryptainer write failure as `WA_STATUS_SINK_WRITE_FAILURE` (Swift in the context `cryptainer writing failed`). Swift buffers its payload output (64 KiB) like Java, so a payload write failure during the encryption comes in the context `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, and only a failure of the last flush as `Error: cannot write <payload file>`. Its payload output is buffered (64 KiB) and flushed by the finalization, so payload write failures come in the contexts `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, instead of `Error: cannot write <payload file>` |
-| Error locations | C truncates them to 255 bytes |
+| Status of write failures | Java and Swift report every failure of the cryptainer output as `WA_STATUS_SINK_WRITE_FAILURE`, in the context `cryptainer writing failed`. In Java, the finalization flushes the payload buffer (64 KiB), so a failure of the last buffered write comes as `finalization failed` with `WA_STATUS_SINK_WRITE_FAILURE`, and `Error: cannot write <payload file>` is left for a failure of the sync or of the close. Swift handles the payload output like C, with a 64 KiB buffer |
+| Error locations | C truncates them to 255 bytes, never inside a `\xNN` escape; Swift to 4095 bytes (the capacity of its location buffers), at a UTF-8 character boundary only, so possibly inside an escape |
 | Java and Swift metadata check | the Java and Swift CLIs decode metadata through a test-support function of the native library |
 | `build-info` | Rust adds `implementation: "rust"` (and `target_architecture: "wasm32"` for WASI); Go adds `implementation`, `fips140_enabled`, `fips140_version`, `go_version`; Java and Swift add `implementation` and `subcommands` |
 | Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |
-| Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line |
+| Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line. It prints compact JSON with sorted keys (`{"backend":…,"document_formats":…,"implementation":"swift","status":…,"subcommands":…}`), not the C layout |
 | `encrypt-cryptainer` output | Rust and Go print `status`, `location`, `random_call_count`; Java prints `status` and `location` only |
 | Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
 | Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |
 | Driver output on a late failure | C prints field by field, so a failure can leave a partial object (exit 1); the others print the object whole |
-| Crashes | Rust: a panic exits with 101 in debug builds (those the suite uses); release builds abort (`panic = "abort"`: SIGABRT, 134, on POSIX, `0xC0000409` on Windows), and a failed allocation aborts in every build. WASI builds are release builds, so a panic is a trap: exit 1 with a JavaScript stack trace. Go: panics and allocation failures (a 1 GiB chunk) exit with 2. Java: an uncaught exception or error (a missing native library, an out-of-memory error outside the guarded allocations) prints `Exception in thread "main"` and a stack trace, exit 1; in batch mode, this goes into the response |
+| Crashes | Rust: a panic exits with 101 in debug builds (those the suite uses); release builds abort (`panic = "abort"`: SIGABRT, 134, on POSIX, `0xC0000409` on Windows), and a failed allocation aborts in every build. WASI builds are release builds, so a panic is a trap: exit 1 with a JavaScript stack trace. Go: panics and allocation failures (a 1 GiB chunk) exit with 2. Java: an uncaught exception or error (a missing native library, an out-of-memory error outside the guarded allocations) prints `Exception in thread "main"` and a stack trace, exit 1; in batch mode, this goes into the response. Swift: a runtime trap (such as a failed allocation while reading a file) ends the process on a signal (SIGILL or SIGTRAP, depending on the processor), without an `Error:` line |
 
 ---
 
@@ -627,8 +639,8 @@ Decisions to take before this draft becomes normative:
    directory flush, write-through renames, and for Rust a same-file check by device and inode), or relax sections 3.5
    to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
-2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go), and
-   apply it to both tools of every port.
+2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,
+   Swift), and apply it to both tools of every port.
 3. **Error line layout.** The change `unify-flightbox-encryptor-apis` (design D6) moves library error messages to
    `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Decide whether the status error lines of section 2.4
    follow it, which needs the regular expression of the rejection tests to change, or keep their current form.

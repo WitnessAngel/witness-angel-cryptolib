@@ -299,6 +299,23 @@ Peak heap use (counting allocator of the unit tests, offloaded payload, 64-bit h
 | `corpus_2026_cbor_key_ciphertexts_05` (RSA-OAEP and X25519 trustees) | 19.6 KB | 15.4 KB |
 | `nested_all_layer_kinds` (5 nested layer kinds, every asymmetric algorithm) | 81.8 KB | 20.5 KB |
 
+These peaks come from a deliberately simple buffer strategy, accepted as is until a device needs less:
+
+- Payload processing takes one scratch slice per payload cipher layer (`WA_PAYLOAD_PROCESSING_SLICE_SIZE`, plus 16
+  bytes of padding room for each layer up to it), allocated in one block when the encryption starts, whatever the
+  chunk size.
+- Growable buffers (inline ciphertexts, serialized key structs and documents) double their capacity through an
+  allocation, a copy and a release, the platform hooks having no reallocation: during a growth the old and the new
+  block are both held. A complete buffer is handed over to the value tree without a copy.
+
+Sharing one slice between the layers, or growing in place, would only lower the peaks above, never change the
+output.
+
+The WA-CBOR writer orders map keys canonically (by length, then bytewise) without allocating: it makes one pass
+over a map per distinct key length, so writing a map takes time proportional to its entries times its distinct key
+lengths. The maps of a cryptainer have a few fixed keys; only metadata with many keys of many lengths makes this
+noticeable, and it costs time, never memory.
+
 Stack (`-fstack-usage`, Cortex-M4, `-Os`): the largest frame is `wa_rsa_values_are_coprime` (1,048 B), which
 checks that the RSA exponent and modulus of each trustee key are coprime when the profile is loaded, on two
 `WA_MAX_RSA_MODULUS_BITS`-bit buffers (half of it with a 2048-bit maximum); then come `wa_device_profile_load_from_cbor`

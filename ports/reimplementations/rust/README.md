@@ -253,6 +253,11 @@ payload, a 1 MiB payload fed in 4 KiB chunks, and a 1 MiB payload fed in one chu
 | `corpus_2026_cbor_key_ciphertexts_04` | 15.7 KB | 13.1 KB |
 | `nested_all_layer_kinds` (5 nested layer kinds, every asymmetric algorithm) | 78.7 KB | 19.5 KB |
 
+The WA-CBOR writer orders map keys canonically (by length, then bytewise) without allocating: it makes one pass
+over a map per distinct key length, so writing a map takes time proportional to its entries times its distinct key
+lengths. The maps of a cryptainer have a few fixed keys; only metadata with many keys of many lengths makes this
+noticeable, and it costs time, never memory.
+
 Stack use has not been measured. The recursive functions are bounded by the two nesting limits above.
 
 ## Crypto backends

@@ -32,6 +32,9 @@ wa_flightbox_backend_wolfcrypt = { workspace = true, optional = true }
 # The deterministic and replayed hooks of the test driver
 wa_flightbox_backend_conformance = { workspace = true, optional = true }
 getrandom = "0.4"
+
+[target.'cfg(not(any(unix, target_os = "wasi")))'.dependencies]
+# The same-file check on Windows (Unix compares device and inode numbers, WASI paths)
 same-file = "1"
 
 [dev-dependencies]

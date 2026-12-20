@@ -81,8 +81,24 @@ pub fn file_exists(path: &str) -> bool {
     std::fs::metadata(path).is_ok()
 }
 
-/// Whether both paths lead to the same existing file, under any name (relative paths, links).
-#[cfg(not(target_os = "wasi"))]
+/// Whether both paths lead to the same existing file, under any name (relative paths, links): the device and inode
+/// numbers of the files, as the C and Go tools compare them. Neither file is opened, so an unreadable file is
+/// recognised, and a FIFO does not block.
+#[cfg(unix)]
+pub fn files_are_same(path_a: &str, path_b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(path_a), std::fs::metadata(path_b)) {
+        (Ok(metadata_a), Ok(metadata_b)) => {
+            (metadata_a.dev(), metadata_a.ino()) == (metadata_b.dev(), metadata_b.ino())
+        }
+        _ => false,
+    }
+}
+
+/// Whether both paths lead to the same existing file, under any name (relative paths, links): the volume serial
+/// numbers and file indexes, through the `same_file` crate (the standard library does not give them on stable
+/// Rust), which opens both paths for reading, so an output that cannot be read is never recognised as an input.
+#[cfg(not(any(unix, target_os = "wasi")))]
 pub fn files_are_same(path_a: &str, path_b: &str) -> bool {
     same_file::is_same_file(path_a, path_b).unwrap_or(false)
 }
@@ -417,6 +433,25 @@ mod tests {
         assert!(move_file_aside(&format!("{path}.missing")).is_err());
         assert!(!file_exists(&format!("{path}.missing.old-000")));
         drop(_second_file);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_same_file_check_opens_neither_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("wa_flightbox_host_tools_same_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("unreadable.bin");
+        std::fs::write(&path, b"secret").unwrap();
+        let link_path = directory.join("link.bin");
+        std::os::unix::fs::symlink(&path, &link_path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (path, link_path) = (path.to_str().unwrap(), link_path.to_str().unwrap());
+        // An unreadable file is still recognised under another name
+        assert!(files_are_same(path, link_path));
+        assert!(!files_are_same(path, directory.to_str().unwrap()));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

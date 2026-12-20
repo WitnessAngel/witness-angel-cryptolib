@@ -111,6 +111,13 @@ A reader SHALL find where each item ends from the CBOR well-formedness rules alo
 - **WHEN** a file ends inside a map which already holds the same key twice
 - **THEN** the map is a cut item, not an invalid one, for every reader
 
+### Requirement: The scan of items bounds their nesting
+For the scan of an item, the initial byte of an array or a map nested more than 64 levels deep (the item having depth 1, an array or a map which is the content of a tag not counting), or of a tag nested more than 64 levels deep in tags, SHALL be an ill-formed byte, since the WA-CBOR decoding rules refuse such items anyway. So finding the end of an item SHALL need bounded memory, whatever its size.
+
+#### Scenario: Truncated map nested too deep
+- **WHEN** a file ends inside a map, after the initial byte of an array nested 65 levels deep
+- **THEN** the map is an invalid item, not a cut one, for every reader
+
 ### Requirement: The last complete document is the cryptainer
 When a flightbox file is loaded, the cryptainer returned SHALL be the last complete document read, with the ciphertext of the chunks read. No operation SHALL use an earlier document as the cryptainer, including listing, summarizing and metadata extraction. The state of the cryptainer SHALL be the state of that document, whatever the file name.
 

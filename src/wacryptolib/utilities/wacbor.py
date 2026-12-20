@@ -538,8 +538,13 @@ def _scan_well_formed_item(data, offset=0, ensure_available=None) -> int:
     depend on the scanner: WaCborTruncationError if the item needs bytes beyond the end of `data`, before any
     ill-formed byte; else WaCborDecodingError if it is ill-formed (reserved additional information, misplaced break
     code, indefinite length of an integer or a tag, invalid chunk of an indefinite-length string, two-byte simple
-    value below 32, indefinite-length map with an odd count of items). Iterative, so that deep nesting can't exhaust
-    the Python stack.
+    value below 32, indefinite-length map with an odd count of items).
+
+    Nesting is bounded like in WA-CBOR decoding, which refuses deeper items anyway: an array or a map nested more
+    than MAX_NESTING_DEPTH levels deep (the item having depth 1, and an array or map which is the content of a tag
+    not counting, like the array of a decimal fraction), or a tag nested more than MAX_NESTING_DEPTH levels deep in
+    tags, gives a WaCborDecodingError as soon as its initial byte is read, like an ill-formed byte. So the memory
+    used doesn't grow with the size of the item; and the scan is iterative, so the Python stack isn't used either.
 
     `ensure_available(end)`, if given, is called before `data[:end]` is read: it may extend `data` in place (e.g. a
     bytearray filled from a file), or raise an error (WaCborTruncationError if these bytes don't exist)."""
@@ -557,8 +562,9 @@ def _scan_well_formed_item(data, offset=0, ensure_available=None) -> int:
         raise WaCborDecodingError("%s (at byte offset %d)" % (message, error_position))
 
     # Each frame is [remaining item count or None if indefinite, required string major type or None,
-    # count of items seen in an indefinite-length map or None]
-    stack = [[1, None, None]]
+    # count of items seen in an indefinite-length map or None, nesting depth of arrays and maps of its items,
+    # nesting depth of tags of its items, whether it holds the content of a tag]
+    stack = [[1, None, None, 0, 0, False]]
     while stack:
         frame = stack[-1]
         if frame[0] == 0:
@@ -577,6 +583,16 @@ def _scan_well_formed_item(data, offset=0, ensure_available=None) -> int:
             continue
         position += 1
         major_type, additional_info = initial >> 5, initial & 0x1F
+        depth, tag_depth = frame[3], frame[4]
+        if major_type in (_MAJOR_ARRAY, _MAJOR_MAP):
+            if not frame[5]:  # The content of a tag is at the depth of the tag
+                depth += 1
+            if depth > MAX_NESTING_DEPTH:
+                _fail("Nesting depth of arrays and maps exceeds %d" % MAX_NESTING_DEPTH, item_position)
+        elif major_type == _MAJOR_TAG:
+            tag_depth += 1
+            if tag_depth > MAX_NESTING_DEPTH:
+                _fail("Nesting depth of tags exceeds %d" % MAX_NESTING_DEPTH, item_position)
         if additional_info < 24:
             argument = additional_info
         elif additional_info <= 27:
@@ -600,16 +616,19 @@ def _scan_well_formed_item(data, offset=0, ensure_available=None) -> int:
             _fail("Invalid indefinite length for major type %d" % major_type, item_position)
         if major_type in (_MAJOR_BYTES, _MAJOR_TEXT):
             if argument is None:
-                stack.append([None, major_type, None])
+                stack.append([None, major_type, None, depth, tag_depth, False])
             else:
                 ensure_available(position + argument)
                 position += argument
         elif major_type == _MAJOR_ARRAY:
-            stack.append([argument, None, None])
+            stack.append([argument, None, None, depth, tag_depth, False])
         elif major_type == _MAJOR_MAP:
-            stack.append([argument * 2, None, None] if argument is not None else [None, None, 0])
+            if argument is None:
+                stack.append([None, None, 0, depth, tag_depth, False])
+            else:
+                stack.append([argument * 2, None, None, depth, tag_depth, False])
         elif major_type == _MAJOR_TAG:
-            stack.append([1, None, None])
+            stack.append([1, None, None, depth, tag_depth, True])
         elif major_type == _MAJOR_SIMPLE and additional_info == 24 and argument < 32:
             _fail("Invalid two-byte simple value %d" % argument, item_position)
     return position

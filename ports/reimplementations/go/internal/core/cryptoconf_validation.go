@@ -226,7 +226,7 @@ func validateSignatureList(value *encoding.Value, key string, location *errorLoc
 	return ok
 }
 
-func validateSharedSecretLayer(layer *encoding.Value, nestingLevel int, limits common.Limits,
+func validateSharedSecretLayer(layer *encoding.Value, nestingLevel int, limits common.EncryptorLimits,
 	location *errorLocationPath) common.ErrorKind {
 	if kind := checkAllowedKeys(layer, []string{"key_cipher_algo", "key_shared_secret_shards",
 		"key_shared_secret_threshold"}, location); kind != ok {
@@ -266,7 +266,7 @@ func validateSharedSecretLayer(layer *encoding.Value, nestingLevel int, limits c
 	return location.failAtKey("key_shared_secret_threshold", common.ErrInvalidProfile)
 }
 
-func validateKeyCipherLayer(layer *encoding.Value, nestingLevel int, limits common.Limits,
+func validateKeyCipherLayer(layer *encoding.Value, nestingLevel int, limits common.EncryptorLimits,
 	location *errorLocationPath) common.ErrorKind {
 	if kind := checkMap(layer); kind != ok {
 		return kind
@@ -305,7 +305,7 @@ func validateKeyCipherLayer(layer *encoding.Value, nestingLevel int, limits comm
 
 // validateKeyCipherLayers checks the non-empty key_cipher_layers list of a map, at nestingLevel (1 for those of
 // payload cipher layers).
-func validateKeyCipherLayers(value *encoding.Value, nestingLevel int, limits common.Limits,
+func validateKeyCipherLayers(value *encoding.Value, nestingLevel int, limits common.EncryptorLimits,
 	location *errorLocationPath) common.ErrorKind {
 	previousLength := location.pushKey("key_cipher_layers")
 	layers := value.Get("key_cipher_layers")
@@ -326,7 +326,7 @@ func validateKeyCipherLayers(value *encoding.Value, nestingLevel int, limits com
 	return ok
 }
 
-func validatePayloadCipherLayer(layer *encoding.Value, limits common.Limits,
+func validatePayloadCipherLayer(layer *encoding.Value, limits common.EncryptorLimits,
 	location *errorLocationPath) common.ErrorKind {
 	if kind := checkMap(layer); kind != ok {
 		return kind
@@ -356,7 +356,8 @@ func validatePayloadCipherLayer(layer *encoding.Value, limits common.Limits,
 }
 
 // validateCryptoconf checks a cryptoconf. On failure, location points at the fault, relative to its value on entry.
-func validateCryptoconf(cryptoconf *encoding.Value, limits common.Limits, location *errorLocationPath) common.ErrorKind {
+func validateCryptoconf(cryptoconf *encoding.Value, limits common.EncryptorLimits,
+	location *errorLocationPath) common.ErrorKind {
 	if kind := checkMap(cryptoconf); kind != ok {
 		return kind
 	}
@@ -388,7 +389,7 @@ func validateCryptoconf(cryptoconf *encoding.Value, limits common.Limits, locati
 
 // ValidateCryptoconf checks a cryptoconf with the rules of device profiles, the error locations being relative to
 // the cryptoconf.
-func ValidateCryptoconf(cryptoconf *encoding.Value, limits common.Limits) error {
+func ValidateCryptoconf(cryptoconf *encoding.Value, limits common.EncryptorLimits) error {
 	var location errorLocationPath
 	if kind := validateCryptoconf(cryptoconf, limits, &location); kind != ok {
 		return location.toError(kind)

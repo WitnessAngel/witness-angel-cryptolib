@@ -185,7 +185,7 @@ func TestReadFromEqualsWrite(t *testing.T) {
 		if err != nil || readLength != int64(len(payload)) {
 			t.Fatalf("ReadFrom: %d, %v", readLength, err)
 		}
-		finished, err := encryptor.Finalize()
+		finished, err := encryptor.FinalizeCryptainer()
 		if err != nil {
 			t.Fatal(err)
 		}

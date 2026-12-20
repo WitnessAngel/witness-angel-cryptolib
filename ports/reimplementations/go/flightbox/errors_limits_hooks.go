@@ -60,23 +60,25 @@ const (
 	ErrInternalError = common.ErrInternalError
 )
 
-// Limits are applied when device profiles and metadata are loaded; the zero value has the default limits.
-type Limits = common.Limits
+// EncryptorLimits are applied when device profiles and metadata are loaded; the zero value has the default limits.
+type EncryptorLimits = common.EncryptorLimits
 
-// DefaultLimits returns the limits of the C library: a key cipher nesting depth of 8, a CBOR nesting depth of 64
-// and RSA moduli of at most 4096 bits.
-func DefaultLimits() Limits {
-	return common.DefaultLimits()
+// DefaultEncryptorLimits returns the limits of the C library: a key cipher nesting depth of 8, a CBOR nesting depth
+// of 64 and RSA moduli of at most 4096 bits.
+func DefaultEncryptorLimits() EncryptorLimits {
+	return common.DefaultEncryptorLimits()
 }
 
-// NewLimits returns the given limits, or the invalid-argument error unless the key cipher nesting depth is in
-// 1..64, the CBOR nesting depth in 8..64 (WA-CBOR documents never nest deeper than 64) and the RSA modulus size a
+// NewEncryptorLimits returns the given limits, or the invalid-argument error unless the key cipher nesting depth is
+// in 1..64, the CBOR nesting depth in 8..64 (WA-CBOR documents never nest deeper than 64) and the RSA modulus size a
 // multiple of 8 in 2048..8192.
-func NewLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits int) (Limits, error) {
-	return common.NewLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits)
+func NewEncryptorLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits int) (EncryptorLimits,
+	error) {
+	return common.NewEncryptorLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits)
 }
 
-// PlatformHooks provide the randomness and the clock of an encryptor; they are only called by [NewEncryptor].
+// PlatformHooks provide the randomness and the clock of an encryptor; they are only called by [NewInlineEncryptor]
+// and [NewOffloadedEncryptor].
 // Custom random hooks must be cryptographically secure: a predictable generator makes every cryptainer
 // decryptable by anyone. A draw of 16 bytes or more that comes back all zero (as from a hook returning nil without
 // writing) is refused with [ErrRandomnessFailure].

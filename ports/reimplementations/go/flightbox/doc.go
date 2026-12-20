@@ -12,9 +12,11 @@
 // randomness.
 //
 // A [DeviceProfile] is loaded once with [LoadDeviceProfile] and is safe for concurrent use. Each cryptainer is made by
-// an [Encryptor] from [NewEncryptor]: every random value is drawn there, then the payload is written in chunks of any
-// size, and [Encryptor.Finalize] returns the [FinishedCryptainer] to write out. An Encryptor is used by one goroutine
-// at a time.
+// an [Encryptor] from [NewInlineEncryptor] (the payload ciphertext inside the cryptainer) or [NewOffloadedEncryptor]
+// (the payload ciphertext written to an [io.Writer] as it is produced): every random value is drawn there, then the
+// payload is written in chunks of any size, and [Encryptor.FinalizeCryptainer] returns the [FinishedCryptainer] to
+// write out. An Encryptor is used by one goroutine at a time. [EncryptPayloadInOneCall] encrypts an in-memory payload
+// in one call.
 //
 // Errors are [*Error] values carrying an [ErrorKind], to be tested with errors.Is, for instance
 // errors.Is(err, flightbox.ErrMissingPublicKey).

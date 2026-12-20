@@ -72,7 +72,7 @@ func wrongState() error { return common.NewError(common.ErrWrongState) }
 // convertCryptainerMetadata converts the metadata of the options. Metadata goes at depth 2 of cryptainers and key
 // structs: one level less than the CBOR nesting limit. A nil map[string]any is no metadata (null), as an untyped
 // nil; nested nil maps, slices and byte slices are empty containers.
-func convertCryptainerMetadata(metadata any, limits common.Limits) (*encoding.Value, error) {
+func convertCryptainerMetadata(metadata any, limits common.EncryptorLimits) (*encoding.Value, error) {
 	if metadata == nil {
 		return nil, nil
 	}
@@ -210,10 +210,10 @@ func (encryptor *Encryptor) ReadFrom(reader io.Reader) (int64, error) {
 	}
 }
 
-// Finalize ends step 2 and runs step 3: it flushes the cipher streams, stores the payload MACs and the inline
+// FinalizeCryptainer ends step 2 and runs step 3: it flushes the cipher streams, stores the payload MACs and the inline
 // ciphertext if any, and returns the finished cryptainer. The encryptor cannot be used afterwards; its secrets are
 // wiped in any case.
-func (encryptor *Encryptor) Finalize() (*FinishedCryptainer, error) {
+func (encryptor *Encryptor) FinalizeCryptainer() (*FinishedCryptainer, error) {
 	if encryptor.state != encryptorStarted {
 		return nil, wrongState()
 	}
@@ -249,7 +249,7 @@ func (encryptor *Encryptor) finalize() error {
 }
 
 // Close wipes the secrets of the encryptor, which cannot be used afterwards. It is idempotent, harmless after
-// Finalize, and always returns nil.
+// FinalizeCryptainer, and always returns nil.
 func (encryptor *Encryptor) Close() error {
 	if encryptor.state == encryptorStarted {
 		encryptor.state = encryptorClosed
@@ -279,8 +279,8 @@ func (finished *FinishedCryptainer) WriteTo(writer io.Writer) (int64, error) {
 	return counter.written, err
 }
 
-// Format returns the document format of the cryptainer.
-func (finished *FinishedCryptainer) Format() common.DocumentFormat {
+// DocumentFormat returns the document format of the cryptainer.
+func (finished *FinishedCryptainer) DocumentFormat() common.DocumentFormat {
 	return finished.format
 }
 

@@ -20,7 +20,7 @@ func TestEverySampleHasItsExpectedOutcome(t *testing.T) {
 	validCount := 0
 	seenKinds := map[common.ErrorKind]bool{}
 	for _, sample := range deviceProfileSamples(t) {
-		profile, err := LoadDeviceProfile(sample.CBOR, common.DefaultLimits())
+		profile, err := LoadDeviceProfile(sample.CBOR, common.DefaultEncryptorLimits())
 		if err == nil {
 			if sample.ExpectedStatus != "WA_STATUS_OK" {
 				t.Errorf("sample %s was accepted, expected %s", sample.Name, sample.ExpectedStatus)
@@ -74,11 +74,11 @@ func TestEverySampleHasItsExpectedOutcome(t *testing.T) {
 
 func TestLimitsAreThoseGivenAtLoading(t *testing.T) {
 	cbor := sampleCBOR(t, "rsa_4096_bits")
-	if _, err := LoadDeviceProfile(cbor, common.DefaultLimits()); err != nil {
+	if _, err := LoadDeviceProfile(cbor, common.DefaultEncryptorLimits()); err != nil {
 		t.Fatal(err)
 	}
 	// A lower RSA bound refuses the 4096-bit key
-	limits, err := common.NewLimits(8, 64, 3072)
+	limits, err := common.NewEncryptorLimits(8, 64, 3072)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +90,9 @@ func TestLimitsAreThoseGivenAtLoading(t *testing.T) {
 
 	// Nine nested key cipher layers pass with a limit of 9 (and then fail on something else or load)
 	cbor = sampleCBOR(t, "key_cipher_nesting_9_levels")
-	_, err = LoadDeviceProfile(cbor, common.DefaultLimits())
+	_, err = LoadDeviceProfile(cbor, common.DefaultEncryptorLimits())
 	assertKind(t, err, common.ErrNestingTooDeep, "nesting of 9 levels")
-	limits, _ = common.NewLimits(9, 64, 4096)
+	limits, _ = common.NewEncryptorLimits(9, 64, 4096)
 	profile, err := LoadDeviceProfile(cbor, limits)
 	if err == nil && profile.Limits() != limits {
 		t.Error("limits of the profile")
@@ -103,15 +103,15 @@ func TestLimitsAreThoseGivenAtLoading(t *testing.T) {
 
 	// A lower CBOR depth refuses a profile that the default one accepts
 	cbor = sampleCBOR(t, "nested_all_layer_kinds")
-	if _, err := LoadDeviceProfile(cbor, common.DefaultLimits()); err != nil {
+	if _, err := LoadDeviceProfile(cbor, common.DefaultEncryptorLimits()); err != nil {
 		t.Fatal(err)
 	}
-	limits, _ = common.NewLimits(8, 8, 4096)
+	limits, _ = common.NewEncryptorLimits(8, 8, 4096)
 	_, err = LoadDeviceProfile(cbor, limits)
 	assertKind(t, err, common.ErrNestingTooDeep, "CBOR depth of 8")
 
 	// The zero limits are the default ones
-	profile, err = LoadDeviceProfile(cbor, common.Limits{})
+	profile, err = LoadDeviceProfile(cbor, common.EncryptorLimits{})
 	if err != nil || profile.Limits().MaxCBORNestingDepth() != 64 {
 		t.Errorf("zero limits: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestMissingPublicKeyLocation(t *testing.T) {
 		if sample.ExpectedStatus != "WA_STATUS_MISSING_PUBLIC_KEY" {
 			continue
 		}
-		_, err := LoadDeviceProfile(sample.CBOR, common.DefaultLimits())
+		_, err := LoadDeviceProfile(sample.CBOR, common.DefaultEncryptorLimits())
 		if !errors.Is(err, common.ErrMissingPublicKey) {
 			t.Fatalf("sample %s: %v", sample.Name, err)
 		}
@@ -179,12 +179,12 @@ func TestValidateCryptoconfAppliesTheNestingLimit(t *testing.T) {
 				)))},
 		))
 	}
-	if err := ValidateCryptoconf(nestedCryptoconf(8), common.DefaultLimits()); err != nil {
+	if err := ValidateCryptoconf(nestedCryptoconf(8), common.DefaultEncryptorLimits()); err != nil {
 		t.Fatalf("8 levels: %v", err)
 	}
-	err := ValidateCryptoconf(nestedCryptoconf(9), common.DefaultLimits())
+	err := ValidateCryptoconf(nestedCryptoconf(9), common.DefaultEncryptorLimits())
 	assertKind(t, err, common.ErrNestingTooDeep, "9 levels")
-	limits, _ := common.NewLimits(9, 64, 4096)
+	limits, _ := common.NewEncryptorLimits(9, 64, 4096)
 	if err := ValidateCryptoconf(nestedCryptoconf(9), limits); err != nil {
 		t.Fatalf("9 levels with a limit of 9: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestAnEmptyShardListIsReportedAtTheList(t *testing.T) {
 					encoding.MapEntry{Key: "payload_ciphertext_signatures", Value: encoding.NewArray()},
 				)))},
 		))
-		err := ValidateCryptoconf(cryptoconf, common.DefaultLimits())
+		err := ValidateCryptoconf(cryptoconf, common.DefaultEncryptorLimits())
 		assertKind(t, err, common.ErrInvalidProfile, "empty shard list")
 		expected := "payload_cipher_layers[0].key_cipher_layers[0].key_shared_secret_shards"
 		if location := common.LocationOf(err); location != expected {

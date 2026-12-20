@@ -69,27 +69,27 @@ func TestErrorsIsAndAs(t *testing.T) {
 	}
 }
 
-func TestLimits(t *testing.T) {
-	defaults := DefaultLimits()
+func TestEncryptorLimits(t *testing.T) {
+	defaults := DefaultEncryptorLimits()
 	if defaults.MaxKeyCipherNestingDepth() != 8 || defaults.MaxCBORNestingDepth() != 64 || defaults.MaxRSAModulusBits() != 4096 {
 		t.Errorf("%+v", defaults)
 	}
-	if (Limits{}).MaxCBORNestingDepth() != 64 {
+	if (EncryptorLimits{}).MaxCBORNestingDepth() != 64 {
 		t.Error("zero limits are not the defaults")
 	}
-	if limits, err := NewLimits(8, 64, 4096); err != nil || limits != defaults {
+	if limits, err := NewEncryptorLimits(8, 64, 4096); err != nil || limits != defaults {
 		t.Error(err)
 	}
-	if _, err := NewLimits(8, 65, 4096); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := NewEncryptorLimits(8, 65, 4096); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("a CBOR depth of 65: %v", err)
 	}
 	for _, values := range [][3]int{{0, 64, 4096}, {65, 64, 4096}, {8, 7, 4096}, {8, 64, 2040}, {8, 64, 8200}, {8, 64, 4092}} {
-		if _, err := NewLimits(values[0], values[1], values[2]); !errors.Is(err, ErrInvalidArgument) {
+		if _, err := NewEncryptorLimits(values[0], values[1], values[2]); !errors.Is(err, ErrInvalidArgument) {
 			t.Errorf("%v accepted", values)
 		}
 	}
 	for _, values := range [][3]int{{1, 8, 2048}, {64, 64, 8192}} {
-		if _, err := NewLimits(values[0], values[1], values[2]); err != nil {
+		if _, err := NewEncryptorLimits(values[0], values[1], values[2]); err != nil {
 			t.Errorf("%v refused", values)
 		}
 	}

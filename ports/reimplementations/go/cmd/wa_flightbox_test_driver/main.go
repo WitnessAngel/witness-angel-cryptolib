@@ -229,7 +229,7 @@ func decodeMetadata(digits []string) (*encoding.Value, error, error) {
 		return nil, nil, err
 	}
 	metadata, decodingError := encoding.DecodeWACBORSubprofileDocument(cbor,
-		common.DefaultLimits().MaxCBORNestingDepth())
+		common.DefaultEncryptorLimits().MaxCBORNestingDepth())
 	return metadata, decodingError, nil
 }
 
@@ -356,7 +356,7 @@ func cborDecode(arguments []string) (*jsonOutput, error) {
 		return nil, err
 	}
 	output := &jsonOutput{}
-	tree, err := encoding.DecodeWACBORSubprofileDocument(cbor, common.DefaultLimits().MaxCBORNestingDepth())
+	tree, err := encoding.DecodeWACBORSubprofileDocument(cbor, common.DefaultEncryptorLimits().MaxCBORNestingDepth())
 	if err == nil {
 		output.treeFields(tree)
 	}
@@ -428,7 +428,7 @@ func checkPublicKey(algo primitives.AsymmetricCipherAlgo, modulusOrKeyBytes, pub
 	switch algo {
 	case primitives.RSAOAEP:
 		return primitives.CheckRSAPublicKey(modulusOrKeyBytes, publicExponent,
-			common.DefaultLimits().MaxRSAModulusBits())
+			common.DefaultEncryptorLimits().MaxRSAModulusBits())
 	case primitives.ECIESX25519:
 		return primitives.CheckX25519PublicKey(modulusOrKeyBytes)
 	}
@@ -502,7 +502,7 @@ func loadProfile(arguments []string) (*jsonOutput, error) {
 		fmt.Fprintf(os.Stderr, "Error: cannot read %s\n", arguments[0])
 		return nil, driverFailure
 	}
-	_, err = core.LoadDeviceProfile(profileBytes, common.DefaultLimits())
+	_, err = core.LoadDeviceProfile(profileBytes, common.DefaultEncryptorLimits())
 	output := &jsonOutput{}
 	output.statusField(err)
 	output.textField("location", common.LocationOf(err))
@@ -561,7 +561,7 @@ func parseEncryptionArguments(arguments []string) (*encryptionArguments, error) 
 // profile loading error is returned too, those of other errors not being reported.
 func encryptDeterministically(arguments *encryptionArguments, hooks common.PlatformHooks, profileBytes,
 	metadataBytes, payload []byte) (cryptainer, payloadCiphertext []byte, profileErrorLocation string, err error) {
-	limits := common.DefaultLimits()
+	limits := common.DefaultEncryptorLimits()
 	deviceProfile, err := core.LoadDeviceProfile(profileBytes, limits)
 	if err != nil {
 		return nil, nil, common.LocationOf(err), err
@@ -600,7 +600,7 @@ func encryptDeterministically(arguments *encryptionArguments, hooks common.Platf
 			break
 		}
 	}
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		return nil, nil, "", err
 	}

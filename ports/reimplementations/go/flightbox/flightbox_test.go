@@ -17,7 +17,7 @@ import (
 )
 
 func TestDecodeMetadataFromCBOR(t *testing.T) {
-	limits := flightbox.DefaultLimits()
+	limits := flightbox.DefaultEncryptorLimits()
 	// {"blob": h'0102', "list": [1, -2, null, true], "uid": 37(h'00..0f')}
 	uuid := flightbox.UUID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 	document := []byte("\xa3\x64blob\x42\x01\x02\x64list\x84\x01\x21\xf6\xf5\x63uid\xd8\x25\x50")
@@ -31,11 +31,11 @@ func TestDecodeMetadataFromCBOR(t *testing.T) {
 		t.Fatalf("%#v", metadata)
 	}
 	// The decoded map is accepted as metadata, and is what the cryptainer holds
-	encryptor, err := flightbox.NewEncryptor(loadExampleProfile(t), flightbox.EncryptorOptions{Metadata: metadata})
+	encryptor, err := flightbox.NewInlineEncryptor(loadExampleProfile(t), metadata, flightbox.EncryptorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestDecodeMetadataFromCBOR(t *testing.T) {
 	if _, err := flightbox.DecodeMetadataFromCBOR(tooNested, limits); !errors.Is(err, flightbox.ErrNestingTooDeep) {
 		t.Fatalf("65 levels: %v", err)
 	}
-	shallowLimits, _ := flightbox.NewLimits(8, 8, 4096)
+	shallowLimits, _ := flightbox.NewEncryptorLimits(8, 8, 4096)
 	if _, err := flightbox.DecodeMetadataFromCBOR(nested, shallowLimits); !errors.Is(err,
 		flightbox.ErrNestingTooDeep) {
 		t.Fatalf("64 levels with a limit of 8: %v", err)
@@ -80,7 +80,7 @@ func TestDecodeMetadataFromCBOR(t *testing.T) {
 
 func loadExampleProfile(t *testing.T) *flightbox.DeviceProfile {
 	t.Helper()
-	profile, err := flightbox.LoadDeviceProfile(exampleDeviceProfile(), flightbox.Limits{})
+	profile, err := flightbox.LoadDeviceProfile(exampleDeviceProfile(), flightbox.EncryptorLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,22 +89,22 @@ func loadExampleProfile(t *testing.T) *flightbox.DeviceProfile {
 
 func TestPublicErrorsAndProfile(t *testing.T) {
 	profile := loadExampleProfile(t)
-	if profile.TrusteePublicKeyCount() != 1 || profile.Limits() != flightbox.DefaultLimits() ||
+	if profile.TrusteePublicKeyCount() != 1 || profile.Limits() != flightbox.DefaultEncryptorLimits() ||
 		profile.RootKeychainUID() == (flightbox.UUID{}) {
 		t.Fatal("profile accessors")
 	}
-	_, err := flightbox.LoadDeviceProfile([]byte("\xa0"), flightbox.DefaultLimits())
+	_, err := flightbox.LoadDeviceProfile([]byte("\xa0"), flightbox.DefaultEncryptorLimits())
 	var libraryError *flightbox.Error
 	if !errors.As(err, &libraryError) || libraryError.Kind != flightbox.ErrUnsupportedFormat ||
 		libraryError.Location != "device_profile_format" ||
 		libraryError.Kind.StatusName() != "WA_STATUS_UNSUPPORTED_FORMAT" {
 		t.Fatalf("%#v", err)
 	}
-	if _, err := flightbox.NewEncryptor(nil, flightbox.EncryptorOptions{}); !errors.Is(err,
+	if _, err := flightbox.NewInlineEncryptor(nil, nil, flightbox.EncryptorOptions{}); !errors.Is(err,
 		flightbox.ErrInvalidArgument) {
 		t.Fatal(err)
 	}
-	if _, err := flightbox.NewLimits(8, 65, 4096); !errors.Is(err, flightbox.ErrInvalidArgument) {
+	if _, err := flightbox.NewEncryptorLimits(8, 65, 4096); !errors.Is(err, flightbox.ErrInvalidArgument) {
 		t.Fatal("a CBOR depth of 65")
 	}
 	if flightbox.FormatCBOR.CryptainerSuffix() != ".crypt.cbor" ||
@@ -114,14 +114,15 @@ func TestPublicErrorsAndProfile(t *testing.T) {
 		t.Fatal("constants")
 	}
 	// An inline Extended JSON cryptainer through the public API
-	encryptor, err := flightbox.NewEncryptor(profile, flightbox.EncryptorOptions{Hooks: flightbox.SystemHooks{}})
+	encryptor, err := flightbox.NewInlineEncryptor(profile, nil, flightbox.EncryptorOptions{
+		Hooks: flightbox.SystemHooks{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := encryptor.Write(make([]byte, 255)); err != nil {
 		t.Fatal(err)
 	}
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		t.Fatal(err)
 	}

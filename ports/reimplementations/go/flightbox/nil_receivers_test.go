@@ -5,7 +5,7 @@
 package flightbox_test
 
 // Review finding 2 (design.md, 2026-11-23): nil and zero values of the public types do not panic, so that
-// "defer encryptor.Close()" may come before the error check of NewEncryptor.
+// "defer encryptor.Close()" may come before the error check of NewInlineEncryptor or NewOffloadedEncryptor.
 
 import (
 	"bytes"
@@ -29,19 +29,23 @@ func TestNilAndZeroValuesDoNotPanic(t *testing.T) {
 			!errors.Is(err, flightbox.ErrWrongState) {
 			t.Errorf("%s encryptor: ReadFrom: %d, %v", name, read, err)
 		}
-		if finished, err := encryptor.Finalize(); finished != nil || !errors.Is(err, flightbox.ErrWrongState) {
-			t.Errorf("%s encryptor: Finalize: %v", name, err)
+		if finished, err := encryptor.FinalizeCryptainer(); finished != nil ||
+			!errors.Is(err, flightbox.ErrWrongState) {
+			t.Errorf("%s encryptor: FinalizeCryptainer: %v", name, err)
+		}
+		if encryptor.DocumentFormat() != flightbox.FormatExtendedJSON || encryptor.IsOffloaded() {
+			t.Errorf("%s encryptor: getters", name)
 		}
 		if err := encryptor.Close(); err != nil {
 			t.Errorf("%s encryptor: second Close: %v", name, err)
 		}
 	}
-	// The usual pattern, with a failing NewEncryptor
+	// The usual pattern, with a failing creation
 	func() {
-		encryptor, err := flightbox.NewEncryptor(nil, flightbox.EncryptorOptions{})
+		encryptor, err := flightbox.NewInlineEncryptor(nil, nil, flightbox.EncryptorOptions{})
 		defer encryptor.Close()
 		if !errors.Is(err, flightbox.ErrInvalidArgument) {
-			t.Errorf("NewEncryptor(nil): %v", err)
+			t.Errorf("NewInlineEncryptor(nil): %v", err)
 		}
 	}()
 
@@ -52,20 +56,29 @@ func TestNilAndZeroValuesDoNotPanic(t *testing.T) {
 			!errors.Is(err, flightbox.ErrWrongState) {
 			t.Errorf("%s finished cryptainer: WriteTo: %d, %v", name, written, err)
 		}
-		if finished.Format() != flightbox.FormatExtendedJSON || finished.Cryptainer() != nil {
+		if finished.DocumentFormat() != flightbox.FormatExtendedJSON || finished.CryptainerSuffix() != ".crypt.json" ||
+			finished.Cryptainer() != nil {
 			t.Errorf("%s finished cryptainer: accessors", name)
 		}
 	}
 
 	var nilProfile *flightbox.DeviceProfile
 	for name, profile := range map[string]*flightbox.DeviceProfile{"nil": nilProfile, "zero": {}} {
-		if profile.Limits() != (flightbox.Limits{}) || profile.RootKeychainUID() != (flightbox.UUID{}) ||
+		if profile.Limits() != (flightbox.EncryptorLimits{}) || profile.RootKeychainUID() != (flightbox.UUID{}) ||
 			profile.TrusteePublicKeyCount() != 0 {
 			t.Errorf("%s profile: accessors", name)
 		}
-		if _, err := flightbox.NewEncryptor(profile, flightbox.EncryptorOptions{}); !errors.Is(err,
+		if _, err := flightbox.NewInlineEncryptor(profile, nil, flightbox.EncryptorOptions{}); !errors.Is(err,
 			flightbox.ErrInvalidArgument) {
-			t.Errorf("%s profile: NewEncryptor: %v", name, err)
+			t.Errorf("%s profile: NewInlineEncryptor: %v", name, err)
+		}
+		if _, err := flightbox.NewOffloadedEncryptor(profile, nil, &bytes.Buffer{},
+			flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
+			t.Errorf("%s profile: NewOffloadedEncryptor: %v", name, err)
+		}
+		if _, err := flightbox.EncryptPayloadInOneCall(profile, nil, nil, flightbox.EncryptorOptions{}); !errors.Is(
+			err, flightbox.ErrInvalidArgument) {
+			t.Errorf("%s profile: EncryptPayloadInOneCall: %v", name, err)
 		}
 	}
 }

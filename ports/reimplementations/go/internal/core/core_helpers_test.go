@@ -62,7 +62,7 @@ func sampleCBOR(t testing.TB, name string) []byte {
 
 func loadSample(t testing.TB, name string) *DeviceProfile {
 	t.Helper()
-	profile, err := LoadDeviceProfile(sampleCBOR(t, name), common.DefaultLimits())
+	profile, err := LoadDeviceProfile(sampleCBOR(t, name), common.DefaultEncryptorLimits())
 	if err != nil {
 		t.Fatalf("sample %s: %v", name, err)
 	}
@@ -279,12 +279,12 @@ func encryptPayload(t testing.TB, hooks common.PlatformHooks, profile *DevicePro
 			t.Fatalf("Write returned %d", written)
 		}
 	}
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		return nil, err
 	}
-	if finished.Format() != settings.format {
-		t.Fatalf("format %v", finished.Format())
+	if finished.DocumentFormat() != settings.format {
+		t.Fatalf("format %v", finished.DocumentFormat())
 	}
 	var cryptainerBytes bytes.Buffer
 	written, err := finished.WriteTo(&cryptainerBytes)

@@ -23,34 +23,35 @@ const (
 	DefaultMaxRSAModulusBits = 4096
 )
 
-// Limits are applied when device profiles and metadata are loaded: inputs beyond them are rejected with an error.
-// The zero value has the default limits.
-type Limits struct {
+// EncryptorLimits are applied when device profiles and metadata are loaded: inputs beyond them are rejected with an
+// error. The zero value has the default limits.
+type EncryptorLimits struct {
 	maxKeyCipherNestingDepth int
 	maxCBORNestingDepth      int
 	maxRSAModulusBits        int
 }
 
-// DefaultLimits returns the limits of the C library: a key cipher nesting depth of 8, a CBOR nesting depth of 64
-// and RSA moduli of at most 4096 bits.
-func DefaultLimits() Limits {
-	return Limits{DefaultMaxKeyCipherNestingDepth, DefaultMaxCBORNestingDepth, DefaultMaxRSAModulusBits}
+// DefaultEncryptorLimits returns the limits of the C library: a key cipher nesting depth of 8, a CBOR nesting depth
+// of 64 and RSA moduli of at most 4096 bits.
+func DefaultEncryptorLimits() EncryptorLimits {
+	return EncryptorLimits{DefaultMaxKeyCipherNestingDepth, DefaultMaxCBORNestingDepth, DefaultMaxRSAModulusBits}
 }
 
-// NewLimits returns limits with the given values, or the invalid-argument error unless the key cipher nesting depth
-// is in 1..64, the CBOR nesting depth in 8..64 (WA-CBOR documents never nest deeper than 64), and the RSA modulus size
-// a multiple of 8 in 2048..8192.
-func NewLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits int) (Limits, error) {
+// NewEncryptorLimits returns limits with the given values, or the invalid-argument error unless the key cipher
+// nesting depth is in 1..64, the CBOR nesting depth in 8..64 (WA-CBOR documents never nest deeper than 64), and the
+// RSA modulus size a multiple of 8 in 2048..8192.
+func NewEncryptorLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits int) (EncryptorLimits,
+	error) {
 	if maxKeyCipherNestingDepth < 1 || maxKeyCipherNestingDepth > 64 ||
 		maxCBORNestingDepth < 8 || maxCBORNestingDepth > WACBORMaximumNestingDepth ||
 		maxRSAModulusBits < 2048 || maxRSAModulusBits > 8192 || maxRSAModulusBits%8 != 0 {
-		return Limits{}, NewError(ErrInvalidArgument)
+		return EncryptorLimits{}, NewError(ErrInvalidArgument)
 	}
-	return Limits{maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits}, nil
+	return EncryptorLimits{maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits}, nil
 }
 
 // MaxKeyCipherNestingDepth is the largest key cipher nesting depth accepted.
-func (limits Limits) MaxKeyCipherNestingDepth() int {
+func (limits EncryptorLimits) MaxKeyCipherNestingDepth() int {
 	if limits.maxKeyCipherNestingDepth == 0 {
 		return DefaultMaxKeyCipherNestingDepth
 	}
@@ -58,7 +59,7 @@ func (limits Limits) MaxKeyCipherNestingDepth() int {
 }
 
 // MaxCBORNestingDepth is the largest CBOR item nesting depth accepted, for profiles and metadata.
-func (limits Limits) MaxCBORNestingDepth() int {
+func (limits EncryptorLimits) MaxCBORNestingDepth() int {
 	if limits.maxCBORNestingDepth == 0 {
 		return DefaultMaxCBORNestingDepth
 	}
@@ -66,7 +67,7 @@ func (limits Limits) MaxCBORNestingDepth() int {
 }
 
 // MaxRSAModulusBits is the size of the largest RSA modulus accepted, in bits.
-func (limits Limits) MaxRSAModulusBits() int {
+func (limits EncryptorLimits) MaxRSAModulusBits() int {
 	if limits.maxRSAModulusBits == 0 {
 		return DefaultMaxRSAModulusBits
 	}

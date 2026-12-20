@@ -52,8 +52,8 @@ func TestOptionsAreCheckedBeforeAnyRandomDraw(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finished, err := encryptor.Finalize()
-	if err != nil || finished.Format() != common.FormatExtendedJSON ||
+	finished, err := encryptor.FinalizeCryptainer()
+	if err != nil || finished.DocumentFormat() != common.FormatExtendedJSON ||
 		textAt(t, finished.Tree(), "payload_ciphertext_struct.ciphertext_location") != "inline" {
 		t.Fatalf("zero options: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestMetadataAreCheckedBeforeAnyRandomDraw(t *testing.T) {
 			t.Fatal("63 levels of metadata")
 		}
 		// A lower configured depth applies to metadata too
-		limits, _ := common.NewLimits(8, 16, 4096)
+		limits, _ := common.NewEncryptorLimits(8, 16, 4096)
 		shallowProfile, err := LoadDeviceProfile(sampleCBOR(t, "minimal_rsa_authenticator"), limits)
 		if err != nil {
 			t.Fatal(err)
@@ -166,7 +166,7 @@ func TestMetadataAreCopiedAtCreation(t *testing.T) {
 	metadata["extra"] = true
 	metadata["list"].([]any)[0] = "y"
 	blob[0] = 9
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,8 +234,8 @@ func TestAnEncryptorIsUnusableAfterAFailedCall(t *testing.T) {
 	assertKind(t, err, common.ErrWrongState, "empty write after failure")
 	_, err = encryptor.ReadFrom(bytes.NewReader([]byte("more")))
 	assertKind(t, err, common.ErrWrongState, "ReadFrom after failure")
-	_, err = encryptor.Finalize()
-	assertKind(t, err, common.ErrWrongState, "Finalize after failure")
+	_, err = encryptor.FinalizeCryptainer()
+	assertKind(t, err, common.ErrWrongState, "FinalizeCryptainer after failure")
 	if sink.writeCountAfterFailed != 0 || len(sink.bytes) != 96 {
 		t.Fatalf("%d writes after the failure, %d bytes", sink.writeCountAfterFailed, len(sink.bytes))
 	}
@@ -253,10 +253,10 @@ func TestAnEncryptorIsUnusableAfterAFailedCall(t *testing.T) {
 	if _, err := encryptor.Write(payload[:17]); err != nil {
 		t.Fatal(err)
 	}
-	_, err = encryptor.Finalize()
+	_, err = encryptor.FinalizeCryptainer()
 	assertKind(t, err, common.ErrSinkWriteFailure, "failing writer at finalization")
-	_, err = encryptor.Finalize()
-	assertKind(t, err, common.ErrWrongState, "Finalize after failure")
+	_, err = encryptor.FinalizeCryptainer()
+	assertKind(t, err, common.ErrWrongState, "FinalizeCryptainer after failure")
 
 	// A short write without error is a failure too
 	encryptor, _ = NewEncryptor(cbcProfile, EncryptorOptions{Hooks: newHooks(80), PayloadSink: shortWriter{}})
@@ -274,18 +274,18 @@ func TestAnEncryptorIsUnusableAfterAFailedCall(t *testing.T) {
 	if _, err := encryptor.Write(payload[:63]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := encryptor.Finalize(); err != nil {
+	if _, err := encryptor.FinalizeCryptainer(); err != nil {
 		t.Fatalf("64 bytes of inline ciphertext: %v", err)
 	}
 	encryptor, _ = NewEncryptor(cbcProfile, EncryptorOptions{Hooks: newHooks(80), MaxInlineCiphertextSize: 64})
 	_, _ = encryptor.Write(payload[:64])
-	_, err = encryptor.Finalize()
+	_, err = encryptor.FinalizeCryptainer()
 	assertKind(t, err, common.ErrOutOfMemory, "80 bytes of inline ciphertext")
 
 	// The cryptainer writer fails: the finished cryptainer stays writable elsewhere
 	encryptor, _ = NewEncryptor(profile, EncryptorOptions{Hooks: newHooks(80)})
 	_, _ = encryptor.Write(payload)
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestWrongStateAfterFinalizationAndClose(t *testing.T) {
 	if _, err := encryptor.Write([]byte("payload")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := encryptor.Finalize(); err != nil {
+	if _, err := encryptor.FinalizeCryptainer(); err != nil {
 		t.Fatal(err)
 	}
 	writtenLength := sink.Len()
@@ -338,7 +338,7 @@ func TestWrongStateAfterFinalizationAndClose(t *testing.T) {
 	assertKind(t, err, common.ErrWrongState, "write after finalization")
 	_, err = encryptor.ReadFrom(bytes.NewReader([]byte("too late")))
 	assertKind(t, err, common.ErrWrongState, "ReadFrom after finalization")
-	_, err = encryptor.Finalize()
+	_, err = encryptor.FinalizeCryptainer()
 	assertKind(t, err, common.ErrWrongState, "second finalization")
 	if sink.Len() != writtenLength {
 		t.Fatal("written after finalization")
@@ -356,15 +356,15 @@ func TestWrongStateAfterFinalizationAndClose(t *testing.T) {
 	}
 	_, err = encryptor.Write([]byte("after close"))
 	assertKind(t, err, common.ErrWrongState, "write after Close")
-	_, err = encryptor.Finalize()
-	assertKind(t, err, common.ErrWrongState, "Finalize after Close")
+	_, err = encryptor.FinalizeCryptainer()
+	assertKind(t, err, common.ErrWrongState, "FinalizeCryptainer after Close")
 	if !bytes.Equal(encryptor.pipeline.firstScratchBlock, make([]byte, len(encryptor.pipeline.firstScratchBlock))) {
 		t.Fatal("scratch block not wiped by Close")
 	}
 }
 
-// A late Write or Finalize on a finished encryptor leaves its cryptainer complete and writable, as the C library does
-// since its pending fixes (C-4, design.md), in both formats and both ciphertext locations.
+// A late Write or FinalizeCryptainer on a finished encryptor leaves its cryptainer complete and writable, as the C
+// library does since its pending fixes (C-4, design.md), in both formats and both ciphertext locations.
 func TestAFinishedCryptainerStaysWritableAfterLateCalls(t *testing.T) {
 	profile := loadSample(t, "nested_all_layer_kinds")
 	for _, format := range bothFormats {
@@ -381,7 +381,7 @@ func TestAFinishedCryptainerStaysWritableAfterLateCalls(t *testing.T) {
 			if _, err := encryptor.Write(buildPayload(1000)); err != nil {
 				t.Fatal(err)
 			}
-			finished, err := encryptor.Finalize()
+			finished, err := encryptor.FinalizeCryptainer()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -391,7 +391,7 @@ func TestAFinishedCryptainerStaysWritableAfterLateCalls(t *testing.T) {
 			}
 			_, err = encryptor.Write([]byte("too late"))
 			assertKind(t, err, common.ErrWrongState, "write after finalization")
-			_, err = encryptor.Finalize()
+			_, err = encryptor.FinalizeCryptainer()
 			assertKind(t, err, common.ErrWrongState, "second finalization")
 			var after bytes.Buffer
 			if _, err := finished.WriteTo(&after); err != nil {
@@ -467,7 +467,7 @@ func TestEmptyPayloadsAndEmptyWrites(t *testing.T) {
 			profile := loadSample(t, sample.name)
 			options := EncryptorOptions{Format: format, Hooks: newHooks(83)}
 			encryptor, _ := NewEncryptor(profile, options)
-			withoutWrite, err := encryptor.Finalize()
+			withoutWrite, err := encryptor.FinalizeCryptainer()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -478,7 +478,7 @@ func TestEmptyPayloadsAndEmptyWrites(t *testing.T) {
 					t.Fatal("empty write")
 				}
 			}
-			withEmptyWrites, _ := encryptor.Finalize()
+			withEmptyWrites, _ := encryptor.FinalizeCryptainer()
 			if !withoutWrite.Tree().Equal(withEmptyWrites.Tree()) {
 				t.Fatal("empty writes changed the cryptainer")
 			}
@@ -496,7 +496,7 @@ func TestEmptyPayloadsAndEmptyWrites(t *testing.T) {
 			for _, chunk := range []string{"ab", "", "cdefgh", ""} {
 				_, _ = encryptor.Write([]byte(chunk))
 			}
-			inPieces, _ := encryptor.Finalize()
+			inPieces, _ := encryptor.FinalizeCryptainer()
 			whole := mustEncryptPayload(t, newHooks(83), profile, encryptionSettings{format: format},
 				[]byte("abcdefgh"))
 			if !inPieces.Tree().Equal(whole.cryptainer) {
@@ -520,8 +520,8 @@ func TestChaCha20Poly1305LimitFailsTheEncryptor(t *testing.T) {
 	assertKind(t, err, common.ErrInvalidArgument, "one byte beyond the limit")
 	_, err = encryptor.Write([]byte{1})
 	assertKind(t, err, common.ErrWrongState, "write after the limit")
-	_, err = encryptor.Finalize()
-	assertKind(t, err, common.ErrWrongState, "Finalize after the limit")
+	_, err = encryptor.FinalizeCryptainer()
+	assertKind(t, err, common.ErrWrongState, "FinalizeCryptainer after the limit")
 }
 
 // The scenario "FIPS 140-only mode refused up front": the test re-runs itself with GODEBUG=fips140=only.

@@ -126,7 +126,7 @@ func TestSecretsAreWipedAfterFinalizationAndAbortedCreations(t *testing.T) {
 				t.Fatal(err)
 			}
 			pipeline := encryptor.pipeline
-			finished, err := encryptor.Finalize()
+			finished, err := encryptor.FinalizeCryptainer()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +259,7 @@ func TestAllocationsDoNotDependOnThePayloadSize(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := encryptor.Finalize(); err != nil {
+			if _, err := encryptor.FinalizeCryptainer(); err != nil {
 				t.Fatal(err)
 			}
 			runtime.ReadMemStats(&after)
@@ -296,7 +296,7 @@ func TestParallelEncryptorsOnOneProfile(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			finished, err := encryptor.Finalize()
+			finished, err := encryptor.FinalizeCryptainer()
 			if err != nil {
 				t.Error(err)
 				return

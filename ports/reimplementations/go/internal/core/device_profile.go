@@ -33,18 +33,18 @@ type DeviceProfile struct {
 	cryptoconf      *encoding.Value
 	rootKeychainUID common.UUID
 	keyEntries      []keyEntry
-	limits          common.Limits
+	limits          common.EncryptorLimits
 }
 
 // LoadDeviceProfile loads a device profile from its WA-CBOR bytes. Errors carry the location of the fault in the
 // document, as cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo; decoding errors have none.
-func LoadDeviceProfile(cbor []byte, limits common.Limits) (*DeviceProfile, error) {
+func LoadDeviceProfile(cbor []byte, limits common.EncryptorLimits) (*DeviceProfile, error) {
 	document, err := encoding.DecodeWACBORSubprofileDocument(cbor, limits.MaxCBORNestingDepth())
 	if err != nil {
 		return nil, err
 	}
 	// The zero limits are the default ones: the profile keeps them explicit
-	limits, err = common.NewLimits(limits.MaxKeyCipherNestingDepth(), limits.MaxCBORNestingDepth(),
+	limits, err = common.NewEncryptorLimits(limits.MaxKeyCipherNestingDepth(), limits.MaxCBORNestingDepth(),
 		limits.MaxRSAModulusBits())
 	if err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func (profile *DeviceProfile) Cryptoconf() *encoding.Value {
 }
 
 // Limits returns the limits the profile was loaded with, which also apply to the encryptors using it.
-func (profile *DeviceProfile) Limits() common.Limits {
+func (profile *DeviceProfile) Limits() common.EncryptorLimits {
 	return profile.limits
 }
 
@@ -225,7 +225,8 @@ func checkPublicKeyStructure(keyEntryMap *encoding.Value, cipherAlgo primitives.
 }
 
 // checkPublicKeyConstraints checks the key of an entry whose structure was checked, and makes its public key.
-func checkPublicKeyConstraints(entry *keyEntry, keyEntryMap *encoding.Value, limits common.Limits) common.ErrorKind {
+func checkPublicKeyConstraints(entry *keyEntry, keyEntryMap *encoding.Value,
+	limits common.EncryptorLimits) common.ErrorKind {
 	publicKey := keyEntryMap.Get("public_key")
 	switch entry.cipherAlgo {
 	case primitives.RSAOAEP:

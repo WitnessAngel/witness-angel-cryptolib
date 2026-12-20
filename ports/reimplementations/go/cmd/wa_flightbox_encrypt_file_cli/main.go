@@ -376,7 +376,7 @@ func encryptPayload(encryptor *flightbox.Encryptor, input io.Reader, chunk []byt
 			break
 		}
 	}
-	finished, err := encryptor.Finalize()
+	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		printStatusError("finalization failed", err, false)
 		return nil
@@ -401,11 +401,14 @@ func encrypt(arguments *cliArguments, profile *flightbox.DeviceProfile, metadata
 	}
 	chunk := make([]byte, arguments.chunkSize)
 
-	options := flightbox.EncryptorOptions{Format: arguments.format, Metadata: metadata}
+	options := flightbox.EncryptorOptions{DocumentFormat: arguments.format}
+	var encryptor *flightbox.Encryptor
+	var err error
 	if payloadOutput != nil {
-		options.PayloadSink = payloadSink{output: payloadOutput}
+		encryptor, err = flightbox.NewOffloadedEncryptor(profile, metadata, payloadSink{output: payloadOutput}, options)
+	} else {
+		encryptor, err = flightbox.NewInlineEncryptor(profile, metadata, options)
 	}
-	encryptor, err := flightbox.NewEncryptor(profile, options)
 	if err != nil {
 		printStatusError("cryptainer creation failed", err, false)
 		return false
@@ -466,7 +469,7 @@ func checkOutputIsNotAnInput(arguments *cliArguments, outputPath string) bool {
 
 // run does everything after the parsing of the command line, and reports whether it succeeded.
 func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
-	limits := flightbox.DefaultLimits()
+	limits := flightbox.DefaultEncryptorLimits()
 
 	// Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
 	// --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it

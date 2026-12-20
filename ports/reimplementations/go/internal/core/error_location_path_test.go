@@ -48,7 +48,7 @@ func TestUnknownCryptoconfKeyIsReportedEscaped(t *testing.T) {
 		encoding.MapEntry{Key: "keychain_uid", Value: encoding.NewUUID(samplesRootKeychainUID)},
 		encoding.MapEntry{Key: "payload_cipher_layers", Value: encoding.NewArray()},
 		encoding.MapEntry{Key: "x.y\n", Value: encoding.NewNull()}))
-	err := ValidateCryptoconf(cryptoconf, common.DefaultLimits())
+	err := ValidateCryptoconf(cryptoconf, common.DefaultEncryptorLimits())
 	assertKind(t, err, common.ErrInvalidProfile, "unknown key")
 	if location := common.LocationOf(err); location != `x\x2Ey\x0A` {
 		t.Fatalf("location %q", location)

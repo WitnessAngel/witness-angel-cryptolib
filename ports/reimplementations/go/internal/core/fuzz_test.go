@@ -27,7 +27,7 @@ func FuzzDeviceProfileLoader(f *testing.F) {
 		f.Add([]byte(vector.CBOR))
 	}
 	f.Fuzz(func(t *testing.T, cbor []byte) {
-		profile, err := LoadDeviceProfile(cbor, common.DefaultLimits())
+		profile, err := LoadDeviceProfile(cbor, common.DefaultEncryptorLimits())
 		if err != nil {
 			var libraryError *common.Error
 			if !errors.As(err, &libraryError) || common.KindOf(err) == 0 {

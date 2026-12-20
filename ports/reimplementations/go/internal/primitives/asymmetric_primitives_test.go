@@ -1008,8 +1008,8 @@ func TestShamirRefusesShardsBeyondTheIntRange(t *testing.T) {
 
 // The RSA-OAEP chunk count, computed without an addition that could exceed the int maximum.
 // The raw RSA operation computes at the largest modulus size that profile loading accepts (8192 bits, the bound of
-// common.NewLimits), so that a profile loaded with it cannot fail later at its RSA operation, which the Rust library
-// now checks against its backend (RS-9 of the pending Rust fixes, design.md).
+// common.NewEncryptorLimits), so that a profile loaded with it cannot fail later at its RSA operation, which the Rust
+// library now checks against its backend (RS-9 of the pending Rust fixes, design.md).
 func TestRSARawOperationComputesAtTheLargestAcceptedModulusSize(t *testing.T) {
 	modulus := bytes.Repeat([]byte{0xff}, 8192/8)
 	modulus[len(modulus)-1] = 0xfd // 2^8192 - 3: odd, and not divisible by 3

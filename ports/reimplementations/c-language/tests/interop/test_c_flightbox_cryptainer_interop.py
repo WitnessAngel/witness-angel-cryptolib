@@ -353,7 +353,12 @@ def decrypt_with_wacryptolib(cryptainer, profile_name, work_dir, withheld_keysto
             keystore_pool=FilesystemKeystorePool(pool_copy_dir),
             passphrase_mapper=corpus.parse_passphrase_mapper(passphrase_mapper),
         )
-    return payload, {entry["entry_type"] for entry in operation_report.get_error_entries()}
+    error_entries = operation_report.get_error_entries()
+    if payload is not None:  # The warning about an unauthenticated payload (e.g. AES_CBC-only, unsigned) is checked
+        error_entries = corpus.check_and_strip_unauthenticated_payload_entry(
+            cryptainer, operation_report, has_verified_signature=bool(corpus.count_cryptainer_signatures(cryptainer))
+        )
+    return payload, {entry["entry_type"] for entry in error_entries}
 
 
 def check_c_cryptainer(cryptainer_path, profile_name, document_format, payload, metadata_kind, is_offloaded, work_dir):

@@ -711,7 +711,7 @@ def check_cryptoconf_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
         keystore_pool=keystore_pool,
         passphrase_mapper=parse_passphrase_mapper(sidecar["passphrase_mapper"]),
     )
-    error_entries = _check_and_strip_unauthenticated_payload_entry(
+    error_entries = check_and_strip_unauthenticated_payload_entry(
         cryptainer, operation_report, has_verified_signature=bool(count_cryptainer_signatures(cryptainer))
     )
     assert not error_entries, operation_report.format_entries()
@@ -770,14 +770,14 @@ def run_cryptainer_decryption_scenario(cryptainer_path: Path, keystore_pool, sce
         )
     error_entries = operation_report.get_error_entries()
     if payload is not None:
-        error_entries = _check_and_strip_unauthenticated_payload_entry(
+        error_entries = check_and_strip_unauthenticated_payload_entry(
             cryptainer, operation_report, has_verified_signature=bool(verified_signature_count)
         )
     error_types = sorted({entry["entry_type"] for entry in error_entries})
     return payload, error_types, verify_message_signature_spy.call_count
 
 
-def _check_and_strip_unauthenticated_payload_entry(cryptainer, operation_report, has_verified_signature: bool) -> list:
+def check_and_strip_unauthenticated_payload_entry(cryptainer, operation_report, has_verified_signature: bool) -> list:
     """Check that the decryption report of a decrypted payload warns that it is unauthenticated if and only if no
     layer is AEAD and no signature was verified (e.g. old AES_CBC-only and unsigned cryptainers), and return the
     other error entries."""

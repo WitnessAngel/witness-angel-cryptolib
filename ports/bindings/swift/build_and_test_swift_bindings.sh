@@ -10,7 +10,8 @@
 #      - on Linux, the static libraries of wa_flightbox_ffi (cargo feature c-abi), copied to
 #        build/native/linux/VARIANT/, where Package.swift finds the test-support one;
 #      - on macOS, the XCFrameworks of build_xcframework.sh;
-#   3. the trap lint of Sources/ and host_tools/Sources/ (check_no_trapping_code.py), after its self-test;
+#   3. the trap lint of Sources/ and host_tools/Sources/ (check_no_trapping_code.py), after its self-test, and the
+#      retired API names check of the public declarations (scripts/flightbox/check_retired_api_names.py --tree swift);
 #   4. swift build of the library, then of the tests, in the Swift 6 language mode, refusing any warning;
 #   5. swift test, writing the cryptainers of the outputs test into <build root>/binding_outputs;
 #   6. swift test under the Thread Sanitizer;
@@ -161,6 +162,9 @@ run_step "Trap lint self-test" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.
 run_step "Trap lint of Sources/" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" "$SOURCE_DIR/Sources"
 run_step "Trap lint of host_tools/Sources/" "$PYTHON" -I "$SOURCE_DIR/check_no_trapping_code.py" \
     "$SOURCE_DIR/host_tools/Sources"
+# The names that the unified encryptor API replaced must not come back in the public declarations
+run_step "Retired API names check" "$PYTHON" -I "$REPOSITORY_DIR/scripts/flightbox/check_retired_api_names.py" \
+    --tree swift
 
 # 4. SWIFT BUILD #
 

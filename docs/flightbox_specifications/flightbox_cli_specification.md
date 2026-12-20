@@ -37,9 +37,10 @@ Sources of truth (in this repository):
 | Rust tools (also built for `wasm32-wasip1`) | `ports/reimplementations/rust/wa_flightbox_host_tools/` |
 | Go tools | `ports/reimplementations/go/cmd/wa_flightbox_encrypt_file_cli/`, `cmd/wa_flightbox_test_driver/`, `internal/hosttools/` |
 | Java tools (over the native Rust library) | `ports/bindings/java/flightbox-host-tools/` |
+| Swift tools (over the native Rust library, macOS and Linux) | `ports/bindings/swift/host_tools/` (`Sources/FlightboxHostTools/`) |
 | Node.js launchers of the `wasm32-wasip1` Rust tools | `ports/bindings/typescript/interop/` (`wasi_launcher.mjs`, `*.mjs`) |
 | Interoperability suite | `ports/reimplementations/c-language/tests/interop/` (`c_flightbox_interop_support.py`, `test_c_flightbox_cli_files.py`, `test_c_flightbox_rejections.py`) |
-| Requirements of each port | `openspec/specs/c-flightbox-encryptor/spec.md` ("Host command-line tool"), `openspec/specs/rust-flightbox-encryptor/spec.md` and `openspec/specs/go-flightbox-encryptor/spec.md` ("Host command-line tools"), the Java spec of the change `add-java-swift-flightbox-bindings` ("Java host tools in the interop suite") |
+| Requirements of each port | `openspec/specs/c-flightbox-encryptor/spec.md` ("Host command-line tool"), `openspec/specs/rust-flightbox-encryptor/spec.md` and `openspec/specs/go-flightbox-encryptor/spec.md` ("Host command-line tools"), the Java spec of the change `add-java-swift-flightbox-bindings` ("Java host tools in the interop suite"), the Swift spec of the change `add-swift-flightbox-cli` ("Swift file encryption tool" and the following requirements) |
 
 ---
 
@@ -55,7 +56,7 @@ Sources of truth (in this repository):
 | Go | yes | full |
 | Java (JNI binding over the Rust library) | yes | restricted, with batch mode |
 | TypeScript (WebAssembly binding) | none of its own: the `wasm32-wasip1` Rust build above stands for it | none of its own |
-| Swift | none | none |
+| Swift (C ABI binding over the Rust library; macOS and Linux) | yes | restricted to `build-info` |
 | MicroPython | none | none |
 
 A **full** test driver offers every subcommand of section 4.3. A **restricted** test driver offers a subset, which it
@@ -436,7 +437,7 @@ or nonce), `hpke-seal` (the public key) and `ml-kem-encapsulate`. An unreadable 
 
 | Field | Type | Required | Values |
 |---|---|---|---|
-| `implementation` | string | no (`"c"` when absent) | `"rust"`, `"go"`, `"java"`; C prints none |
+| `implementation` | string | no (`"c"` when absent) | `"rust"`, `"go"`, `"java"`, `"swift"`; C prints none |
 | `backend` | string | yes | `"MBEDTLS"`, `"WOLFCRYPT"`, `"RUSTCRYPTO"`, `"GO_CRYPTO"` |
 | `document_formats` | array of strings | yes | the formats of the build, among `"json"` and `"cbor"`, in this order |
 | `target_architecture` | string | no (`"native"` when absent) | `"wasm32"` for the `wasm32-wasip1` Rust build |
@@ -545,6 +546,10 @@ response. The current directory is that of the driver process. A client MUST run
   through `JAVA_OPTS` in the start scripts); otherwise the library is looked for in `java.library.path`, then in the
   desktop natives JAR. The Java CLI decodes `-m` metadata with a function that only test-support builds of the native
   library have, which the installation of the host tools ships.
+- **Swift.** The tools run on macOS and Linux only, so the Windows rules of sections 3.5 to 3.7 do not apply to them.
+  They link the test-support build of the native library, whose function `wa_ffi_test_check_metadata_decoding` decodes
+  `-m` metadata. Their test driver only offers `build-info`, so the interop suite runs the file tests of
+  `wa_flightbox_encrypt_file_cli` against them and skips the tests needing another subcommand.
 
 ---
 
@@ -591,20 +596,21 @@ As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C
 
 | Topic | Differences |
 |---|---|
-| Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust (on every system, so native Rust cannot take a non-UTF-8 file name on POSIX) and Go: `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters by U+FFFD (non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver does not convert its arguments to UTF-8 on Windows; the Rust and Go drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
+| Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust (on every system, so native Rust cannot take a non-UTF-8 file name on POSIX), Go and Swift: `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters by U+FFFD (non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver does not convert its arguments to UTF-8 on Windows; the Rust, Go and Swift drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
 | Same-file check (Rust, POSIX) | Rust uses the `same_file` crate, which opens both paths for reading: an unreadable output is never recognised as an input, and a FIFO at an output path blocks the tool, this check coming before the existence check. C and Go compare the device and inode from `stat` |
 | Formats of the build | Go and Java always have both formats: the usage always says `(default: json)` and the format check never fails |
 | Usage text | Rust and Java word the `--bundle` and `--force` lines differently |
-| Payload output creation | C creates it before the encryptor (section 3.4, step 8); Rust, Go and Java after |
+| Payload output creation | C creates it before the encryptor (section 3.4, step 8); Rust, Go, Java and Swift after |
 | Read-only check before the commit (Windows) | Rust and Java have none. A read-only payload file is moved aside and replaced; Rust then deletes its `.old-NNN` copy (the standard library deletes read-only files; exit 0, no warning), Java warns that it cannot (exit 0, the copy left behind). A read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The suite tests the read-only payload case for C only, and its comment on the non-C behaviour is out of date for Rust |
-| Permissions kept on replacement, `0644` default | Rust and Java create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files; Go behaves like C. The suite tests this for C only |
-| Directory flush after the commit | Rust and Java have none |
+| Permissions kept on replacement, `0644` default | Rust, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files; Go behaves like C. The suite tests this for C only |
+| Directory flush after the commit | Rust, Java and Swift have none |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through |
-| Status of write failures | Java reports every cryptainer write failure as `WA_STATUS_SINK_WRITE_FAILURE`. Its payload output is buffered (64 KiB) and flushed by the finalization, so payload write failures come in the contexts `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, instead of `Error: cannot write <payload file>` |
+| Status of write failures | Java and Swift report every cryptainer write failure as `WA_STATUS_SINK_WRITE_FAILURE` (Swift in the context `cryptainer writing failed`). Swift buffers its payload output (64 KiB) like Java, so a payload write failure during the encryption comes in the context `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, and only a failure of the last flush as `Error: cannot write <payload file>`. Its payload output is buffered (64 KiB) and flushed by the finalization, so payload write failures come in the contexts `payload encryption failed` or `finalization failed`, with `WA_STATUS_SINK_WRITE_FAILURE`, instead of `Error: cannot write <payload file>` |
 | Error locations | C truncates them to 255 bytes |
-| Java metadata check | the Java CLI decodes metadata through a test-support function of the native library |
-| `build-info` | Rust adds `implementation: "rust"` (and `target_architecture: "wasm32"` for WASI); Go adds `implementation`, `fips140_enabled`, `fips140_version`, `go_version`; Java adds `implementation` and `subcommands` |
+| Java and Swift metadata check | the Java and Swift CLIs decode metadata through a test-support function of the native library |
+| `build-info` | Rust adds `implementation: "rust"` (and `target_architecture: "wasm32"` for WASI); Go adds `implementation`, `fips140_enabled`, `fips140_version`, `go_version`; Java and Swift add `implementation` and `subcommands` |
 | Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |
+| Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line |
 | `encrypt-cryptainer` output | Rust and Go print `status`, `location`, `random_call_count`; Java prints `status` and `location` only |
 | Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
 | Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |
@@ -617,9 +623,9 @@ As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C
 
 Decisions to take before this draft becomes normative:
 
-1. **Divergences of section 7.** Bring Rust and Java to the C file handling (read-only check, permissions, directory
-   flush, write-through renames, and for Rust a same-file check by device and inode), or relax sections 3.5 to 3.7
-   into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
+1. **Divergences of section 7.** Bring Rust, Java and Swift to the C file handling (read-only check, permissions,
+   directory flush, write-through renames, and for Rust a same-file check by device and inode), or relax sections 3.5
+   to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go), and
    apply it to both tools of every port.
@@ -630,4 +636,4 @@ Decisions to take before this draft becomes normative:
 5. **Crashes.** Decide whether tools catch panics and runtime errors and turn them into exit 1, so that no crash uses
    the usage-error code 2 (Go).
 6. **Where the ports' requirements point.** Once this document is normative, the requirements on host tools in the C,
-   Rust, Go and Java OpenSpec specs can refer to it instead of to the C tools.
+   Rust, Go, Java and Swift OpenSpec specs can refer to it instead of to the C tools.

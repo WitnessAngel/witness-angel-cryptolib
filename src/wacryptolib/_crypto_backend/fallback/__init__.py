@@ -36,6 +36,7 @@ from . import pem as _pem
 from ...utilities.data_utils import pad_bytes_pkcs7, unpad_bytes_pkcs7
 
 __all__ = [
+    "UNSUPPORTED_KEY_ALGOS",
     "IMPLEMENTED_HASH_ALGOS",
     "get_hasher_instance",
     "AES_BLOCK_SIZE",
@@ -815,6 +816,9 @@ def export_ecc_key_to_pem(private_key, passphrase=None):
 
 
 # POST-QUANTUM KEYS (ML-KEM FIPS 203, ML-DSA FIPS 204), ONLY IMPLEMENTED BY PYCRYPTODOME #
+
+# Key algos (of keygen) which this backend can't use; encryption refuses them upfront, before any random draw
+UNSUPPORTED_KEY_ALGOS = frozenset({"ML_KEM_768", "ML_DSA_65"})
 
 
 def _build_post_quantum_stub(name, operation):

@@ -5125,6 +5125,67 @@ def test_pq_hybrid_cryptainer_with_corrupted_ml_dsa_signature():
     assert operation_report.get_error_count() == 1
 
 
+def test_encryption_refuses_upfront_key_algos_unsupported_by_crypto_backend(tmp_path):
+    """On the fallback backend, ML_KEM_768 and ML_DSA_65 used to fail after the first random draws (CPY-10)."""
+    from conftest import import_crypto_backend
+    from wacryptolib import _crypto_backend
+
+    assert import_crypto_backend("fallback").UNSUPPORTED_KEY_ALGOS == {"ML_KEM_768", "ML_DSA_65"}
+
+    def _get_cryptoconf(key_cipher_algo, signature_algo):
+        return dict(
+            payload_cipher_layers=[
+                dict(
+                    payload_cipher_algo="CHACHA20_POLY1305",
+                    key_cipher_layers=[
+                        dict(
+                            key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                            key_shared_secret_threshold=1,
+                            key_shared_secret_shards=[
+                                dict(key_cipher_layers=[dict(key_cipher_algo=key_cipher_algo, key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)])
+                            ],
+                        )
+                    ],
+                    payload_ciphertext_signatures=[
+                        dict(
+                            payload_digest_algo="SHA256",
+                            payload_signature_algo=signature_algo,
+                            payload_signature_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+                        )
+                    ],
+                )
+            ]
+        )
+
+    with mock.patch.object(_crypto_backend, "UNSUPPORTED_KEY_ALGOS", frozenset({"ML_KEM_768", "ML_DSA_65"})), \
+            mock.patch("wacryptolib.cryptainer._flightbox.FlightBox.generate_cryptainer_base_and_secrets") as step1_mock:
+        for key_cipher_algo, signature_algo, signature_policy, expected_algos in [
+            ("ML_KEM_768", "ECC_DSS", None, "ML_KEM_768"),
+            ("RSA_OAEP", "ML_DSA_65", None, "ML_DSA_65"),
+            ("ML_KEM_768", "ML_DSA_65", SIGNATURE_POLICIES.ATTEMPT_SIGNING, "ML_DSA_65, ML_KEM_768"),
+        ]:
+            with pytest.raises(AlgorithmNotSupported, match="Key algorithm\\(s\\) %s of the cryptoconf" % expected_algos):
+                encrypt_payload_into_cryptainer(
+                    b"abc",
+                    cryptoconf=_get_cryptoconf(key_cipher_algo, signature_algo),
+                    cryptainer_metadata=None,
+                    keystore_pool=InMemoryKeystorePool(),
+                    signature_policy=signature_policy,
+                )
+        step1_mock.assert_not_called()  # Refused before any random draw
+
+        # Signatures are not needed when skipped
+        step1_mock.side_effect = RuntimeError("Step 1 reached")
+        with pytest.raises(RuntimeError, match="Step 1 reached"):
+            encrypt_payload_into_cryptainer(
+                b"abc",
+                cryptoconf=_get_cryptoconf("RSA_OAEP", "ML_DSA_65"),
+                cryptainer_metadata=None,
+                keystore_pool=InMemoryKeystorePool(),
+                signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
+            )
+
+
 @pytest.mark.requires_pycryptodome
 def test_post_quantum_branches_are_only_lost_on_fallback_crypto_backend():
     """A backend lacking post-quantum algorithms (the fallback one) only loses the shards and signatures using them."""

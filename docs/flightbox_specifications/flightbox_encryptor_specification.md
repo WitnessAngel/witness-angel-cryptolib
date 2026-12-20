@@ -617,6 +617,20 @@ random draw and before any output is written: a rejected input leaves no file, n
 Implementations that resolve public keys from a fixed set (e.g. a device profile) SHOULD also resolve and
 check every key before encrypting anything.
 
+The reference (CPython) does so for the keys it can obtain locally and without side effect: before the
+first random draw, it refuses key and signature algos which its crypto backend lacks (`ML_KEM_768` and
+`ML_DSA_65` on the fallback backend, with `AlgorithmNotSupported`), and resolves and checks the keys of
+`authenticator` trustees (a missing one being an error) and the existing keys of the `local_keyfactory`
+trustee. It still resolves and checks these keys lazily, when their layer is encrypted, so after some
+random draws (no partial output being written, §7.3):
+
+- the keys of `jsonrpc_api` trustees, whose fetching is a remote call;
+- the keys which the `local_keyfactory` trustee generates on demand;
+- the keys of layers falling back to the root `keychain_uid`, when the cryptoconf has none (it is drawn
+  during step 1).
+
+A failure on such a key aborts the encryption without output, like any validation error.
+
 **Nesting depth.** wacryptolib has no limit on the nesting of key cipher layers. An encryptor MAY
 cap it, to bound recursion or stack use, and MUST then reject deeper cryptoconfs at validation time, with a
 dedicated error (§5.5), never fail half-way. The depth unit is the **key cipher nesting level**: the
@@ -1596,8 +1610,9 @@ validate if missed:
     layer's own `key_ciphertext`; swapping the two roles, or reusing an enclosing symkey, breaks
     decryption (§6.3, §6.4).
 25. Validation, including key checks, metadata checks and nesting caps, is complete before the first
-    random draw and before any file is created (§5.2); a failure afterwards leaves no finished
-    cryptainer and no partial file (§7.3).
+    random draw and before any file is created (§5.2), except for the keys which can only be resolved
+    lazily, listed in §5.2 for the reference (remote, generated on demand, or depending on a drawn root
+    `keychain_uid`); a failure afterwards leaves no finished cryptainer and no partial file (§7.3).
 26. In offloaded mode, the payload file is complete before the final cryptainer file is written, and
     is named after that final file name, temporary names excluded (§7.3, §9.2).
 27. The output fields of a cryptainer (`key_ciphertext`, `key_ciphertext_format`, `payload_macs`,

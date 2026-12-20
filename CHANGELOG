@@ -482,6 +482,11 @@ Development
   into 32-byte blocks, runs a startup test, and raises the new `RandomnessError` on a repeated or all-zero sample;
   the encryptor specification lists the conditions of board generators (e.g. RF or bootloader entropy enabled on
   ESP32, conditioning of raw sources like the RP2040 ring oscillator) in §3.1
+* Encryption refuses, before any random draw, a cryptoconf whose key cipher layers or (unless signing is skipped)
+  signatures use key algos which the active crypto backend lacks (`ML_KEM_768` and `ML_DSA_65` on the fallback
+  backend), with `AlgorithmNotSupported`, instead of failing half-way; new `UNSUPPORTED_KEY_ALGOS` of the crypto
+  backends; encryptor specification §5.2 and rule 25 list the public keys that the reference still resolves lazily
+  (`jsonrpc_api` trustees, keys generated on demand, layers relying on a drawn root `keychain_uid`)
 
 
 

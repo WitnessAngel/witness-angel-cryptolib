@@ -19,7 +19,9 @@ from wacryptolib.cipher import (
     PayloadEncryptionPipeline,
     SUPPORTED_CIPHER_ALGOS,
 )
+from wacryptolib import _crypto_backend
 from wacryptolib.exceptions import (
+    AlgorithmNotSupported,
     KeyDoesNotExist,
     SchemaValidationError,
 )
@@ -56,6 +58,26 @@ def _iter_asymmetric_key_cipher_layers(cryptoconf: dict):
                 pending_key_cipher_layers.append(key_cipher_layer["key_cipher_layers"])
             else:
                 yield key_cipher_layer
+
+
+def _check_key_algos_supported_by_crypto_backend(cryptoconf: dict, include_signatures: bool):
+    """Refuse a validated cryptoconf needing key algos which the active crypto backend lacks (e.g. ML_KEM_768 on the
+    fallback backend), so that encryption fails before any random draw instead of half-way."""
+    unsupported_key_algos = _crypto_backend.UNSUPPORTED_KEY_ALGOS
+    if not unsupported_key_algos:
+        return
+    used_key_algos = {key_cipher_layer["key_cipher_algo"] for key_cipher_layer in _iter_asymmetric_key_cipher_layers(cryptoconf)}
+    if include_signatures:
+        signature_confs = list(cryptoconf.get("payload_plaintext_signatures", ()))
+        for payload_cipher_layer in cryptoconf["payload_cipher_layers"]:
+            signature_confs.extend(get_payload_ciphertext_signatures(payload_cipher_layer))
+        used_key_algos.update(signature_conf["payload_signature_algo"] for signature_conf in signature_confs)
+    missing_key_algos = sorted(used_key_algos & unsupported_key_algos)
+    if missing_key_algos:
+        raise AlgorithmNotSupported(
+            "Key algorithm(s) %s of the cryptoconf not supported by the %s crypto backend (they need pycryptodome)"
+            % (", ".join(missing_key_algos), _crypto_backend.BACKEND_NAME)
+        )
 
 
 def _uses_local_keyfactory_trustee(cryptoconf: dict, include_signatures: bool) -> bool:
@@ -353,6 +375,9 @@ class CryptainerEncryptor(CryptainerBase):
                 "keystore_pool (e.g. a FilesystemKeystorePool), or DUMMY_KEYSTORE_POOL explicitly if in-memory keys are "
                 "really wanted (e.g. in tests)"
             )
+        _check_key_algos_supported_by_crypto_backend(
+            cryptoconf, include_signatures=self._signature_policy != SIGNATURE_POLICIES.SKIP_SIGNING
+        )
         if self._cryptainer_file_format is not None:  # Else a too deep cryptoconf only fails when dumping the result
             check_cryptoconf_fits_cryptainer_file_format(cryptoconf, self._cryptainer_file_format)
         check_cryptainer_metadata_sanity(cryptainer_metadata)  # Before any random draw, key generation or output

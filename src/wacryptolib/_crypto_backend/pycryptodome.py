@@ -9,6 +9,7 @@ Native crypto backend: a plain wrapper over pycryptodome, which must be importab
 import functools
 
 __all__ = [
+    "UNSUPPORTED_KEY_ALGOS",
     "IMPLEMENTED_HASH_ALGOS",
     "get_hasher_instance",
     "AES_BLOCK_SIZE",
@@ -412,6 +413,9 @@ def export_ecc_key_to_pem(private_key, passphrase=None):  # FIXME not always pri
 
 # POST-QUANTUM KEYS (ML-KEM FIPS 203, ML-DSA FIPS 204), IMPORT/EXPORT AND ENCRYPTION #
 
+
+# Key algos (of keygen) which this backend can't use; encryption refuses them upfront, before any random draw
+UNSUPPORTED_KEY_ALGOS = frozenset()
 
 # Our post-quantum key algos, with their pycryptodome module and (fixed) parameter set
 PQ_KEY_ALGOS = {

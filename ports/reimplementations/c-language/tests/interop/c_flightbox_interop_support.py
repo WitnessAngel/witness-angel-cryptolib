@@ -251,7 +251,8 @@ class CBuild:
         self.driver_command = self._find_executable(DRIVER_NAME)
         self.cli_command = self._find_executable(CLI_NAME)
         build_info = self.run_driver("build-info")
-        # The C driver does not report its implementation, and native drivers no target architecture
+        # Every driver reports its implementation (the default is for C drivers built before it did); native drivers
+        # report no target architecture
         self.implementation = build_info.get("implementation", "c")
         self.backend = build_info["backend"]
         self.document_formats = tuple(build_info["document_formats"])

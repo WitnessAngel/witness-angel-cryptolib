@@ -19,5 +19,6 @@
 // in one call, and [EncryptToFiles] encrypts a reader into cryptainer files.
 //
 // Errors are [*Error] values carrying an [ErrorKind], to be tested with errors.Is, for instance
-// errors.Is(err, flightbox.ErrMissingPublicKey).
+// errors.Is(err, flightbox.ErrMissingPublicKey); their text is "WA_STATUS_<NAME>: <description> (at <location>):
+// <detail>", as in the other flightbox implementations. [Version] and [GetBuildInformation] describe the build.
 package flightbox

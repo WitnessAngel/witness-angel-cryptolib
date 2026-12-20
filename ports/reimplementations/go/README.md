@@ -53,12 +53,12 @@ supported API: the `internal/` packages can't be imported from outside the modul
 
 | Package | Content |
 |---|---|
-| `flightbox` | The public API: `DeviceProfile`, `Encryptor`, `FinishedCryptainer`, options, limits, hooks, errors, `UUID`, `DocumentFormat` |
+| `flightbox` | The public API: `DeviceProfile`, `Encryptor`, `FinishedCryptainer`, options, limits, hooks, errors, `UUID`, `DocumentFormat`, the one-call and file helpers, the version and build information |
 | `internal/common` | The error kinds, limits, hooks interface and document format, which every package needs (Go forbids import cycles); `flightbox` re-exports them as type aliases |
 | `internal/core` | The flightbox algorithm (§6 to §9 of the specification), with no crypto code: device profile loading, cryptoconf validation with error locations, base generation, key cipher layers, payload pipeline, finalization |
 | `internal/encoding` | The value tree, native metadata conversion, the WA-CBOR decoder of profiles, the Extended JSON and WA-CBOR writers, a constant-time base64 encoder, the secret byte buffer |
 | `internal/primitives` | The only package doing crypto: AES-CBC with PKCS#7, CMAC, EAX, streamed ChaCha20-Poly1305, OAEP-SHA-512 and its chunking, raw RSA, HPKE seal with its two KEMs, Shamir over GF(2^128), UUID0, public key constraints |
-| `internal/hosttools` | What the two commands share: file reading, exclusive and temporary output files, file naming, argument parsing |
+| `internal/hosttools` | What the two commands and `flightbox.EncryptToFiles` share: the encryption of a reader into output files, file reading, exclusive and temporary output files, file naming, argument parsing |
 | `internal/testsupport` | The splitmix64 generator and the clock of the test drivers, and the loaders of the shared test vectors |
 | `cmd/wa_flightbox_encrypt_file_cli` | Encrypts a file, with the arguments and outputs of the C and Rust tools |
 | `cmd/wa_flightbox_test_driver` | The test driver of the interoperability tests |
@@ -74,42 +74,48 @@ checked by `go test`:
 ```go
 profileBytes, err := os.ReadFile("device_profile.cbor")
 // ...
-profile, err := flightbox.LoadDeviceProfile(profileBytes, flightbox.DefaultLimits()) // safe for concurrent use
+profile, err := flightbox.LoadDeviceProfile(profileBytes, flightbox.DefaultEncryptorLimits()) // safe for concurrent use
 // ...
-encryptor, err := flightbox.NewEncryptor(profile, flightbox.EncryptorOptions{
-	Format:      flightbox.FormatCBOR, // default: flightbox.FormatExtendedJSON
-	Metadata:    map[string]any{"device_id": "fb-07", "sequence": int64(42)}, // or nil
-	PayloadSink: payloadFile, // an io.Writer, here "rec.crypt.cbor.payload"; nil: inline ciphertext
-	Hooks:       nil,         // nil: flightbox.SystemHooks{} (crypto/rand and the system clock)
-}) // step 1: every random draw happens here
+metadata := map[string]any{"device_id": "fb-07", "sequence": int64(42)} // or nil
+encryptor, err := flightbox.NewOffloadedEncryptor(profile, metadata, payloadFile, flightbox.EncryptorOptions{
+	DocumentFormat: flightbox.FormatCBOR, // default: flightbox.FormatExtendedJSON
+	Hooks:          nil,                  // nil: flightbox.SystemHooks{} (crypto/rand and the system clock)
+}) // step 1: every random draw happens here; payloadFile is an io.Writer, here "rec.crypt.cbor.payload"
 if err != nil {
 	return err
 }
-defer encryptor.Close() // wipes the secrets if Finalize is not reached; harmless afterwards
+defer encryptor.Close() // wipes the secrets if FinalizeCryptainer is not reached; harmless afterwards
 if _, err := io.Copy(encryptor, recording); err != nil { // step 2: Write, or ReadFrom through io.Copy
 	return err
 }
-finished, err := encryptor.Finalize() // end of step 2, and step 3
+finished, err := encryptor.FinalizeCryptainer() // end of step 2, and step 3
 if err != nil {
 	return err
 }
-_, err = finished.WriteTo(cryptainerFile) // "rec" + finished.Format().CryptainerSuffix(), here "rec.crypt.cbor"
+_, err = finished.WriteTo(cryptainerFile) // "rec" + finished.CryptainerSuffix(), here "rec.crypt.cbor"
 ```
 
-- The payload sink receives the ciphertext as it is produced. Name its file after the cryptainer's with
+- `flightbox.NewInlineEncryptor(profile, metadata, options)` keeps the payload ciphertext inside the cryptainer
+  instead; `NewOffloadedEncryptor` refuses a nil payload writer with `ErrInvalidArgument`.
+  `encryptor.DocumentFormat()` and `encryptor.IsOffloaded()` tell which, in every state.
+- The payload writer receives the ciphertext as it is produced. Name its file after the cryptainer's with
   `flightbox.OffloadedPayloadSuffix` (".payload") appended, as wacryptolib expects. Write it completely, then the
   cryptainer, which tells a reader that the recording is finished.
-- `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again.
+- `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again;
+  `finished.DocumentFormat()` and `finished.CryptainerSuffix()` (".crypt.json" or ".crypt.cbor") give its format.
 - An `Encryptor` is used by one goroutine at a time; a `DeviceProfile` is immutable and shared by any number of
   encryptors.
-- After a failed call, or after `Finalize` or `Close`, every call returns `ErrWrongState` and writes nothing.
-  A nil `*Encryptor` (what `NewEncryptor` returns with an error) and a zero `Encryptor` behave as closed ones:
-  `Close` returns nil, so `defer encryptor.Close()` may come before the error check. A nil or zero
+- After a failed call, or after `FinalizeCryptainer` or `Close`, every call returns `ErrWrongState` and writes
+  nothing. A nil `*Encryptor` (what the creation functions return with an error) and a zero `Encryptor` behave as
+  closed ones: `Close` returns nil, so `defer encryptor.Close()` may come before the error check. A nil or zero
   `FinishedCryptainer` or `DeviceProfile` gives zero values, `ErrWrongState` from `WriteTo`, and
-  `ErrInvalidArgument` from `NewEncryptor`.
+  `ErrInvalidArgument` from the creation functions.
 - **Errors** are `*flightbox.Error` values carrying an `ErrorKind`, tested with `errors.Is`:
   `errors.Is(err, flightbox.ErrMissingPublicKey)`. `ErrorKind.StatusName()` gives the C name
-  (`WA_STATUS_MISSING_PUBLIC_KEY`). Profile and metadata errors carry the `Location` of the fault, such as
+  (`WA_STATUS_MISSING_PUBLIC_KEY`), and `ErrorKind.Error()` the description. The text of an error is
+  `WA_STATUS_<NAME>: <description> (at <location>): <detail>`, as in the other implementations, the location and
+  the detail (the error of the writer, the hook or the file) being present when there is one. Profile and metadata
+  errors carry the `Location` of the fault, such as
   `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1]`. A location is printable ASCII without spaces, as in
   the C library: in a map key, the bytes other than printable ASCII characters, and the space, `.`, `[`, `]` and
   backslash characters, are written `\xNN` (two uppercase hexadecimal digits), so that the key `a.b` gives
@@ -117,9 +123,35 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.Format().Cryptaine
   the hook. Messages never contain secret bytes.
 - **Panics**: none on any input. The library does not `recover()` at its boundary: a panic would be a bug.
 
+### Helpers
+
+The [`Example` functions](flightbox/example_test.go) show them too:
+
+- `flightbox.EncryptPayloadInOneCall(profile, metadata, payload, options)` returns the document of an inline
+  cryptainer for a payload already in memory: the bytes of `NewInlineEncryptor`, one `Write`, `FinalizeCryptainer`
+  and `WriteTo`.
+- `flightbox.EncryptToFiles(profile, metadata, source, directory, basename, offloaded, options)` encrypts an
+  `io.Reader` into the file `directory/CryptainerFileName(basename, format)`, and when offloaded into its payload
+  file, the same name with ".payload" appended. It returns their paths in an `EncryptedFiles`. It never overwrites a
+  file: an existing output is refused before anything is created, with an error matching `fs.ErrExist` (and
+  `ErrSinkWriteFailure`), and the files are created exclusively. The payload file is created once the encryptor
+  exists and written first, the cryptainer file last, each one flushed to its storage device, then the directory
+  is synchronized (POSIX systems). On any failure, the files it created are deleted. A basename that is not a
+  plain file name gives `ErrInvalidArgument` at the location `basename`; the errors of the source are returned as
+  they are.
+- `flightbox.NormalizeCryptainerBasename(name)` removes one trailing `.crypt.json`, `.crypt.cbor` or `.crypt`,
+  in any ASCII case (`Clip.CRYPT.JSON` gives `Clip`), and `flightbox.CryptainerFileName(basename, format)`
+  normalizes then appends the suffix of the format (`CryptainerFileName("Clip", flightbox.FormatCBOR)` gives
+  `Clip.crypt.cbor`).
+- `flightbox.Version` is the library version, and `flightbox.GetBuildInformation()` returns a `BuildInformation`
+  whose JSON keys are those of every implementation, `implementation` ("go"), `version`, `backend` ("GO_CRYPTO"),
+  `document_formats` (`["json", "cbor"]`) and `test_support` (false), followed by `fips140_enabled`,
+  `fips140_version` and `go_version`. The test driver's `build-info` prints them.
+
 ### Metadata
 
-`EncryptorOptions.Metadata` is `nil` or a `map[string]any` whose values are:
+The metadata argument of `NewInlineEncryptor`, `NewOffloadedEncryptor` and the helpers is `nil` or a
+`map[string]any` (any other value gives `ErrInvalidProfile`) whose values are:
 
 - `nil`, `bool`;
 - any signed or unsigned integer type, within the signed 64-bit range;
@@ -136,14 +168,14 @@ creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes a WA-CBOR map
   and `[]byte` values are empty containers (`{}`, `[]` and an empty byte string).
 - A map or slice referenced several times is copied at each reference, so that the cryptainer holds a tree. The
   metadata may have at most `flightbox.MaxMetadataNodeCount` (2^20) nodes, scalars, arrays and maps alike, counted
-  at each reference; beyond, `NewEncryptor` fails with `ErrOutOfMemory` at the location reached. A few shared
+  at each reference; beyond, the creation functions fail with `ErrOutOfMemory` at the location reached. A few shared
   slices can stand for an astronomical tree (a slice holding twice the same slice, nested 40 times, is 2^40
   nodes): the count keeps the copy linear in its result.
 
 ## Platform hooks
 
 The library has no global mutable state and reaches randomness and time only through the `PlatformHooks` of each
-encryptor, and only inside `NewEncryptor`:
+encryptor, and only inside `NewInlineEncryptor` and `NewOffloadedEncryptor`:
 
 ```go
 type PlatformHooks interface {
@@ -183,8 +215,8 @@ Limits are given when a profile is loaded, and also apply to the metadata of its
 | `MaxCBORNestingDepth` | 64 (8 to 64) | Nesting of CBOR arrays and maps in profiles and metadata (metadata get one level less) |
 | `MaxRSAModulusBits` | 4096 (2048 to 8192, multiple of 8) | Largest RSA trustee key |
 
-`flightbox.NewLimits(...)` checks the ranges; the zero `Limits` value means the defaults. In
-`EncryptorOptions`:
+`flightbox.NewEncryptorLimits(...)` checks the ranges; the zero `EncryptorLimits` value means the defaults, which
+`flightbox.DefaultEncryptorLimits()` returns. In `EncryptorOptions`:
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -201,7 +233,7 @@ Module, ML-KEM through a derandomized entry point that the module refuses in FIP
 module's code but not approved; ChaCha20, Poly1305, EAX, CMAC, the OAEP padding, the raw RSA operation and Shamir
 are outside it. A cryptainer can therefore never be a FIPS-approved product, and the library claims nothing.
 
-- `GODEBUG=fips140=only`: `NewEncryptor` fails with `ErrUnsupportedFeature`, before any random draw. Profiles
+- `GODEBUG=fips140=only`: the creation functions fail with `ErrUnsupportedFeature`, before any random draw. Profiles
   still load.
 - `GODEBUG=fips140=on`, or a `GOFIPS140` build: everything works as usual; the module's self-tests apply to what
   runs inside it, and `SystemHooks` gets its bytes from the module's DRBG. The test driver's `build-info` reports
@@ -213,7 +245,7 @@ What the library does:
 
 - secrets (keys, shards, plaintext buffers, serialized key structs) live in fixed-size arrays or in buffers that
   never grow in place (a growth allocates, copies, clears the old block and drops it); they are cleared as soon
-  as each layer is done, at `Finalize` or `Close`, and on every error path;
+  as each layer is done, at `FinalizeCryptainer` or `Close`, and on every error path;
 - the Extended JSON serializations of keys use a branch-free base64 encoder;
 - no secret in error messages, and no exported field in `Encryptor`.
 
@@ -226,7 +258,7 @@ What Go does not allow:
   the old copy; `clear()` is not documented as immune to dead-store elimination (the current compiler keeps it on
   heap memory).
 
-With `GOEXPERIMENT=runtimesecret`, on `linux/amd64` and `linux/arm64` only, step 1 and `Finalize` run inside
+With `GOEXPERIMENT=runtimesecret`, on `linux/amd64` and `linux/arm64` only, step 1 and `FinalizeCryptainer` run inside
 `runtime/secret.Do`, which erases the registers and stack they used and, once unreachable, the heap allocations
 made inside (the AES key schedules and the key wrapping temporaries of step 1 included). Builds under that
 experiment select it automatically (build constraint `goexperiment.runtimesecret`); other builds call the same
@@ -299,8 +331,9 @@ Same input, same cryptainers, same validation rules and error names. What differ
 - Sealing directly to an all-zero X25519 public key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, as in Rust, where
   the C library with Mbed TLS gives `WA_STATUS_CRYPTO_BACKEND_FAILURE`. Profiles cannot carry such keys.
 - The test driver does not report allocator statistics (`peak_allocated_bytes` and the like), which only the C
-  allocator hooks can measure; `build-info` reports `"implementation": "go"`, `"backend": "GO_CRYPTO"`, and the
-  extra fields `fips140_enabled`, `fips140_version` and `go_version`.
+  allocator hooks can measure; `build-info` reports `"implementation": "go"`, `"version"`, `"backend": "GO_CRYPTO"`,
+  `"document_formats"` and `"test_support"`, and the extra fields `fips140_enabled`, `fips140_version` and
+  `go_version`.
 - The host tools take their arguments as UTF-8 strings: an argument that is not valid UTF-8 is a usage error
   (exit status 2), also on Windows for an unpaired surrogate, which Go gives in WTF-8. The Rust tool does the
   same; the C tool exits with status 1 ("cannot read the command line").
@@ -361,9 +394,11 @@ go test -run '^$' -fuzz '^FuzzDeviceProfileLoader$' -fuzztime 10m -parallel 4 ./
 ```
 
 The whole matrix, on Linux or WSL (macOS and Windows Git Bash run fewer steps): `build_and_test_go.sh` (gofmt, vet,
-the allowlist, `go mod verify`, tests with `-race`, `GOARCH=386`, `GOEXPERIMENT=runtimesecret` and, when installed,
-`linux/arm` and `linux/arm64` under qemu-user; fuzz smoke runs; cross-builds with their sizes; the cryptainers of
-the 386 and amd64 drivers compared byte for byte; `govulncheck` at a pinned version), then the interoperability
+the allowlist, `go mod verify`, `scripts/flightbox/check_retired_api_names.py --tree go` (which fails if a name
+that the unified encryptor API replaced comes back in `flightbox`); tests with `-race`, `GOARCH=386`,
+`GOEXPERIMENT=runtimesecret` and, when installed, `linux/arm` and `linux/arm64` under qemu-user; fuzz smoke runs;
+cross-builds with their sizes; the cryptainers of the 386 and amd64 drivers compared byte for byte; `govulncheck` at
+a pinned version), then the interoperability
 tests against wacryptolib, which live in the C tree and drive any mix of C, Rust and Go builds:
 
 ```sh

@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Build and test the flightbox Go encryptor (design D16), on Linux, WSL, macOS or Windows Git Bash:
-#   - gofmt, go vet, the dependency allowlist check, go mod verify;
+#   - gofmt, go vet, the dependency allowlist check, go mod verify, the retired API names check
+#     (scripts/flightbox/check_retired_api_names.py --tree go);
 #   - go test, then go test -race (needs cgo and a C compiler);
 #   - the 32-bit tests (GOARCH=386, on amd64 Linux and Windows);
 #   - the runtime/secret variant (GOEXPERIMENT=runtimesecret, on linux/amd64 and linux/arm64);
@@ -19,12 +20,14 @@
 #   WA_FLIGHTBOX_C_BUILD_DIR=<printed value> pytest ports/reimplementations/c-language/tests/interop
 #
 # The steps needing optional tools or platforms (a C compiler for -race, a 64-bit x86 host for the 386 steps,
-# linux/amd64 or linux/arm64 for runtime/secret, qemu-user, network access for govulncheck) are skipped with a
-# message when unavailable, unless WA_REQUIRE_ALL_STEPS=1.
+# linux/amd64 or linux/arm64 for runtime/secret, qemu-user, network access for govulncheck, Python for the retired
+# API names check and the 386/amd64 comparison) are skipped with a message when unavailable, unless
+# WA_REQUIRE_ALL_STEPS=1.
 #
 # Environment variables (all optional):
 #   WA_BUILD_ROOT          directory of the builds (default: ports/reimplementations/go/build)
-#   WA_PYTHON              Python interpreter, to extract the device profile samples (default: python3)
+#   WA_PYTHON              Python interpreter, for the retired API names check and to extract the device profile
+#                          samples (default: python3)
 #   WA_FUZZ_SECONDS        duration of each fuzz run (default: 60)
 #   WA_FUZZ_PARALLEL       fuzzing workers (default: 4)
 #   WA_RUST_BUILD_ROOT     builds of the Rust tools to add to the interop list when they exist
@@ -53,12 +56,17 @@ FUZZ_TARGETS=(
     "./internal/core FuzzDeviceProfileLoader"
 )
 
-for tool in go gofmt "$PYTHON"; do
+for tool in go gofmt; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: '$tool' not found (see the environment variables at the top of $0)" >&2
         exit 1
     fi
 done
+# Python is only needed by the retired API names check and the 386/amd64 comparison, skipped without it
+HAVE_PYTHON=0
+if command -v "$PYTHON" >/dev/null 2>&1; then
+    HAVE_PYTHON=1
+fi
 
 mkdir -p "$BUILD_ROOT"
 BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
@@ -113,6 +121,14 @@ fi
 go vet ./...
 bash ./check_dependency_allowlist.sh
 go mod verify
+
+log_step "Retired API names"
+if [ "$HAVE_PYTHON" = "1" ]; then
+    # The names that the unified encryptor API replaced must not come back in the public package
+    "$PYTHON" -I "$(native_path "$REPOSITORY_DIR/scripts/flightbox/check_retired_api_names.py")" --tree go
+else
+    skip_step "retired API names check: Python interpreter '$PYTHON' not found (WA_PYTHON)"
+fi
 
 # TESTS #
 
@@ -209,7 +225,9 @@ CGO_ENABLED=0 go build -trimpath -o "$HOST_TOOLS_DIR/" ./cmd/...
 # SAME BYTES ON 32 AND 64 BITS #
 
 log_step "Cryptainers of the 386 and amd64 test drivers"
-if [ "$CAN_RUN_386" = "1" ]; then
+if [ "$CAN_RUN_386" = "1" ] && [ "$HAVE_PYTHON" = "0" ]; then
+    skip_step "386/amd64 comparison: Python interpreter '$PYTHON' not found (WA_PYTHON)"
+elif [ "$CAN_RUN_386" = "1" ]; then
     parity_dir="$BUILD_ROOT/parity_386_amd64"
     rm -rf "$parity_dir"
     mkdir -p "$parity_dir/profiles"

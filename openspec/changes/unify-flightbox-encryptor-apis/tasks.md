@@ -49,18 +49,23 @@
 ## 5. Go library
 
 - [ ] 5.1 Replace `NewEncryptor` with `NewInlineEncryptor(profile, metadata, options)` and `NewOffloadedEncryptor(profile, metadata, payloadWriter, options)`. Remove `EncryptorOptions.Metadata` and `PayloadSink`, rename `Format` to `DocumentFormat`, and rename `Finalize` to `FinalizeCryptainer`. Rename `Limits`, `DefaultLimits` and `NewLimits` to `EncryptorLimits`, `DefaultEncryptorLimits` and `NewEncryptorLimits`. Update `cmd/`, the tests and the fuzz targets. Verified by `build_and_test_go.sh` (tests, race detector, `go vet`, `govulncheck`) passing, and the interop suite against the Go host tools.
-- [ ] 5.2 Add the getters, constants and one-call helper:
+  - _Note (2026-12-20): open on `govulncheck` alone._
+    - Run in WSL (`build_and_test_go.sh`, `WA_FUZZ_SECONDS=10`): passed gofmt, vet, go mod verify, the tests, the race detector, the 386 tests, the fuzz smoke runs and the cross-builds.
+    - The interop suite against the Go host tools passed: 616 passed, 32 skipped.
+    - `govulncheck` v1.10.0 fails the script on GO-2026-7038, a flaw in `encoding/json` of the Go 1.27.4 standard library, fixed in go1.27.5. It is reached through `internal/testsupport/test_vectors.go`, which this change does not touch.
+    - Missing: a passing run with Go 1.27.5 or later.
+- [x] 5.2 Add the getters, constants and one-call helper:
   - `(*Encryptor).DocumentFormat()` and `IsOffloaded()`;
   - `(*FinishedCryptainer).DocumentFormat()` (replacing `Format()`) and `CryptainerSuffix()`;
   - `EncryptPayloadInOneCall(profile, metadata, payload, options) ([]byte, error)`.
 
   Verified by unit tests, including the scenario "Same bytes as the streaming calls" under deterministic hooks.
-- [ ] 5.3 Promote the file logic of `internal/hosttools` to a public `EncryptToFiles(...) (EncryptedFiles, error)`, with `NormalizeCryptainerBasename` and `CryptainerFileName`, and make `wa_flightbox_encrypt_file_cli` use it. Verified by:
+- [x] 5.3 Promote the file logic of `internal/hosttools` to a public `EncryptToFiles(...) (EncryptedFiles, error)`, with `NormalizeCryptainerBasename` and `CryptainerFileName`, and make `wa_flightbox_encrypt_file_cli` use it. Verified by:
   - unit tests for inline and offloaded files;
   - a test that an existing file gives an error matching `fs.ErrExist` and stays unchanged;
   - the CLI interop tests.
-- [ ] 5.4 Add `Version`, `GetBuildInformation()` and the error layout `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Make `build-info` print the common fields, and add a test comparing `Version` with the version stated in the README. Verified by unit tests.
-- [ ] 5.5 Update `ports/reimplementations/go/README.md` and the package documentation, and run `check_retired_api_names.py --tree go`. Verified by the `Example` functions compiling and passing under `go test`, and the check passing.
+- [x] 5.4 Add `Version`, `GetBuildInformation()` and the error layout `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Make `build-info` print the common fields, and add a test comparing `Version` with the version stated in the README. Verified by unit tests.
+- [x] 5.5 Update `ports/reimplementations/go/README.md` and the package documentation, and run `check_retired_api_names.py --tree go`. Verified by the `Example` functions compiling and passing under `go test`, and the check passing.
 
 ## 6. TypeScript binding
 

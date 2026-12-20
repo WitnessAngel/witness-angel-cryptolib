@@ -34,7 +34,11 @@ void wa_release_memory(const wa_platform_hooks_t *platform_hooks, void *pointer_
 /* Wipe, then release a block that held secrets (NULL is a no-op). */
 void wa_release_secret_memory(const wa_platform_hooks_t *platform_hooks, void *pointer_or_null, size_t size);
 
-/* Fill a buffer from the random hook: WA_STATUS_RANDOMNESS_FAILURE if the hook fails. */
+/* Draws of this many bytes or more are refused when the hook returns them all zero */
+#define WA_MINIMUM_CHECKED_RANDOM_DRAW_LENGTH 16u
+
+/* Fill a buffer from the random hook: WA_STATUS_RANDOMNESS_FAILURE if the hook fails, or if it returns
+ * WA_MINIMUM_CHECKED_RANDOM_DRAW_LENGTH bytes or more that are all zero (a hook succeeding without writing). */
 wa_status_t wa_fill_random_bytes(const wa_platform_hooks_t *platform_hooks, uint8_t *buffer, size_t length);
 
 /* 1 if a * b overflows size_t, else 0 (and stores the product). */

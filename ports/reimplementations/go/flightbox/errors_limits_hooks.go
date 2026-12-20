@@ -78,7 +78,8 @@ func NewLimits(maxKeyCipherNestingDepth, maxCBORNestingDepth, maxRSAModulusBits 
 
 // PlatformHooks provide the randomness and the clock of an encryptor; they are only called by [NewEncryptor].
 // Custom random hooks must be cryptographically secure: a predictable generator makes every cryptainer
-// decryptable by anyone.
+// decryptable by anyone. A draw of 16 bytes or more that comes back all zero (as from a hook returning nil without
+// writing) is refused with [ErrRandomnessFailure].
 type PlatformHooks = common.PlatformHooks
 
 // SystemHooks are the default platform hooks: crypto/rand and the system clock. crypto/rand.Read never returns an

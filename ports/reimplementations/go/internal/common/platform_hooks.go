@@ -12,7 +12,9 @@ import (
 // PlatformHooks provide the randomness and the clock of an encryptor; they are only called while it is created.
 type PlatformHooks interface {
 	// FillRandom fills p with bytes from a cryptographically secure random generator, or returns an error, which
-	// aborts the creation with the randomness error. It is never called with an empty p.
+	// aborts the creation with the randomness error. It is never called with an empty p. A draw of 16 bytes or
+	// more that comes back all zero (as from a hook returning nil without writing) is refused with the randomness
+	// error too.
 	FillRandom(p []byte) error
 	// UnixTimeInTenThousandthsOfSecond returns the Unix time in units of 1/10000 second, and true, or false when
 	// no clock is available (UUID0 time prefixes are then zero).

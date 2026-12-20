@@ -113,6 +113,39 @@ fn symkeys_draw_their_key_then_their_iv_or_nonce() {
     assert!(hooks.draw_lengths.is_empty());
 }
 
+/// A hook reporting a success without writing anything.
+struct SilentHooks;
+
+impl PlatformHooks for SilentHooks {
+    fn fill_random(&mut self, _buffer: &mut [u8]) -> Result<(), RandomFailure> {
+        Ok(())
+    }
+}
+
+#[test]
+fn all_zero_draws_of_16_bytes_or_more_are_refused() {
+    // A key of 32 zero bytes is refused, one set bit is enough; the 12 zero bytes of a nonce are taken
+    let mut hooks = ReplayedRandomHooks::new(&[0u8; 44]);
+    let error = internals::generate_symkey(&mut hooks, "CHACHA20_POLY1305").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::RandomnessFailure);
+    let mut random_bytes = [0u8; 44];
+    random_bytes[31] = 0x80;
+    let mut hooks = ReplayedRandomHooks::new(&random_bytes);
+    let (key, nonce) = internals::generate_symkey(&mut hooks, "CHACHA20_POLY1305").unwrap();
+    assert_eq!(
+        (key.as_slice(), nonce.as_slice()),
+        (&random_bytes[..32], &random_bytes[32..])
+    );
+    // The 10 random bytes of a UUID0 are taken too
+    let mut hooks = ReplayedRandomHooks::new(&[0u8; 10]);
+    internals::generate_uuid0(&mut hooks).unwrap();
+    // A hook that does not write gives no all-zero key
+    for cipher_algo in ["AES_CBC", "AES_EAX", "CHACHA20_POLY1305"] {
+        let error = internals::generate_symkey(&mut SilentHooks, cipher_algo).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::RandomnessFailure);
+    }
+}
+
 // GF(2^128) helpers of the test-only recombination
 
 type Element = [u8; 16];

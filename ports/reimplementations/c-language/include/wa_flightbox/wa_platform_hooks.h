@@ -31,7 +31,8 @@ typedef struct wa_platform_hooks {
     /* Fill `buffer` with `length` bytes from a CRYPTOGRAPHICALLY SECURE random generator, and return 0; return any
      * other value on failure, which aborts the current operation (there is no fallback source).
      * Every secret comes from this hook: symmetric keys, IVs and nonces, Shamir coefficients, HPKE ephemeral keys,
-     * ML-KEM encapsulation randomness, RSA-OAEP seeds and UUID random bits. */
+     * ML-KEM encapsulation randomness, RSA-OAEP seeds and UUID random bits. A draw of 16 bytes or more that comes
+     * back all zero (as from a hook returning 0 without writing) is refused with WA_STATUS_RANDOMNESS_FAILURE. */
     int (*fill_random)(void *random_context, uint8_t *buffer, size_t length);
     void *random_context;
 

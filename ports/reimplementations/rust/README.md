@@ -124,7 +124,9 @@ the global allocator of the firmware (`alloc`). `wa_flightbox_host_tools` holds 
   and nonces, Shamir coefficients, HPKE ephemeral keys, ML-KEM encapsulation randomness, OAEP seeds and the random
   bits of UUIDs; neither backend uses a generator of its own, and the library depends on no generator crate.
   An error aborts the operation (`ErrorKind::RandomnessFailure`); there is no fallback. The library can't check the
-  entropy of its input, so wire it carefully (§5 of the
+  entropy of its input: it only refuses, with the same error, a draw of 16 bytes or more that comes back all zero,
+  as from a hook returning `Ok` without writing (a working generator does so with a probability of 2^-128). So wire
+  it carefully, and check once on the target that two draws differ (§5 of the
   [embedded crypto libraries audit](../../../docs/audits/embedded_crypto_libraries_for_flightbox.md)):
   - **STM32U3 / STM32U5**: read the RNG peripheral through the HAL of the chip, check its seed and clock error
     flags, and return an error when they are set; preferably feed a DRBG from it.

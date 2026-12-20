@@ -204,8 +204,10 @@ host implementation (`malloc`, `getrandom`/`/dev/urandom` or `BCryptGenRandom`, 
 - **`fill_random`**: MUST be a cryptographically secure generator. Every secret comes from it: symmetric keys, IVs
   and nonces, Shamir coefficients, HPKE ephemeral keys, ML-KEM encapsulation randomness, OAEP seeds and the random
   bits of UUIDs; neither backend uses a generator of its own. A non-zero return aborts the operation
-  (`WA_STATUS_RANDOMNESS_FAILURE`); there is no fallback. The library can't check the entropy of its input, so
-  wire it carefully (§5 of the [embedded crypto libraries audit](../../../docs/audits/embedded_crypto_libraries_for_flightbox.md)):
+  (`WA_STATUS_RANDOMNESS_FAILURE`); there is no fallback. The library can't check the entropy of its input: it
+  only refuses, with the same status, a draw of 16 bytes or more that comes back all zero, as from a hook returning
+  0 without writing (a working generator does so with a probability of 2^-128). So wire it carefully, and check
+  once on the target that two draws differ (§5 of the [embedded crypto libraries audit](../../../docs/audits/embedded_crypto_libraries_for_flightbox.md)):
   - **ESP32 / ESP32-S3**: `esp_fill_random()` is truly random only while Wi-Fi or Bluetooth is on, while the SAR
     ADC entropy source is enabled by `bootloader_random_enable()`, or in the second-stage bootloader; otherwise it
     is pseudo-random. Keep the radio or the ADC source on while encrypting, or seed an Mbed TLS CTR_DRBG or

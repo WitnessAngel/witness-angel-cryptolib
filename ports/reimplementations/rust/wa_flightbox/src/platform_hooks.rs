@@ -20,6 +20,9 @@ pub trait PlatformHooks {
     /// RSA-OAEP seeds, UUID random bits). On a microcontroller, use the hardware TRNG, preferably through a DRBG,
     /// and return an error when it reports a fault. Never use a fixed seed, a counter or a general-purpose
     /// pseudo-random generator.
+    ///
+    /// A draw of 16 bytes or more that comes back all zero (as from a hook returning `Ok` without writing) is
+    /// refused with `ErrorKind::RandomnessFailure`.
     fn fill_random(&mut self, buffer: &mut [u8]) -> Result<(), RandomFailure>;
 
     /// The Unix time in units of 1/10000 second, or `None` without a clock: UUID time prefixes are then zero,

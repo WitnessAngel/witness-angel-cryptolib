@@ -176,6 +176,36 @@ func TestSymkeysDrawTheirKeyThenTheirIVOrNonce(t *testing.T) {
 	}
 }
 
+// silentHooks report a success without writing anything.
+type silentHooks struct{}
+
+func (silentHooks) FillRandom([]byte) error { return nil }
+
+func (silentHooks) UnixTimeInTenThousandthsOfSecond() (uint64, bool) { return 0, false }
+
+func TestAllZeroDrawsOf16BytesOrMoreAreRefused(t *testing.T) {
+	// A key of 32 zero bytes is refused, one set bit is enough; the 12 zero bytes of a nonce are taken
+	_, err := GenerateSymkey(testsupport.NewReplayedRandomHooks(make([]byte, 44)), ChaCha20Poly1305)
+	assertKind(t, err, common.ErrRandomnessFailure, "all-zero key")
+	randomBytes := make([]byte, 44)
+	randomBytes[31] = 0x80
+	symkey, err := GenerateSymkey(testsupport.NewReplayedRandomHooks(randomBytes), ChaCha20Poly1305)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBytes(t, symkey.Key[:], randomBytes[:32], "key")
+	assertBytes(t, symkey.IVOrNonce(), randomBytes[32:], "nonce")
+	// The 10 random bytes of a UUID0 are taken too
+	if _, err := GenerateUUID0(testsupport.NewReplayedRandomHooks(make([]byte, 10))); err != nil {
+		t.Fatal(err)
+	}
+	// A hook that does not write gives no all-zero key
+	for _, algo := range []SymmetricCipherAlgo{AESCBC, AESEAX, ChaCha20Poly1305} {
+		_, err := GenerateSymkey(silentHooks{}, algo)
+		assertKind(t, err, common.ErrRandomnessFailure, "silent random hook")
+	}
+}
+
 // Task 4.2: AES-CBC, CTR, CMAC, EAX
 
 func TestAESCBCAndCTRFollowSP80038A(t *testing.T) {

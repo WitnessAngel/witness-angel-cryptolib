@@ -31,14 +31,23 @@ pub(crate) mod symmetric_cipher_streams;
 pub(crate) mod symmetric_key_generation;
 pub(crate) mod uuid0_generation;
 
+/// Draws of this many bytes or more are refused when the hook returns them all zero.
+pub(crate) const MINIMUM_CHECKED_RANDOM_DRAW_LENGTH: usize = 16;
+
 /// Fill `buffer` from the random hook. On failure, the buffer is wiped (never keep partial output of a failed
-/// source) and the error is `ErrorKind::RandomnessFailure`.
+/// source) and the error is `ErrorKind::RandomnessFailure`. The same error refuses a draw of
+/// [`MINIMUM_CHECKED_RANDOM_DRAW_LENGTH`] bytes or more that comes back all zero: callers pass zeroed buffers, so a
+/// hook reporting a success without writing gives such a draw, which a working generator gives with a probability
+/// of 2^-128 at most.
 pub(crate) fn fill_random_bytes(hooks: &mut dyn PlatformHooks, buffer: &mut [u8]) -> Result<()> {
     if buffer.is_empty() {
         return Ok(());
     }
     if hooks.fill_random(buffer).is_err() {
         buffer.zeroize();
+        return Err(Error::new(ErrorKind::RandomnessFailure));
+    }
+    if buffer.len() >= MINIMUM_CHECKED_RANDOM_DRAW_LENGTH && buffer.iter().fold(0u8, |bits, byte| bits | byte) == 0 {
         return Err(Error::new(ErrorKind::RandomnessFailure));
     }
     Ok(())

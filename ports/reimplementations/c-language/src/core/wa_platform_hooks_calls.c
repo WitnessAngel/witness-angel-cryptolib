@@ -45,6 +45,19 @@ wa_status_t wa_fill_random_bytes(const wa_platform_hooks_t *platform_hooks, uint
         wa_secure_memory_wipe(buffer, length); /* Never keep partial output of a failed source */
         return WA_STATUS_RANDOMNESS_FAILURE;
     }
+    if (length >= WA_MINIMUM_CHECKED_RANDOM_DRAW_LENGTH) {
+        /* Callers pass zeroed buffers: a hook that reports a success without writing gives all-zero bytes, which a
+         * working generator draws with a probability of 2^-128 at most, so the draw is refused rather than used as
+         * a key */
+        uint8_t accumulated_bits = 0;
+        size_t index;
+        for (index = 0; index < length; ++index) {
+            accumulated_bits |= buffer[index];
+        }
+        if (accumulated_bits == 0) {
+            return WA_STATUS_RANDOMNESS_FAILURE;
+        }
+    }
     return WA_STATUS_OK;
 }
 

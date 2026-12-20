@@ -158,7 +158,10 @@ type PlatformHooks interface {
   decryptable by anyone. Every secret comes from it: symmetric keys, IVs and nonces, Shamir coefficients, HPKE
   ephemeral keys, ML-KEM encapsulation randomness, OAEP seeds and the random bits of UUIDs; the library calls no
   generator of its own. An error aborts the operation (`ErrRandomnessFailure`, wrapping it); there is no
-  fallback. The library can't check the entropy of its input, so wire it carefully (§5 of the
+  fallback. The library can't check the entropy of its input: it only refuses, with `ErrRandomnessFailure`, a draw
+  of 16 bytes or more that comes back all zero, as from a hook returning nil without writing (a working generator
+  does so with a probability of 2^-128). So wire it carefully, and check once on the target that two draws differ
+  (§5 of the
   [embedded crypto libraries audit](../../../docs/audits/embedded_crypto_libraries_for_flightbox.md)):
   - on Linux, `crypto/rand` reads `getrandom(2)`, which blocks until the kernel pool is initialized; on a board
     without a hardware RNG driver (`/dev/hwrng`), check that the kernel has another entropy source, especially

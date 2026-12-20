@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/wa_platform_hooks_calls.h"
 #include "encoding/wa_value_tree_internal.h"
 #include "primitives/wa_aes_cbc_pkcs7_padding.h"
 #include "primitives/wa_aes_cmac_omac1.h"
@@ -104,6 +105,47 @@ static void test_symkey_generation(void)
         WA_CHECK_SIZE(platform->allocator.unwiped_secret_release_count, 0);
         wa_test_platform_destroy(platform);
     }
+}
+
+/* A random hook reporting a success without writing anything */
+static int wa_test_fill_nothing(void *random_context, uint8_t *buffer, size_t length)
+{
+    (void)random_context;
+    (void)buffer;
+    (void)length;
+    return 0;
+}
+
+static void test_all_zero_random_draws_are_refused(void)
+{
+    static const uint8_t zero_bytes[16] = {0};
+    static const uint8_t one_set_bit[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80};
+    uint8_t buffer[16];
+    wa_test_replayed_random_t replayed_random;
+    wa_platform_hooks_t hooks;
+    wa_symkey_t symkey;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.fill_random = wa_test_fill_replayed_random;
+    hooks.random_context = &replayed_random;
+
+    /* Below 16 bytes, all-zero draws are taken (a nonce of 12 bytes is all zero once in 2^96 draws) */
+    wa_test_replayed_random_initialize(&replayed_random, zero_bytes, 15);
+    memset(buffer, 0xa5, sizeof(buffer));
+    WA_CHECK_STATUS(wa_fill_random_bytes(&hooks, buffer, 15), WA_STATUS_OK);
+    WA_CHECK_BYTES(buffer, 15, zero_bytes, 15);
+
+    /* From 16 bytes, they are refused; one set bit is enough */
+    wa_test_replayed_random_initialize(&replayed_random, zero_bytes, 16);
+    WA_CHECK_STATUS(wa_fill_random_bytes(&hooks, buffer, 16), WA_STATUS_RANDOMNESS_FAILURE);
+    wa_test_replayed_random_initialize(&replayed_random, one_set_bit, 16);
+    WA_CHECK_STATUS(wa_fill_random_bytes(&hooks, buffer, 16), WA_STATUS_OK);
+    WA_CHECK_BYTES(buffer, 16, one_set_bit, 16);
+
+    /* A hook succeeding without writing gives no all-zero key: the symkey is refused, and left wiped */
+    hooks.fill_random = wa_test_fill_nothing;
+    WA_CHECK_STATUS(wa_symkey_generate(&hooks, WA_SYMMETRIC_CIPHER_CHACHA20_POLY1305, &symkey),
+                    WA_STATUS_RANDOMNESS_FAILURE);
+    WA_CHECK(wa_constant_time_is_all_zero((const uint8_t *)&symkey, sizeof(symkey)));
 }
 
 /* PKCS#7 */
@@ -417,6 +459,7 @@ int main(void)
 {
     WA_RUN_TEST(test_symmetric_cipher_algo_names);
     WA_RUN_TEST(test_symkey_generation);
+    WA_RUN_TEST(test_all_zero_random_draws_are_refused);
     WA_RUN_TEST(test_pkcs7_padding);
     WA_RUN_TEST(test_aes_cmac);
     WA_RUN_TEST(test_aes_eax);

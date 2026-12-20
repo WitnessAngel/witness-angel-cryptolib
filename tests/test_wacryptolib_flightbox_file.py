@@ -147,9 +147,52 @@ def test_scan_ill_formed_byte_before_truncation():
     assert not isinstance(exc_info.value, WaCborTruncationError)
 
 
-def test_scan_deep_nesting_and_byte_requests():
-    assert _scan_well_formed_item(b"\x81" * 100000 + b"\x00") == 100001
+def test_scan_nesting_depth_limit():
+    from wacryptolib.utilities.wacbor import MAX_NESTING_DEPTH
 
+    assert MAX_NESTING_DEPTH == 64
+    assert _scan_well_formed_item(b"\x81" * 64 + b"\x00") == 65
+    assert _scan_well_formed_item(b"\x9f" * 64 + b"\xff" * 64) == 128  # Indefinite lengths too
+    assert _scan_well_formed_item(b"\xa1\x61a" * 63 + b"\x80") == 190
+
+    for too_deep in [b"\x81" * 65 + b"\x00", b"\x9f" * 65, b"\xa1\x61a" * 64 + b"\x80", b"\x81" * 64 + b"\xbf"]:
+        with pytest.raises(WaCborDecodingError, match="Nesting depth of arrays and maps exceeds 64") as exc_info:
+            _scan_well_formed_item(too_deep)
+        assert not isinstance(exc_info.value, WaCborTruncationError)
+
+    # Bytes are examined in order: cut before the 65th level, the item is cut; cut after it, it is invalid
+    with pytest.raises(WaCborTruncationError):
+        _scan_well_formed_item(b"\x81" * 64)
+    with pytest.raises(WaCborDecodingError, match="exceeds 64 \\(at byte offset 64\\)") as exc_info:
+        _scan_well_formed_item(b"\x81" * 65)  # Even if the 65th array is cut
+    assert not isinstance(exc_info.value, WaCborTruncationError)
+    with pytest.raises(WaCborDecodingError, match="exceeds 64") as exc_info:
+        _scan_well_formed_item(b"\x81" * 64 + b"\x98")  # Even if the argument of the 65th array is cut
+    assert not isinstance(exc_info.value, WaCborTruncationError)
+
+    # The content of a tag (e.g. the array of a decimal fraction, which WA-CBOR doesn't count) is at its depth
+    decimal_fraction = b"\xc4\x82\x21\x0f"  # 0.15
+    assert _scan_well_formed_item(b"\x81" * 64 + decimal_fraction) == 68
+    assert load_from_cbor_bytes(b"\x81" * 64 + decimal_fraction)  # Accepted by the decoder too
+    with pytest.raises(WaCborDecodingError, match="Nesting depth"):
+        load_from_cbor_bytes(b"\x81" * 65 + b"\x00")
+
+    # Tags are bounded among themselves
+    assert _scan_well_formed_item(b"\xc6" * 64 + b"\x00") == 65
+    with pytest.raises(WaCborDecodingError, match="Nesting depth of tags exceeds 64"):
+        _scan_well_formed_item(b"\xc6" * 65 + b"\x00")
+    assert _scan_well_formed_item(b"\x81\xc6" * 64 + b"\x00") == 129  # Arrays in tags don't count, tags do
+    with pytest.raises(WaCborDecodingError, match="Nesting depth of tags exceeds 64"):
+        _scan_well_formed_item(b"\x81\xc6" * 65 + b"\x00")
+
+    # Deep nesting is refused quickly, whatever the size of the item
+    with pytest.raises(WaCborDecodingError, match="Nesting depth"):
+        _scan_well_formed_item(b"\xa1\x61a" + b"\x81" * (16 * 1024**2) + b"\x00")
+    with pytest.raises(WaCborDecodingError, match="Nesting depth"):
+        _scan_well_formed_item(b"\xc6" * (16 * 1024**2) + b"\x00")
+
+
+def test_scan_byte_requests():
     data = b"\xa2\x61a\x59\x01\x00" + b"x" * 256 + b"\x61b\xf6" + b"after"
     requested_ends = []
 

@@ -121,7 +121,7 @@ func TestEveryVectorFileLoads(t *testing.T) {
 		t.Errorf("writer outputs: %d %v", len(writers), err)
 	}
 	samples, err := LoadDeviceProfileSamples()
-	if err != nil || len(samples) != 146 {
+	if err != nil || len(samples) != 148 {
 		t.Errorf("profile samples: %d %v", len(samples), err)
 	}
 	backend, err := LoadBackendConformanceVectors()

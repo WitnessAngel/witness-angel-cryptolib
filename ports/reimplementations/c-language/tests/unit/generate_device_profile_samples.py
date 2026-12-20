@@ -560,9 +560,21 @@ def _add_cryptoconf_samples(collector):
             helpers.build_raw_device_profile(cryptoconf)), "WA_STATUS_INVALID_PROFILE", None)
 
 
+def _add_escaped_key_samples(collector):
+    # Locations are printable ASCII: unknown keys holding control characters, non-ASCII text or the path syntax are
+    # written with each such byte as \xNN, by every implementation
+    profile = helpers.build_raw_device_profile(X25519_CRYPTOCONF)
+    collector.add("entry_unknown_key_control_characters",
+                  helpers.mutate_add_key(profile, ("trustee_public_keys", 0), "\x1b[31m\x7f"),
+                  "WA_STATUS_INVALID_PROFILE", ENTRY_0 + r".\x1B\x5B31m\x7F")
+    collector.add("entry_unknown_key_non_ascii_and_path_syntax",
+                  helpers.mutate_add_key(profile, ("trustee_public_keys", 0), "cl\u00e9\u2028 a.b[0]\\"),
+                  "WA_STATUS_INVALID_PROFILE", ENTRY_0 + r".cl\xC3\xA9\xE2\x80\xA8\x20a\x2Eb\x5B0\x5D\x5C")
+
+
 def _c_string(text):
-    assert '"' not in text and "\\" not in text
-    return '"%s"' % text
+    assert '"' not in text and text.isascii() and text.isprintable()
+    return '"%s"' % text.replace("\\", "\\\\")
 
 
 def collect_device_profile_samples() -> list:
@@ -575,6 +587,7 @@ def collect_device_profile_samples() -> list:
     _add_entry_samples(collector)
     _add_constraint_samples(collector)
     _add_cryptoconf_samples(collector)
+    _add_escaped_key_samples(collector)
     return collector.samples
 
 

@@ -71,7 +71,7 @@ extension WAFlightboxTests {
 
         @Test func everyDeviceProfileSampleGivesItsStatusAndLocation() throws {
             let samples = DeviceProfileSample.all
-            #expect(samples.count == 146)
+            #expect(samples.count == 148)
             for sample in samples {
                 let expectedStatuses = [sample.expectedStatus, sample.alternativeStatus].compactMap { $0 }
                 do {

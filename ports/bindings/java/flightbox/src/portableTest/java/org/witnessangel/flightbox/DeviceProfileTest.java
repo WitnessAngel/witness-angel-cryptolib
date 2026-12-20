@@ -46,7 +46,7 @@ public class DeviceProfileTest {
                 seenStatuses.add(error.getStatus());
             }
         }
-        assertEquals(146, TestData.deviceProfileSamples().size());
+        assertEquals(148, TestData.deviceProfileSamples().size());
         assertEquals(20, validCount);
         assertTrue(seenStatuses.containsAll(Arrays.asList(
                 FlightboxStatus.UNSUPPORTED_FORMAT,

@@ -99,7 +99,9 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
   `create_offloaded()` streams it to a sink. `encrypt_payload_in_one_call()` does everything for a small payload.
 - **Errors** are `wa_flightbox::Error`: an `ErrorKind` named after the status codes of the C library (its
   `status_name()` gives the C name, e.g. `WA_STATUS_INVALID_PROFILE`), and, for a rejected profile or metadata, the
-  location of the fault (`cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo`).
+  location of the fault (`cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo`). As in C, a
+  location is printable ASCII without spaces: each byte of a map key other than printable ASCII, and the space, `.`,
+  `[`, `]` and `\`, is written as `\xNN`.
 - **Lifecycle**: what the C API reports as `WA_STATUS_WRONG_STATE` mostly cannot be written. `finalize()` takes
   the encryptor by value, and an offloaded encryptor cannot exist without its sink. The one remaining case is an
   encryptor used again after one of its calls failed: it returns `ErrorKind::WrongState`, and nothing more is

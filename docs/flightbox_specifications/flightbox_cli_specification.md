@@ -144,7 +144,9 @@ Error: <context>: <description> [<status name>] at <location>
 - `<description>` is the description of the status. Implementations SHOULD use the text of
   `wa_status_get_description()` in `wa_status_codes.c`;
 - ` at <location>` is present when the library reports the location of the faulty item (profile loading, in every
-  port), and the location contains no white space. C truncates it to 255 bytes.
+  port), and the location contains no white space: in every port, each byte of a map key other than printable ASCII,
+  and the space, `.`, `[`, `]` and backslash characters, is written as `\xNN` (two uppercase hexadecimal digits). C
+  truncates it to 255 bytes.
 
 The interop suite parses these lines with
 `^Error: (?P<context>[^:]+): .+ \[(?P<status>WA_STATUS_[A-Z_]+)\](?: at (?P<location>\S+))?$`.

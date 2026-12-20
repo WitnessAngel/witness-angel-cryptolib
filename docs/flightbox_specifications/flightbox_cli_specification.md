@@ -514,7 +514,7 @@ only with the `test-driver` feature of `wa_flightbox_host_tools`, and Go only wi
 | `serialize FORMAT symkey ALGO KEY IV_OR_NONCE` | serialization of a symkey, as a key cipher layer does, in `FORMAT` (`json` or `cbor`, a format of the build) | `serialized`, `status` |
 | `serialize FORMAT shard WRITTEN_INDEX SHARD` | serialization of a Shamir shard; `WRITTEN_INDEX` is its 1-based index, 1 to 255 | `serialized`, `status` |
 | `serialize FORMAT key-struct KEY_BYTES [METADATA_CBOR]` | serialization of the key struct of an asymmetric layer, with optional WA-CBOR metadata (`""` or absent for none) | `serialized`, `status` |
-| `wrap-key FORMAT ALGO PUBLIC_KEY KEY_BYTES [METADATA_CBOR]` | asymmetric wrapping of a key struct with the system randomness, after the key checks of profile loading. `ALGO` is `RSA_OAEP`, `ECIES_X25519` or `ML_KEM_768`; for `RSA_OAEP`, `PUBLIC_KEY` is `MODULUS:EXPONENT`, both in hex | tree fields, `status` |
+| `wrap-key FORMAT ALGO PUBLIC_KEY KEY_BYTES [METADATA_CBOR]` | asymmetric wrapping of a key struct with the system randomness, after the key checks of profile loading. `ALGO` is `RSA_OAEP`, `ECIES_X25519` or `ML_KEM_768`; for `RSA_OAEP`, `PUBLIC_KEY` is `MODULUS:EXPONENT`, both in hex, split at the last `:` (so that `MODULUS` can be an `@FILE` with a drive letter) | tree fields, `status` |
 | `load-profile PROFILE_FILE` | load a device profile file (not a byte string: a path, `-` for stdin) | `status`, then always `location` (`""` when the status is `WA_STATUS_OK`) |
 | `encrypt-cryptainer OPTIONS` | deterministic cryptainer (section 4.5) | section 4.5 |
 | `batch` | batch mode (section 4.6), restricted drivers only | none |

@@ -12,6 +12,7 @@ Asymmetric interoperability of the C library (task 9.4):
 - the RFC 9180 A.2.1 vector through the driver's HPKE seal.
 """
 
+import os
 import uuid
 
 import pytest
@@ -97,6 +98,32 @@ def test_wrapped_key_structs_decrypted_by_wacryptolib(c_build, document_format, 
         "key_bytes": key_bytes,
         "cryptainer_metadata": metadata,
     }
+
+
+def test_wrap_key_takes_an_rsa_modulus_file_whose_path_has_colons(c_build, tmp_path):
+    """MODULUS:EXPONENT is split at the last colon: the modulus can be an @FILE with an absolute path (a drive letter
+    on Windows, a colon in a directory name on POSIX systems)."""
+    from wacryptolib.cipher import decrypt_bytestring
+    from wacryptolib.utilities import load_from_document_bytes
+
+    export_script = profile_helpers.import_export_script()
+    public_key_pem = (KEYFACTORY_DIR / ("%s_RSA_OAEP_public_key.pem" % KEYCHAIN_UID)).read_bytes()
+    raw_public_key = export_script.convert_public_key_pem_to_raw(public_key_pem, "RSA_OAEP")
+    modulus_dir = tmp_path / ("key" if os.name == "nt" else "key:dir")
+    modulus_dir.mkdir()
+    modulus_path = modulus_dir / "modulus.bin"
+    modulus_path.write_bytes(raw_public_key["modulus"])
+    document_format = c_build.document_formats[0]
+    key_bytes = bytes(range(32))
+    public_key_argument = "@%s:%s" % (modulus_path.resolve(), raw_public_key["public_exponent"].hex())
+    assert public_key_argument.count(":") >= 2
+    output = c_build.run_driver("wrap-key", document_format, "RSA_OAEP", public_key_argument, key_bytes.hex())
+    assert output["status"] == "WA_STATUS_OK", output
+    cipherdict = _load_trees_of_writers(c_build, output)
+    serialized_key_struct = decrypt_bytestring(
+        cipherdict, cipher_algo="RSA_OAEP", key_dict=dict(key=_load_private_key("RSA_OAEP"))
+    )
+    assert load_from_document_bytes(serialized_key_struct, format=document_format)["key_bytes"] == key_bytes
 
 
 def test_wrap_key_rejects_invalid_public_keys(c_build):

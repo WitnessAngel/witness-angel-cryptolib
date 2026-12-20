@@ -374,7 +374,8 @@ fn wrap_key(arguments: &[String]) -> DriverResult {
         return Err(usage_error(&format!("unknown asymmetric algo {algo_name}")));
     }
     let (modulus_or_key_bytes, public_exponent) = if algo_name == "RSA_OAEP" {
-        let Some((modulus_hex, exponent_hex)) = public_key_text.split_once(':') else {
+        // Split at the last colon, the exponent being hex digits only: the modulus can be an @FILE with a drive letter
+        let Some((modulus_hex, exponent_hex)) = public_key_text.rsplit_once(':') else {
             return Err(usage_error("an RSA_OAEP public key is given as MODULUS:EXPONENT"));
         };
         (

@@ -494,7 +494,8 @@ static int wa_driver_wrap_key(const wa_platform_hooks_t *platform_hooks, int arg
     }
     strcpy(key_text, arguments[2]);
     if (public_key.cipher_algo == WA_ASYMMETRIC_CIPHER_RSA_OAEP) {
-        char *separator = strchr(key_text, ':');
+        /* Split at the last colon (the exponent is hex only): the modulus can be an @FILE with a drive letter */
+        char *separator = strrchr(key_text, ':');
         if (separator == NULL) {
             fprintf(stderr, "Error: an RSA_OAEP public key is given as MODULUS:EXPONENT\n");
             goto cleanup;

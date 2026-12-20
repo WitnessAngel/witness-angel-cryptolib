@@ -457,10 +457,12 @@ func wrapKey(arguments []string) (*jsonOutput, error) {
 	}
 	var modulusOrKeyBytes, publicExponent []byte
 	if algo == primitives.RSAOAEP {
-		modulusDigits, exponentDigits, found := strings.Cut(publicKeyText, ":")
-		if !found {
+		// Split at the last colon, the exponent being hex digits only: the modulus can be an @FILE with a drive letter
+		separatorIndex := strings.LastIndex(publicKeyText, ":")
+		if separatorIndex < 0 {
 			return nil, usageError("an RSA_OAEP public key is given as MODULUS:EXPONENT")
 		}
+		modulusDigits, exponentDigits := publicKeyText[:separatorIndex], publicKeyText[separatorIndex+1:]
 		if modulusOrKeyBytes, err = decodeHexArgument("MODULUS", modulusDigits); err != nil {
 			return nil, err
 		}

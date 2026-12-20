@@ -190,7 +190,8 @@ impl FileSink {
     }
 
     /// Write what is still buffered, have the operating system write the file to its storage device, and close
-    /// it: after a success, the content survives a power loss, and so does a renaming of the file made afterwards.
+    /// it: after a success, the content survives a power loss. A renaming of the file made afterwards may not, the
+    /// parent directory not being flushed (unlike the C and Go tools; flightbox CLI specification, section 7).
     pub fn close(self) -> std::io::Result<()> {
         let file = self.writer.into_inner().map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()

@@ -16,10 +16,10 @@ pool by `scripts/flightbox/export_device_profile.py`.
 
 | Part | State |
 |---|---|
-| Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3, Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
+| Swift sources, tests, trap lint | built and tested on macOS 27.3 (Apple Swift 6.4.4, 2026-12-19) and on Linux (Swift 6.4.3 on x86_64, and 6.4.4 on arm64, 2026-12-20; Swift 6 language mode, no warnings), including a Thread Sanitizer run and the wacryptolib decryption of the test outputs |
 | `build_xcframework.sh`, `apple/module.modulemap`, the XCFramework | built with Xcode 27.3, release and test-support; fails as it must on a missing slice and on another minimum OS |
 | `swift test` on macOS, `xcodebuild` on an iOS simulator, the arm64 device link | pass: 54 tests on macOS (arm64), also under the Thread Sanitizer, and on an iPhone 17 simulator (iOS 26.5); the device build links. Not run on a physical iPhone |
-| `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 (arm64, 2026-12-20); not run on Linux yet |
+| `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 and on Linux (Ubuntu 24.04), both arm64 (2026-12-20) |
 | `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report is blank, no data being collected (see the audit below) |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.

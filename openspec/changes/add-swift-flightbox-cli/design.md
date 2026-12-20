@@ -70,7 +70,7 @@ Alternative: the complete driver of the Java tools. It would add the byte parity
 - [A fifth copy of the file rules can drift from the others] → the shared suite runs on all of them, and the help text is compared with the Rust tool.
 - [The tool is linked to a test build of the library] → same choice as Java. The README says that it is a development and test tool, not one to distribute.
 - [`unify-flightbox-encryptor-apis` renames `finish()` and `normalizedBasename`] → two calls to update; task 5.4 records it.
-- [Linux cannot be checked on this Mac] → a task of its own, left open until run on Linux.
+- [Linux cannot be checked on the Mac itself] → a task of its own, run in an arm64 Linux virtual machine.
 - [`ci.yml` has never run, GitHub Actions being disabled] → the local tox run is the evidence for now.
 
 ## Migration Plan

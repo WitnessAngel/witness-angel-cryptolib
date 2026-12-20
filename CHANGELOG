@@ -207,6 +207,9 @@ Development
   package `WAFlightbox` is unchanged
 * Fix the Rust flightbox encryptor leaving a CHACHA20_POLY1305 payload key, or the CMAC subkeys of an AES_EAX one, in
   memory released after finalization (seen on arm64; the cryptainers are unchanged)
+* Complete that fix: the memory of a cipher state of the Rust flightbox encryptor could hold the key of another one,
+  copied from the stack and not wiped on release (seen on arm64 Linux in an unoptimised build; each state now has a
+  block of its exact size)
 * Add a Go flightbox encryptor for Linux hosts and single-board computers (`ports/reimplementations/go/`, see its
   README.md), with the feature set of the C and Rust ones: a pure-Go module (no cgo, Go 1.26 or later) over the
   standard library's crypto, `golang.org/x/crypto` for ChaCha20 and Poly1305 and `filippo.io/bigmod` for raw RSA;

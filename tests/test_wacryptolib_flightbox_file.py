@@ -254,6 +254,29 @@ def test_consistency_integer_and_float():
     assert "cryptainer_metadata" in finding.message
 
 
+def test_consistency_documents_of_maximal_nesting_depth(tmp_path):
+    from wacryptolib.utilities.wacbor import MAX_NESTING_DEPTH, WaCborEncodingError
+
+    def _nest(level_count):  # Arrays nested `level_count` levels deep
+        value = []
+        for _ in range(level_count - 1):
+            value = [value]
+        return value
+
+    metadata = dict(deep=_nest(MAX_NESTING_DEPTH - 2))  # Under the document map and the metadata map
+    head, tail = _head(metadata=metadata), _tail(metadata=metadata)
+    with pytest.raises(WaCborEncodingError, match="nesting depth"):
+        _enc(_head(metadata=dict(deep=_nest(MAX_NESTING_DEPTH - 1))))  # One level more is refused
+    assert _check(head, tail) == []
+
+    (finding,) = _check(head, _tail(metadata=dict(deep=_nest(MAX_NESTING_DEPTH - 3))))
+    assert "cryptainer_metadata.deep" in finding.message  # The path of a real difference is still found
+
+    path = _write_file(tmp_path, "x.flightbox", FLIGHTBOX_FILE_LABEL, _enc(head), _chunk(b"abc"), _enc(tail))
+    content = read_flightbox_file(path)
+    assert content.findings == [] and content.cryptainer == tail
+
+
 def test_consistency_tail_in_state_started():
     (finding,) = _check(_head(), _head())
     assert "cryptainer_state" in finding.message and finding.offset == 101

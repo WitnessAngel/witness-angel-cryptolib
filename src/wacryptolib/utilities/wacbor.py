@@ -270,6 +270,14 @@ def dump_to_cbor_bytes(data) -> bytes:
     return bytes(out)
 
 
+def _dump_value_to_cbor_bytes(value) -> bytes:
+    """Same deterministic encoding as `dump_to_cbor_bytes()`, but of any value of the data model, not only of a
+    document, and counting the nesting depth from this value: so a part of a valid document always gets encoded."""
+    out = bytearray()
+    _encode_item(value, out, depth=0)
+    return bytes(out)
+
+
 class _Decoder:
     def __init__(self, data):
         if not isinstance(data, (bytes, bytearray, memoryview)):

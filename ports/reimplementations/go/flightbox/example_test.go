@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/flightbox"
@@ -81,6 +84,50 @@ func Example() {
 	// metadata: map[device_id:fb-07 sequence:42]
 	// payload ciphertext: 48 bytes
 	// write after FinalizeCryptainer: true
+}
+
+// The file helper writes the cryptainer file, and its payload file when offloaded, never overwriting a file.
+func ExampleEncryptToFiles() {
+	profile, err := flightbox.LoadDeviceProfile(exampleDeviceProfile(), flightbox.DefaultEncryptorLimits())
+	if err != nil {
+		log.Fatal(err)
+	}
+	directory, err := os.MkdirTemp("", "flightbox_example")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+
+	recording := strings.NewReader("a recording, typically an *os.File")
+	files, err := flightbox.EncryptToFiles(profile, nil, recording, directory, "rec.mp4", true,
+		flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(filepath.Base(files.CryptainerFile), filepath.Base(files.PayloadFile))
+
+	_, err = flightbox.EncryptToFiles(profile, nil, strings.NewReader("again"), directory, "rec.mp4", true,
+		flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
+	fmt.Println("second time:", errors.Is(err, fs.ErrExist))
+	// Output:
+	// rec.mp4.crypt.cbor rec.mp4.crypt.cbor.payload
+	// second time: true
+}
+
+// A payload already in memory is encrypted into an inline cryptainer in one call.
+func ExampleEncryptPayloadInOneCall() {
+	profile, err := flightbox.LoadDeviceProfile(exampleDeviceProfile(), flightbox.DefaultEncryptorLimits())
+	if err != nil {
+		log.Fatal(err)
+	}
+	document, err := flightbox.EncryptPayloadInOneCall(profile, map[string]any{"device_id": "fb-07"},
+		[]byte("a short reading"), flightbox.EncryptorOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(bytes.Contains(document, []byte(`"cryptainer_state": "FINISHED"`)))
+	// Output:
+	// true
 }
 
 // Cryptainer metadata may come from a WA-CBOR document.

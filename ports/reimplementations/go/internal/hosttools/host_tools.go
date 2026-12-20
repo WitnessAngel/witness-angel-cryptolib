@@ -4,8 +4,9 @@
 
 // Package hosttools is what the two commands share, with the behaviour of the C tools of
 // ports/reimplementations/c-language/tools (wa_tool_common.c), so that the same interoperability tests drive them: file
-// reading and output files, cryptainer file naming (encryptor specification, section 9), document format names,
-// hex and decimal arguments.
+// reading and output files, cryptainer file naming (encryptor specification, section 9), the encryption into output
+// files, document format names, hex and decimal arguments. flightbox.EncryptToFiles uses its file naming, output
+// files and encryption into output files too.
 package hosttools
 
 import (
@@ -199,15 +200,9 @@ func endsWithIgnoringASCIICase(text, suffix string) bool {
 
 // BuildCryptainerPath returns the path of the cryptainer file of an output basename (encryptor specification,
 // section 9): a trailing ".crypt", ".crypt.json" or ".crypt.cbor", in any case, is replaced by the lowercase suffix
-// of the format; false when nothing is left to name the file.
+// of the format (NormalizeCryptainerBasename); false when nothing is left to name the file.
 func BuildCryptainerPath(basename string, format common.DocumentFormat) (string, bool) {
-	stem := basename
-	for _, typedSuffix := range []string{".crypt.json", ".crypt.cbor", ".crypt"} {
-		if endsWithIgnoringASCIICase(stem, typedSuffix) {
-			stem = stem[:len(stem)-len(typedSuffix)]
-			break
-		}
-	}
+	stem := NormalizeCryptainerBasename(basename)
 	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
 		return "", false
 	}

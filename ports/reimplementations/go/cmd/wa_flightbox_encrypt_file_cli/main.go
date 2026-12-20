@@ -15,7 +15,9 @@
 //
 // It goes through the public API of package flightbox, except for the decoding of the metadata file, which keeps
 // the C tool's distinction between a document that is not WA-CBOR ("invalid metadata") and a WA-CBOR document
-// that is not usable as metadata, such as an array ("cryptainer creation failed").
+// that is not usable as metadata, such as an array ("cryptainer creation failed"). The encryption into the output
+// files is that of flightbox.EncryptToFiles (hosttools.EncryptToOutputFiles), with output files of its own for
+// --force and the messages of the C tool at each step.
 package main
 
 import (
@@ -234,12 +236,20 @@ func (output *cliOutput) open(isForced bool) bool {
 	return true
 }
 
-// close closes a complete output, once flushed down to its storage device: it is only renamed, or reported as
-// written, when it would survive a power loss; false if it is not known to be whole there.
-func (output *cliOutput) close() bool {
+// Write writes to the open output.
+func (output *cliOutput) Write(p []byte) (int, error) {
+	return output.sink.Write(p)
+}
+
+// Close closes a complete output, once flushed down to its storage device: it is only renamed, or reported as
+// written, when it would survive a power loss; an error if it is not known to be whole there.
+func (output *cliOutput) Close() error {
 	sink := output.sink
 	output.sink = nil
-	return sink == nil || sink.Close() == nil
+	if sink == nil {
+		return nil
+	}
+	return sink.Close()
 }
 
 // moveToFinalPath moves the temporary file of a complete output to its final path, which becomes its write path.
@@ -250,20 +260,6 @@ func (output *cliOutput) moveToFinalPath() bool {
 	}
 	output.temporaryPath = ""
 	return true
-}
-
-// payloadSink is the payload sink given to the encryptor before the payload file exists: that file is only created
-// once the encryptor is, so that a profile or metadata refused at creation leaves no file behind (the encryptor does
-// not write to its sink at creation).
-type payloadSink struct {
-	output *cliOutput
-}
-
-func (sink payloadSink) Write(p []byte) (int, error) {
-	if sink.output.sink == nil {
-		return 0, errors.New("the payload file is not open")
-	}
-	return sink.output.sink.Write(p)
 }
 
 // commitOutputs keeps complete outputs, as wa_cli_commit_outputs() of the C tool does. Without --force they are at
@@ -347,41 +343,17 @@ func (output *cliOutput) discard() {
 	output.temporaryPath = ""
 }
 
-// readChunk fills buffer from the input, short only at its end.
-func readChunk(input io.Reader, buffer []byte) (int, error) {
-	length, err := io.ReadFull(input, buffer)
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		err = nil
-	}
-	return length, err
-}
+// errOutputNotCreated is the error of an output file that cannot be created, already reported.
+var errOutputNotCreated = errors.New("output file not created")
 
-// encryptPayload runs step 2 over the whole input, and its end; nil after an error, already reported.
-func encryptPayload(encryptor *flightbox.Encryptor, input io.Reader, chunk []byte,
-	inputPath string) *flightbox.FinishedCryptainer {
-	defer encryptor.Close()
-	for {
-		readCount, err := readChunk(input, chunk)
-		if err != nil {
-			printError("cannot read the input file %s", inputPath)
-			return nil
+// createOutput is the creation of an output file given to the encryption.
+func createOutput(output *cliOutput, isForced bool) func() (hosttools.OutputFile, error) {
+	return func() (hosttools.OutputFile, error) {
+		if !output.open(isForced) {
+			return nil, errOutputNotCreated
 		}
-		if readCount > 0 {
-			if _, err := encryptor.Write(chunk[:readCount]); err != nil {
-				printStatusError("payload encryption failed", err, false)
-				return nil
-			}
-		}
-		if readCount < len(chunk) {
-			break
-		}
+		return output, nil
 	}
-	finished, err := encryptor.FinalizeCryptainer()
-	if err != nil {
-		printStatusError("finalization failed", err, false)
-		return nil
-	}
-	return finished
 }
 
 // encrypt runs the encryption proper: the payload file first and the cryptainer last (also renamed in that order
@@ -399,42 +371,42 @@ func encrypt(arguments *cliArguments, profile *flightbox.DeviceProfile, metadata
 		defer file.Close()
 		input = file
 	}
-	chunk := make([]byte, arguments.chunkSize)
-
 	options := flightbox.EncryptorOptions{DocumentFormat: arguments.format}
-	var encryptor *flightbox.Encryptor
-	var err error
+	// The payload file is created once the encryptor exists, so that a profile or metadata refused at creation
+	// leaves no file behind
+	encryption := hosttools.OutputFileEncryption[*flightbox.Encryptor, *flightbox.FinishedCryptainer]{
+		Source:      input,
+		ReadBuffer:  make([]byte, arguments.chunkSize),
+		IsOffloaded: payloadOutput != nil,
+		NewEncryptor: func(payloadWriter io.Writer) (*flightbox.Encryptor, error) {
+			if payloadWriter == nil {
+				return flightbox.NewInlineEncryptor(profile, metadata, options)
+			}
+			return flightbox.NewOffloadedEncryptor(profile, metadata, payloadWriter, options)
+		},
+		CreateCryptainerFile: createOutput(cryptainerOutput, arguments.isForced),
+	}
 	if payloadOutput != nil {
-		encryptor, err = flightbox.NewOffloadedEncryptor(profile, metadata, payloadSink{output: payloadOutput}, options)
-	} else {
-		encryptor, err = flightbox.NewInlineEncryptor(profile, metadata, options)
+		encryption.CreatePayloadFile = createOutput(payloadOutput, arguments.isForced)
 	}
-	if err != nil {
+	step, err := hosttools.EncryptToOutputFiles(encryption)
+	switch step {
+	case hosttools.NoFailedStep:
+	case hosttools.StepEncryptorCreation:
 		printStatusError("cryptainer creation failed", err, false)
-		return false
-	}
-	if payloadOutput != nil && !payloadOutput.open(arguments.isForced) {
-		_ = encryptor.Close()
-		return false
-	}
-	finished := encryptPayload(encryptor, input, chunk, arguments.inputPath)
-	if finished == nil {
-		return false
-	}
-	if payloadOutput != nil && !payloadOutput.close() {
+	case hosttools.StepSourceReading:
+		printError("cannot read the input file %s", arguments.inputPath)
+	case hosttools.StepPayloadEncryption:
+		printStatusError("payload encryption failed", err, false)
+	case hosttools.StepFinalization:
+		printStatusError("finalization failed", err, false)
+	case hosttools.StepPayloadFileClosing:
 		printError("cannot write %s", payloadOutput.writePath())
-		return false
-	}
-
-	if !cryptainerOutput.open(arguments.isForced) {
-		return false
-	}
-	_, err = finished.WriteTo(cryptainerOutput.sink)
-	if !cryptainerOutput.close() && err == nil {
-		err = flightbox.ErrSinkWriteFailure
-	}
-	if err != nil {
+	case hosttools.StepCryptainerFileWriting:
 		printStatusError("cryptainer writing failed", err, false)
+	default: // The creation of an output file, reported by cliOutput.open
+	}
+	if step != hosttools.NoFailedStep {
 		return false
 	}
 	if !commitOutputs(arguments.isForced, cryptainerOutput, payloadOutput, payloadPath) {

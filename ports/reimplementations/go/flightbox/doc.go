@@ -16,7 +16,7 @@
 // (the payload ciphertext written to an [io.Writer] as it is produced): every random value is drawn there, then the
 // payload is written in chunks of any size, and [Encryptor.FinalizeCryptainer] returns the [FinishedCryptainer] to
 // write out. An Encryptor is used by one goroutine at a time. [EncryptPayloadInOneCall] encrypts an in-memory payload
-// in one call.
+// in one call, and [EncryptToFiles] encrypts a reader into cryptainer files.
 //
 // Errors are [*Error] values carrying an [ErrorKind], to be tested with errors.Is, for instance
 // errors.Is(err, flightbox.ErrMissingPublicKey).

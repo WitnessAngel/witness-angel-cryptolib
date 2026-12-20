@@ -118,8 +118,9 @@ impl Aes256Context {
         Ok(context)
     }
 
-    /// CBC or CTR encryption of whole blocks. `aes->reg` is the CBC chaining value and the CTR counter alike: it
-    /// is loaded before the call and read back after it. With whole blocks, no CTR keystream is ever left over.
+    /// CBC or CTR encryption of whole blocks. `register` is the CBC chaining value or the CTR counter: it is set
+    /// as the IV before each call, and computed after it rather than read back from `aes->reg`, which hardware AES
+    /// ports of wolfCrypt do not all maintain. With whole blocks, no CTR keystream is ever left over.
     fn encrypt_blocks(
         &mut self,
         register: &mut [u8; AES_BLOCK_SIZE],
@@ -134,14 +135,14 @@ impl Aes256Context {
             return Ok(());
         }
         let aes = self.aes.as_mut_ptr();
-        // SAFETY: the Aes is initialized, and `register` is valid for reads of a block. wc_AesSetIV also discards
-        // any leftover keystream.
-        check(unsafe { bindings::wc_AesSetIV(aes, register.as_ptr()) })?;
         for (input_chunk, output_chunk) in input
             .chunks(MAXIMUM_CHUNK_LENGTH)
             .zip(output.chunks_mut(MAXIMUM_CHUNK_LENGTH))
         {
             let chunk_length = word32_length(input_chunk.len())?;
+            // SAFETY: the Aes is initialized, and `register` is valid for reads of a block. wc_AesSetIV also
+            // discards any leftover keystream.
+            check(unsafe { bindings::wc_AesSetIV(aes, register.as_ptr()) })?;
             // SAFETY: both chunks are valid for `chunk_length` bytes, and do not overlap (distinct borrows)
             check(unsafe {
                 if use_counter_mode {
@@ -150,14 +151,18 @@ impl Aes256Context {
                     bindings::wc_AesCbcEncrypt(aes, output_chunk.as_mut_ptr(), input_chunk.as_ptr(), chunk_length)
                 }
             })?;
-        }
-        // SAFETY: `reg` holds a block (16 bytes as 32-bit words), read as bytes into the 16 bytes of `register`
-        unsafe {
-            ptr::copy_nonoverlapping(
-                ptr::addr_of!((*aes).reg).cast::<u8>(),
-                register.as_mut_ptr(),
-                AES_BLOCK_SIZE,
-            );
+            if use_counter_mode {
+                // One increment of the 128-bit big-endian counter per block, as wolfCrypt's IncrementAesCounter()
+                let block_count = u128::from(chunk_length) / AES_BLOCK_SIZE as u128;
+                *register = u128::from_be_bytes(*register).wrapping_add(block_count).to_be_bytes();
+            } else {
+                // The last ciphertext block chains to the next one
+                let last_block = output_chunk
+                    .rchunks_exact(AES_BLOCK_SIZE)
+                    .next()
+                    .ok_or(WolfCryptFailure)?;
+                register.copy_from_slice(last_block);
+            }
         }
         Ok(())
     }
@@ -171,7 +176,7 @@ impl Aes256Context {
         self.encrypt_blocks(chaining_value, input, output, false)
     }
 
-    /// The counter is incremented as a 128-bit big-endian integer by wolfCrypt.
+    /// The counter is incremented as a 128-bit big-endian integer, once per block.
     pub(crate) fn encrypt_ctr_blocks(
         &mut self,
         counter_block: &mut [u8; AES_BLOCK_SIZE],

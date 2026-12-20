@@ -144,6 +144,22 @@ wa_status_t wa_crypto_backend_aes_256_create(const wa_platform_hooks_t *platform
     return WA_STATUS_OK;
 }
 
+/* Add block_count (at most 2^32) to a 128-bit big-endian counter, as wolfCrypt's IncrementAesCounter() does once per
+ * block */
+static void wa_wolfcrypt_add_to_counter_block(uint8_t counter_block[WA_AES_BLOCK_SIZE], uint64_t block_count)
+{
+    uint64_t carry = block_count;
+    size_t index = WA_AES_BLOCK_SIZE;
+    while (index != 0 && carry != 0) {
+        --index;
+        carry += counter_block[index];
+        counter_block[index] = (uint8_t)(carry & 0xFFu);
+        carry >>= 8;
+    }
+}
+
+/* The CBC chaining value and the CTR counter are set before each call, and computed here after it rather than read
+ * back from aes->reg, which hardware AES ports of wolfCrypt do not all maintain */
 wa_status_t wa_crypto_backend_aes_256_encrypt_cbc_blocks(wa_crypto_backend_aes_256_t *context,
                                                          uint8_t chaining_value[WA_AES_BLOCK_SIZE],
                                                          const uint8_t *input, uint8_t *output, size_t length)
@@ -151,23 +167,19 @@ wa_status_t wa_crypto_backend_aes_256_encrypt_cbc_blocks(wa_crypto_backend_aes_2
     if (length % WA_AES_BLOCK_SIZE != 0) {
         return WA_STATUS_INTERNAL_ERROR;
     }
-    if (length == 0) {
-        return WA_STATUS_OK;
-    }
-    if (wc_AesSetIV(&context->aes, chaining_value) != 0) {
-        return WA_STATUS_CRYPTO_BACKEND_FAILURE;
-    }
     while (length != 0) {
         /* The chunk length stays a multiple of the block size */
         word32 chunk = (word32)wa_wolfcrypt_chunk_length(length);
-        if (wc_AesCbcEncrypt(&context->aes, output, input, chunk) != 0) {
+        if (wc_AesSetIV(&context->aes, chaining_value) != 0 ||
+            wc_AesCbcEncrypt(&context->aes, output, input, chunk) != 0) {
             return WA_STATUS_CRYPTO_BACKEND_FAILURE;
         }
+        /* The last ciphertext block chains to the next one */
+        memcpy(chaining_value, output + chunk - WA_AES_BLOCK_SIZE, WA_AES_BLOCK_SIZE);
         input += chunk;
         output += chunk;
         length -= chunk;
     }
-    memcpy(chaining_value, context->aes.reg, WA_AES_BLOCK_SIZE);
     return WA_STATUS_OK;
 }
 
@@ -178,24 +190,18 @@ wa_status_t wa_crypto_backend_aes_256_encrypt_ctr_blocks(wa_crypto_backend_aes_2
     if (length % WA_AES_BLOCK_SIZE != 0) {
         return WA_STATUS_INTERNAL_ERROR;
     }
-    if (length == 0) {
-        return WA_STATUS_OK;
-    }
-    /* wc_AesSetIV() also discards any leftover keystream (aes->left = 0) */
-    if (wc_AesSetIV(&context->aes, counter_block) != 0) {
-        return WA_STATUS_CRYPTO_BACKEND_FAILURE;
-    }
     while (length != 0) {
         word32 chunk = (word32)wa_wolfcrypt_chunk_length(length);
-        if (wc_AesCtrEncrypt(&context->aes, output, input, chunk) != 0) {
+        /* wc_AesSetIV() also discards any leftover keystream (aes->left = 0): whole blocks leave none anyway */
+        if (wc_AesSetIV(&context->aes, counter_block) != 0 ||
+            wc_AesCtrEncrypt(&context->aes, output, input, chunk) != 0) {
             return WA_STATUS_CRYPTO_BACKEND_FAILURE;
         }
+        wa_wolfcrypt_add_to_counter_block(counter_block, (uint64_t)(chunk / WA_AES_BLOCK_SIZE));
         input += chunk;
         output += chunk;
         length -= chunk;
     }
-    /* Incremented as a 128-bit big-endian integer by wolfCrypt's IncrementAesCounter() */
-    memcpy(counter_block, context->aes.reg, WA_AES_BLOCK_SIZE);
     return WA_STATUS_OK;
 }
 

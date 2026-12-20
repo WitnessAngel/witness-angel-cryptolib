@@ -15,6 +15,7 @@ See docs/specifications/flightbox_file_format.md for the normative specification
 from collections import namedtuple
 from contextlib import suppress
 import errno
+import io
 import os
 from pathlib import Path
 import struct
@@ -290,7 +291,7 @@ class _FlightboxFileReader:
         self._include_payload_ciphertext = include_payload_ciphertext
         self._ciphertext_output = ciphertext_output  # Receives the content of the chunks, block by block
         self._documents = []  # (offset, document) pairs
-        self._ciphertext_chunks = []
+        self._ciphertext_ranges = []  # (offset, count) of the content of each chunk, read once the file is scanned
         self._ciphertext_size = 0
 
     def _read_at(self, offset, count) -> bytes:
@@ -303,13 +304,37 @@ class _FlightboxFileReader:
     def _add_ciphertext(self, offset, count):
         self._ciphertext_size += count
         if self._include_payload_ciphertext and count:
-            self._ciphertext_chunks.append(self._read_at(offset, count))
+            self._ciphertext_ranges.append((offset, count))
         if self._ciphertext_output is not None:
             end = offset + count
             while offset < end:
                 block = self._read_at(offset, min(end - offset, DEFAULT_DATA_CHUNK_SIZE))
                 self._ciphertext_output.write(block)
                 offset += len(block)
+
+    def _read_ciphertext(self) -> bytes:
+        """Read the content of the chunks into a single buffer, preallocated with the size of the ciphertext.
+
+        This buffer is the one of a BytesIO, which gives it as bytes without copy when it is not shared, so that
+        the ciphertext is never held twice in memory."""
+        if self._ciphertext_size <= 1:  # Copied by BytesIO.getvalue() anyway
+            return b"".join(self._read_at(offset, count) for offset, count in self._ciphertext_ranges)
+        buffer = io.BytesIO()
+        buffer.seek(self._ciphertext_size - 1)
+        buffer.write(b"\0")  # Allocates the buffer
+        with buffer.getbuffer() as view:  # Every view must be released before getvalue(), else it copies
+            position = 0
+            for offset, count in self._ciphertext_ranges:
+                self._stream.seek(offset)
+                end = position + count
+                while position < end:
+                    with view[position:end] as target:
+                        read_count = self._stream.readinto(target)
+                    if not read_count:  # The file shrank while being read
+                        raise FlightboxFileError("Flightbox file shrank while being read")
+                    position += read_count
+        assert position == self._ciphertext_size, (position, self._ciphertext_size)
+        return buffer.getvalue()
 
     def _read_chunk(self, offset, initial):
         additional_info = initial & 0x1F
@@ -442,7 +467,7 @@ class _FlightboxFileReader:
             )
         findings.sort(key=lambda finding: finding.offset)  # Stable, so the order of detection is kept per offset
 
-        payload_ciphertext = b"".join(self._ciphertext_chunks) if self._include_payload_ciphertext else None
+        payload_ciphertext = self._read_ciphertext() if self._include_payload_ciphertext else None
         return FlightboxFileContent(
             cryptainer=cryptainer,
             payload_ciphertext=payload_ciphertext,

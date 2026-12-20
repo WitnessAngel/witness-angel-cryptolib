@@ -39,6 +39,9 @@ Every binding follows these rules, so that they can be compared and tested in th
   join the interoperability suite of `ports/bindings/tests`, with parity checks against the other builds; the suite
   skips the subcommands that a build does not list. The duration of the suite is in
   [`java/README.md`](java/README.md#interop-suite-duration) ("Interop suite duration").
+- **The Swift host tools** ([`swift/host_tools/`](swift/README.md#command-line-tool)) have the same
+  `wa_flightbox_encrypt_file_cli`, run by that suite too, and a test driver reduced to `build-info`, so no parity
+  checks; the golden cases compare the bytes of the Swift layer.
 
 ## Shared files
 
@@ -47,7 +50,7 @@ Every binding follows these rules, so that they can be compared and tested in th
 | `golden_parity_cases/generate_golden_parity_cases.py` | Generates `cases.json` by running the native Rust test driver (`wa_flightbox_test_driver encrypt-cryptainer --seed ...`, `WA_RUST_TEST_DRIVER`) on device profiles built with the interop suite's helpers |
 | `golden_parity_cases/cases.json` | The golden cases, a JSON list: `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format` (`"json"` or `"cbor"`), `offloaded`, `seed`, `start_time`, `cryptainer_base64`, `payload_ciphertext_base64`, and optional fields a binding may ignore |
 | `golden_parity_cases/test_golden_parity_cases_fresh.py` | Regenerates the cases into a temporary directory and compares them with `cases.json`, case by case |
-| `tests/test_binding_outputs_decryption.py` | Decrypts with wacryptolib, under strict validation, the cryptainers that a binding wrote with platform randomness into `WA_BINDING_OUTPUTS_DIR`, as listed by its `manifest.json` (cryptainer file, optional payload file, SHA-256 of the payload) |
+| `tests/test_binding_outputs_decryption.py` | Decrypts with wacryptolib, under strict validation, the cryptainers that a binding wrote with platform randomness into `WA_BINDING_OUTPUTS_DIR`, as listed by its `manifest.json` (cryptainer file, optional payload file, SHA-256 of the payload), and those of the Rust and Swift command-line tools, whose messages it compares |
 | `scripts/compare_locked_crate_versions.py` | Compares the versions of the crates common to `ports/reimplementations/rust/Cargo.lock` and a given lockfile, naming each difference |
 
 The golden cases cover every payload cipher (`AES_CBC`, `AES_EAX`, `CHACHA20_POLY1305`), every asymmetric cipher

@@ -202,6 +202,9 @@ Development
   the CI jobs `java-flightbox` and `java-flightbox-hosts` are written in `ci.yml` and not yet run). The Java desktop
   part has been verified on Windows and on Linux x86_64 (WSL), and the Swift part on Linux,
   on macOS (arm64) and on an iOS simulator, not yet on a physical iPhone
+* Add a Swift `wa_flightbox_encrypt_file_cli` for macOS and Linux (`ports/bindings/swift/host_tools/`), with the options,
+  messages, exit statuses and file rules of the C, Rust, Go and Java tools, checked by the same interop tests; the
+  package `WAFlightbox` is unchanged
 * Fix the Rust flightbox encryptor leaving a CHACHA20_POLY1305 payload key, or the CMAC subkeys of an AES_EAX one, in
   memory released after finalization (seen on arm64; the cryptainers are unchanged)
 * Add a Go flightbox encryptor for Linux hosts and single-board computers (`ports/reimplementations/go/`, see its

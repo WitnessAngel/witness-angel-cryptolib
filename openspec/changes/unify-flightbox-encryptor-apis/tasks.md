@@ -92,7 +92,9 @@
   - `CryptainerEncryptor.isOffloaded`;
   - `CryptainerFiles.normalizedCryptainerBasename`, replacing `normalizedBasename`, and `cryptainerFileName(basename:format:)`.
 
-  Verified by the Swift tests on Linux, and the `check_no_trapping_code.py` lint.
+  Update the calls of `finish()` and `normalizedBasename` in `ports/bindings/swift/host_tools/` too (added by `add-swift-flightbox-cli`).
+
+  Verified by the Swift tests on Linux, the build of the host tools, and the `check_no_trapping_code.py` lint.
 - [ ] 8.2 Apply the error text layout in `FlightboxError.description` and `errorDescription`, and add `FlightboxLibrary.version` and `FlightboxLibrary.buildInformation`, read from `wa_ffi_build_information`. Verified by unit tests, including a test comparing `version` with the README.
 - [ ] 8.3 Update `ports/bindings/swift/README.md` and run `check_retired_api_names.py --tree swift`. Verified by the README example compiling in the test target and the check passing. The macOS and iOS runs stay as pending as in the Java and Swift change.
   - _2026-12-19, for the API before this change: the macOS and iOS runs deferred to `add-java-swift-flightbox-bindings` were done there (macOS 27.3, Xcode 27.3). 54 tests in 10 suites, `ReadmeExampleTests` included, pass on macOS and on an iPhone 17 simulator (iOS 26.5), the arm64 device build links, and wacryptolib decrypts the outputs. To be run again after the renames; no physical iPhone yet._

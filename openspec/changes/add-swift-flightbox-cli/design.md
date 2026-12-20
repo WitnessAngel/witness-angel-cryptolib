@@ -36,7 +36,7 @@ Alternatives:
 
 ### D3. File rules written in the tool, with POSIX calls
 
-`CryptainerFiles.encryptToFiles` is not used: it has no forced replacement, and it creates the payload file before the encryptor, whereas the tool creates nothing for refused metadata. Design D14 of `add-java-swift-flightbox-bindings` already leaves these extra rules to host tools. The code follows the Rust functions one for one (`CliOutput`, `commit_outputs`, `move_file_aside`), with the same temporary names (`.tmp-NNN`, `.old-NNN`).
+A native profile of its own is loaded for the check of D2, the handle of a `DeviceProfile` being internal to `WAFlightbox`. `CryptainerFiles.normalizedBasename` is reused for the names; `CryptainerFiles.encryptToFiles` is not used: it has no forced replacement, and it creates the payload file before the encryptor, whereas the tool creates nothing for refused metadata. Design D14 of `add-java-swift-flightbox-bindings` already leaves these extra rules to host tools. The code follows the Rust functions one for one (`CliOutput`, `commit_outputs`, `move_file_aside`), with the same temporary names (`.tmp-NNN`, `.old-NNN`).
 
 Points specific to Swift:
 - Paths go to `open`, `stat`, `rename` and `unlink` as the UTF-8 bytes given. `FileManager` and `URL` may normalize Unicode names.
@@ -59,9 +59,9 @@ Alternative: the complete driver of the Java tools. It would add the byte parity
 ### D5. Tests
 
 - **Shared suite**, on the Swift build: output files, rejections.
-- **Decryption by wacryptolib**: the part of `test_binding_outputs_decryption.py` that runs the Rust tool is parametrized by tool, the Swift one being given by `WA_SWIFT_ENCRYPT_FILE_CLI`. It is skipped without the variable, or fails with `WA_REQUIRE_ALL_STEPS=1` only in the Swift environment, so that the Java and TypeScript environments do not need a Swift tool.
+- **Decryption by wacryptolib**: the part of `test_binding_outputs_decryption.py` that runs the Rust tool is parametrized by tool, the Swift one being given by `WA_SWIFT_ENCRYPT_FILE_CLI`. It is skipped without the variable, even with `WA_REQUIRE_ALL_STEPS=1`, so that the Java and TypeScript environments do not need a Swift tool; the Swift build script always gives it.
 - **Comparison with the Rust tool** of the help text and usage errors, byte for byte, in the same file: the suite does not compare them.
-- **Swift unit tests** for naming, number parsing and invalid UTF-8, which Python cannot easily pass everywhere.
+- **Swift unit tests** for naming, number parsing, invalid UTF-8 and names kept byte for byte.
 
 `build_and_test_swift_bindings.sh` builds the tools after the Swift tests and runs these checks, so tox and CI need no other step.
 
@@ -69,7 +69,7 @@ Alternative: the complete driver of the Java tools. It would add the byte parity
 
 - [A fifth copy of the file rules can drift from the others] → the shared suite runs on all of them, and the help text is compared with the Rust tool.
 - [The tool is linked to a test build of the library] → same choice as Java. The README says that it is a development and test tool, not one to distribute.
-- [`unify-flightbox-encryptor-apis` renames `finish()`] → one call to update; task 5.4 records it.
+- [`unify-flightbox-encryptor-apis` renames `finish()` and `normalizedBasename`] → two calls to update; task 5.4 records it.
 - [Linux cannot be checked on this Mac] → a task of its own, left open until run on Linux.
 - [`ci.yml` has never run, GitHub Actions being disabled] → the local tox run is the evidence for now.
 

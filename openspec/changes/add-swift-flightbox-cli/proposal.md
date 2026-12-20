@@ -32,7 +32,7 @@ Nothing changes for existing users: no public Swift name, wire format or other t
 - `ports/bindings/tests/test_binding_outputs_decryption.py`: also checks outputs of the Swift tool.
 - `tox.ini`, `ports/bindings/README.md`, `CHANGELOG`. The commands of `ci.yml` stay the same.
 - No new dependency: arguments are parsed by hand, as in the other tools.
-- Ordering with `unify-flightbox-encryptor-apis`, which renames `finish()`: whichever is applied second updates the call in the tool.
+- Ordering with `unify-flightbox-encryptor-apis`, which renames `finish()` and `normalizedBasename`: whichever is applied second updates the two calls in the tool.
 
 Out of scope:
 - the other driver subcommands (`load-profile`, `encrypt-cryptainer`, `batch`) and so the byte-for-byte parity tests, which the golden cases already cover for Swift;

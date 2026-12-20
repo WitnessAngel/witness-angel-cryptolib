@@ -295,6 +295,9 @@ chip and of its firmware, before deploying an encryptor:
   startup test, and a repetition test refusing a sample equal to the previous one or all zeros.
   A failed test MUST stop the encryption before any output is produced.
 
+A random draw of 16 bytes or more that comes back all zero SHOULD be refused with the randomness
+failure; draws shorter than 16 bytes are not checked.
+
 The MicroPython port does so (§10.1); the C, Rust and Go encryptors take their generator from
 the integrator, through their random hook, and refuse all-zero draws of 16 bytes or more.
 

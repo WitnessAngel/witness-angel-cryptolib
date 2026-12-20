@@ -24,7 +24,7 @@ from wacryptolib.cryptainer import CRYPTAINER_STATES, CRYPTAINER_TEMP_SUFFIX, DE
 from wacryptolib.exceptions import FlightboxFileError
 from wacryptolib.utilities import FLIGHTBOX_FILE_LABEL
 from wacryptolib.utilities.wacbor import WaCborDecodingError, WaCborError, WaCborTruncationError, \
-    _scan_well_formed_item, dump_to_cbor_bytes, load_from_cbor_bytes
+    _dump_value_to_cbor_bytes, _scan_well_formed_item, dump_to_cbor_bytes, load_from_cbor_bytes
 
 FLIGHTBOX_FILE_LABEL_TAG = 0x57414353  # 1463894867, ASCII "WACS"
 assert FLIGHTBOX_FILE_LABEL == b"\xd9\xd9\xf8" + b"\xda" + struct.pack(">I", FLIGHTBOX_FILE_LABEL_TAG) + b"\x43BOR"
@@ -136,9 +136,12 @@ def build_flightbox_head(cryptainer: dict) -> dict:
 
 def _get_comparison_encoding(value):
     """Deterministic WA-CBOR encoding of a value, so that equal encodings mean equal values (one NaN, and 1,
-    1.0 and True all different); a value which can't be encoded is different from everything."""
+    1.0 and True all different); a value which can't be encoded is different from everything.
+
+    The value is encoded as it is, without being wrapped in an array, which would push a document of the maximal
+    nesting depth beyond it."""
     try:
-        return dump_to_cbor_bytes([value])
+        return _dump_value_to_cbor_bytes(value)
     except WaCborError:
         return object()
 

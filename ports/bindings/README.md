@@ -158,7 +158,7 @@ check. The libraries are built from a staged copy of the sources, so that they d
 checkout; `check-reproducibility` compares two builds made from two directories (`--apple` for the Apple libraries,
 which are identical). `build_native_libraries.sh --help` lists the options.
 
-Stripped library sizes in release and test-support variants, measured on 2026-12-09 for the Android and Windows libraries, on 2026-12-10 for Linux and on 2026-12-19 for macOS and the Apple slices (Rust 1.96.1, `opt-level = 3`, LTO, one codegen unit; the release profile used `opt-level = "s"` until then, whose figures of 2026-11-23 are given in the last column):
+Stripped library sizes in release and test-support variants, measured on 2026-12-09 for the Android and Windows libraries, on 2026-12-10 for `linux-x86_64`, on 2026-12-19 for macOS and the Apple slices and on 2026-12-20 for `linux-aarch64` (Rust 1.96.1, `opt-level = 3`, LTO, one codegen unit; the release profile used `opt-level = "s"` until then, whose figures of 2026-11-23 are given in the last column):
 
 | Library | Release | Test-support | Release at `opt-level = "s"` |
 |---|---|---|---|
@@ -167,6 +167,7 @@ Stripped library sizes in release and test-support variants, measured on 2026-12
 | Android `x86_64` | 978,880 bytes | 998,752 bytes | 876,624 bytes |
 | Desktop `windows-x86_64` (`wa_flightbox_ffi.dll`) | 793,088 bytes | 821,760 bytes | 653,824 bytes |
 | Desktop `linux-x86_64` (WSL, Ubuntu 24.04, built 2026-12-10) | 953,384 bytes | 973,176 bytes | 855,904 bytes (test-support 874,168) |
+| Desktop `linux-aarch64` (virtual machine, Ubuntu 24.04, built 2026-12-20) | 858,512 bytes | 858,512 bytes | |
 | Apple `aarch64-apple-ios`, static archive | 6,201,232 bytes (`__text` of the crate object: 437,668) | 6,207,552 bytes | 6,036,296 bytes (`__text` of the crate object: 328,960); test-support 6,042,176 bytes |
 | Apple `aarch64-apple-ios-sim`, static archive | 6,188,656 bytes (`__text` of the crate object: 436,532) | 6,194,912 bytes | 6,022,872 bytes (327,788); test-support 6,028,712 bytes |
 | Apple `x86_64-apple-ios`, static archive | 6,127,312 bytes (`__text` of the crate object: 541,016) | 6,133,120 bytes | 5,938,528 bytes (412,332); test-support 5,943,672 bytes |
@@ -178,7 +179,7 @@ Stripped library sizes in release and test-support variants, measured on 2026-12
 | Desktop `macos` (universal arm64 and x86_64 dylib) | 1,650,104 bytes | 1,699,544 bytes | |
 | C library, Android `arm64-v8a`, for comparison | 189,960 bytes | | |
 
-The Android libraries grew by 11 to 12 %, the Windows DLL by 21 % (653,824 to 793,088 bytes). The Linux library, built in WSL on 2026-12-10, grew by 11.4 % (855,904 to 953,384 bytes). The `__text` of the Apple crate objects grew by 31 to 36 %, the archives by 3 % only, most of them being the standard library. The Android, Windows and Linux figures predate the key wiping fix of 2026-12-19 in the Rust library (`design.md`, "Implementation notes of the macOS run"), which these libraries contain too.
+The Android libraries grew by 11 to 12 %, the Windows DLL by 21 % (653,824 to 793,088 bytes). The two `linux-aarch64` files have the same size because the linker aligns the data section to 64 KB in the file; the test-support one holds 13,640 more bytes of code and data (842,703 against 829,063, as `size` counts them). The `linux-x86_64` library, built in WSL on 2026-12-10, grew by 11.4 % (855,904 to 953,384 bytes). The `__text` of the Apple crate objects grew by 31 to 36 %, the archives by 3 % only, most of them being the standard library. The Android, Windows and `linux-x86_64` figures predate the key wiping fix of 2026-12-19 in the Rust library (`design.md`, "Implementation notes of the macOS run"), which these libraries contain too.
 
 The C library figure is a stripped shared library of `ports/reimplementations/c-language/` with Mbed TLS 3.6.8 and
 mlkem-native (`MinSizeRel`), without JNI glue or operating-system hooks.

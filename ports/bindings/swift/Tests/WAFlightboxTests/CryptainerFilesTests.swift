@@ -6,6 +6,12 @@ import Foundation
 import Testing
 @testable import WAFlightbox
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 private struct SourceFailure: Error, Equatable {}
 
 extension WAFlightboxTests {
@@ -32,6 +38,57 @@ extension WAFlightboxTests {
             for (basename, expected) in cases {
                 #expect(CryptainerFiles.normalizedCryptainerBasename(basename) == expected, "\(basename)")
             }
+        }
+
+        /// "Caf\u{e9}" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD). Swift compares strings by
+        /// canonical equivalence, so names are compared as UTF-8 bytes.
+        static let nfcCafe = "Caf\u{e9}"
+        static let nfdCafe = "Cafe\u{301}"
+
+        @Test func basenamesAreConvertedToNFC() {
+            let cases = [
+                (Self.nfdCafe + ".CRYPT", Self.nfcCafe),
+                (Self.nfcCafe, Self.nfcCafe),
+                ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}"), // Hangul conjoining jamo
+                ("Tie\u{302}\u{301}ng Vie\u{323}\u{302}t", "Ti\u{1ebf}ng Vi\u{1ec7}t"), // Stacked marks of Vietnamese
+                ("\u{fb01}le\u{b2}", "\u{fb01}le\u{b2}"), // NFC, not NFKC
+            ]
+            for (basename, expected) in cases {
+                #expect(
+                    Array(CryptainerFiles.normalizedCryptainerBasename(basename).utf8) == Array(expected.utf8), "\(basename)")
+            }
+        }
+
+        /// Scenario "Swift helper called with an NFD basename": the directory, in NFD too, is used as given.
+        @Test func filesGetNFCNamesInTheDirectoryGiven() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let nfdDirectory = directory.appendingPathComponent("Re\u{301}pertoire")
+            #expect(nfdDirectory.path.withCString { mkdir($0, 0o700) } == 0)
+            var chunks = [TestFixtures.generatedPayload(count: 1000)]
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, options: EncryptorOptions(documentFormat: .cbor), layout: .offloaded,
+                directory: nfdDirectory, basename: Self.nfdCafe + ".CRYPT"
+            ) {
+                chunks.popLast()
+            }
+            let cryptainerName = Self.nfcCafe + ".crypt.cbor"
+            #expect(Array(files.cryptainerFile.path.utf8) == Array((nfdDirectory.path + "/" + cryptainerName).utf8))
+            #expect(Array(files.payloadFile!.path.utf8)
+                == Array((nfdDirectory.path + "/" + cryptainerName + ".payload").utf8))
+            // The names as the file system lists them (readdir), which FileManager could convert
+            var names: [[UInt8]] = []
+            let directoryStream = try #require(nfdDirectory.path.withCString { opendir($0) })
+            defer { closedir(directoryStream) }
+            while let entry = readdir(directoryStream) {
+                let name = withUnsafeBytes(of: entry.pointee.d_name) { Array($0.prefix { $0 != 0 }) }
+                if name != Array(".".utf8), name != Array("..".utf8) {
+                    names.append(name)
+                }
+            }
+            #expect(names.sorted { $0.lexicographicallyPrecedes($1) }
+                == [Array(cryptainerName.utf8), Array((cryptainerName + ".payload").utf8)])
         }
 
         @Test func cryptainerFileNamesEndWithTheSuffixOfTheFormat() {

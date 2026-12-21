@@ -29,6 +29,27 @@ struct HostToolsTests {
         #expect(buildPayloadPath("clip.crypt.cbor") == "clip.crypt.cbor.payload")
     }
 
+    /// Only the last component is converted to NFC, before the suffix handling; Swift compares strings by canonical
+    /// equivalence, so paths are compared as UTF-8 bytes.
+    @Test(arguments: DocumentFormat.allCases)
+    func outputNamesAreInNFC(format: DocumentFormat) {
+        let (nfcCafe, nfdCafe, nfdDirectory) = ("Caf\u{e9}", "Cafe\u{301}", "Re\u{301}p")
+        let suffix = format.cryptainerSuffix
+        for (basename, expected) in [
+            (nfdCafe + ".CRYPT", nfcCafe + suffix),
+            (nfdCafe, nfcCafe + suffix),
+            (nfdDirectory + "/" + nfdCafe + ".crypt.json", nfdDirectory + "/" + nfcCafe + suffix),
+            ("/abs/" + nfdDirectory + "/x", "/abs/" + nfdDirectory + "/x" + suffix),
+            // A backslash is part of a name on POSIX systems
+            (nfdDirectory + "\\" + nfdCafe, "R\u{e9}p\\" + nfcCafe + suffix),
+            ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}" + suffix), // Hangul conjoining jamo
+            ("\u{fb01}le", "\u{fb01}le" + suffix), // NFC, not NFKC
+        ] {
+            #expect(buildCryptainerPath(basename, documentFormat: format).map { Array($0.utf8) } == Array(expected.utf8))
+        }
+        #expect(buildCryptainerPath(nfdDirectory + "/", documentFormat: format) == nil)
+    }
+
     @Test func flightboxFilePathsFollowTheNamingOfTheSpecification() {
         for (basename, path) in [
             ("clip.mp4", "clip.mp4.flightbox"),

@@ -40,7 +40,7 @@
 ## 7. Bindings: Java, Swift, TypeScript
 
 - [x] 7.1 Java: normalize the basename in `CryptainerFiles.java` and in `flightbox-host-tools` (`FlightboxEncryptFileCli` / `HostTools`) with `java.text.Normalizer`, NFC. Verify with JUnit tests in `flightbox` and `flightbox-host-tools` (NFD to NFC, directory unchanged) through `build_and_test_java_bindings.sh`.
-- [ ] 7.2 Swift: normalize the basename in `Sources/WAFlightbox/CryptainerFiles.swift` and in the `host_tools` CLI with `precomposedStringWithCanonicalMapping`. Verify with Swift tests on macOS and Linux through `build_and_test_swift_bindings.sh`.
+- [x] 7.2 Swift: normalize the basename in `Sources/WAFlightbox/CryptainerFiles.swift` and in the `host_tools` CLI with `precomposedStringWithCanonicalMapping`. Verify with Swift tests on macOS and Linux through `build_and_test_swift_bindings.sh`. Verified on Linux; the macOS run is still to be done (see design.md).
 - [ ] 7.3 TypeScript: normalize the basename in `src/node_files.ts` with `normalize("NFC")`. Verify with the Node.js tests of the package.
 - [ ] 7.4 Update the binding READMEs where the naming rules are described.
 

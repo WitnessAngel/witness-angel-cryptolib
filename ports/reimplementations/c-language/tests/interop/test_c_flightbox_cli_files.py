@@ -31,7 +31,7 @@ INPUT_FILENAME = "input.bin"
 NFC_CAFE = "Caf\u00e9"
 NFD_CAFE = "Cafe\u0301"
 # Implementations whose host tools give their outputs NFC names (CLI specification section 2.5)
-NFC_NAMING_IMPLEMENTATIONS = {"c", "go", "java", "rust"}
+NFC_NAMING_IMPLEMENTATIONS = {"c", "go", "java", "rust", "swift"}
 
 
 def _get_valid_profile_bytes():

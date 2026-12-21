@@ -32,19 +32,22 @@ public enum CryptainerLayout: Sendable, CaseIterable {
 }
 
 /// Cryptainer files following sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification (design D14):
-/// suffix normalization, exclusive creation, the payload file synchronized before the cryptainer file is created,
-/// and the removal of the files created when anything fails; flightbox files following sections 5.1 and 11.3 of the
-/// flightbox file format specification.
+/// basenames in Unicode NFC, suffix normalization, exclusive creation, the payload file synchronized before the
+/// cryptainer file is created, and the removal of the files created when anything fails; flightbox files following
+/// sections 5.1 and 11.3 of the flightbox file format specification.
 public enum CryptainerFiles {
     private static let cryptainerSuffixesToStrip = [".crypt.json", ".crypt.cbor", ".crypt", ".flightbox"]
 
     /// The default size of the reads of a payload file handle, 1 MiB.
     public static let defaultReadChunkSize = 1 << 20
 
-    /// The basename without a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any letter case,
-    /// removed once: `Clip.CRYPT.JSON` and `Clip.FlightBox` give `Clip`, `Clip.crypt.crypt` gives `Clip.crypt`, and
-    /// `Clip.mp4` is unchanged.
+    /// The basename in Unicode NFC (CLI specification section 2.5), without a trailing `.crypt`, `.crypt.json`,
+    /// `.crypt.cbor` or `.flightbox`, in any letter case, removed once: `Clip.CRYPT.JSON` and `Clip.FlightBox` give
+    /// `Clip`, `Clip.crypt.crypt` gives `Clip.crypt`, and `Clip.mp4` is unchanged. "e" followed by U+0301 becomes
+    /// U+00E9, so that a name has the same bytes whatever the system which typed it (NFC, not NFKC: compatibility
+    /// characters such as U+FB01 are kept). Swift strings are valid Unicode, so every basename is converted.
     public static func normalizedCryptainerBasename(_ basename: String) -> String {
+        let basename = basename.precomposedStringWithCanonicalMapping
         let basenameBytes = Array(basename.utf8)
         for suffix in cryptainerSuffixesToStrip {
             let suffixBytes = Array(suffix.utf8)
@@ -242,10 +245,11 @@ public enum CryptainerFiles {
         }
     }
 
-    /// A new file opened for writing, created with `O_EXCL`, which refuses any existing file or symbolic link.
+    /// A new file opened for writing, created with `O_EXCL`, which refuses any existing file or symbolic link. The
+    /// path goes to the operating system as the UTF-8 bytes of the URL's path: the file system representation of
+    /// Foundation decomposes names on Apple systems, which would undo their NFC form.
     fileprivate static func createFileExclusively(_ file: URL) throws -> FileHandle {
-        let (fileDescriptor, openErrorCode) = file.withUnsafeFileSystemRepresentation { path -> (Int32, Int32) in
-            guard let path else { return (-1, EINVAL) }
+        let (fileDescriptor, openErrorCode) = file.path.withCString { path -> (Int32, Int32) in
             let fileDescriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
             return (fileDescriptor, fileDescriptor >= 0 ? 0 : errno)
         }
@@ -257,8 +261,7 @@ public enum CryptainerFiles {
 
     /// Whether anything is at the path of `file`, a symbolic link being that thing (dangling or not).
     private static func pathIsTaken(_ file: URL) -> Bool {
-        file.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
+        file.path.withCString { path in
             var information = stat()
             return lstat(path, &information) == 0
         }
@@ -268,13 +271,11 @@ public enum CryptainerFiles {
     /// as it is (section 11.3 of the flightbox file format specification): `renamex_np` with `RENAME_EXCL` on Apple
     /// systems; a hard link to the new name, which fails if it exists, then the removal of the old name, on Linux
     /// (whose `renameat2` the Swift Glibc module does not declare) and where `renamex_np` is not supported; and
-    /// where hard links cannot be made, a check of the destination, then a renaming.
+    /// where hard links cannot be made, a check of the destination, then a renaming. The paths go to the operating
+    /// system as their UTF-8 bytes, as in `createFileExclusively`, so that the NFC name of the file is kept.
     private static func renameWithoutReplacement(_ source: URL, to destination: URL) throws {
-        try source.withUnsafeFileSystemRepresentation { sourcePath in
-            try destination.withUnsafeFileSystemRepresentation { destinationPath in
-                guard let sourcePath, let destinationPath else {
-                    throw posixError(EINVAL, file: destination)
-                }
+        try source.path.withCString { sourcePath in
+            try destination.path.withCString { destinationPath in
                 #if canImport(Darwin)
                 if renamex_np(sourcePath, destinationPath, UInt32(RENAME_EXCL)) == 0 {
                     return

@@ -67,18 +67,24 @@ func isFlightboxFormatName(_ name: String) -> Bool {
 }
 
 /// An output basename without its trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any case
-/// (section 3.3 of the command-line specification); nil when nothing is left to name a file.
+/// (section 3.3 of the command-line specification), its last component (after the last `/`) being converted to
+/// Unicode NFC (CLI specification section 2.5), both by `CryptainerFiles.normalizedCryptainerBasename`; the directory
+/// part designates existing directories, so it is kept as given. Nil when nothing is left to name a file.
 private func outputStem(_ basename: String) -> String? {
-    let stem = CryptainerFiles.normalizedCryptainerBasename(basename)
-    guard let lastByte = stem.utf8.last, lastByte != UInt8(ascii: "/"), lastByte != UInt8(ascii: "\\") else {
+    let basenameBytes = Array(basename.utf8)
+    let nameStart = basenameBytes.lastIndex(of: UInt8(ascii: "/")).map { $0 + 1 } ?? 0
+    let directoryPart = String(decoding: basenameBytes[..<nameStart], as: UTF8.self)
+    let stem = CryptainerFiles.normalizedCryptainerBasename(
+        String(decoding: basenameBytes[nameStart...], as: UTF8.self))
+    guard let lastByte = stem.utf8.last, lastByte != UInt8(ascii: "\\") else {
         return nil
     }
-    return stem
+    return directoryPart + stem
 }
 
-/// The path of the cryptainer file of an output basename: a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
-/// `.flightbox`, in any case, is replaced by the lowercase suffix of the format. Nil when nothing is left to name the
-/// file.
+/// The path of the cryptainer file of an output basename, its name in Unicode NFC (see `outputStem`): a trailing
+/// `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any case, is replaced by the lowercase suffix of the
+/// format. Nil when nothing is left to name the file.
 func buildCryptainerPath(_ basename: String, documentFormat: DocumentFormat) -> String? {
     outputStem(basename).map { $0 + documentFormat.cryptainerSuffix }
 }

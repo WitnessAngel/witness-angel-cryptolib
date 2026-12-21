@@ -97,12 +97,15 @@ are the same).
     and `payloadFile`, nil but for the offloaded layout). The layout is `.inline`, a cryptainer file named
     `cryptainerFileName(basename:format:)`; `.offloaded`, the same with its payload file, `.payload` after its name;
     or `.flightboxFile`, a single flightbox file named `flightboxFileName(basename:)` (see "Flightbox files"); it
-    replaces the `offloaded:` parameter of earlier versions. Files are created with `O_EXCL`: an existing file is
-    never overwritten, the helper throwing the POSIX `EEXIST` error (an `NSError` of `NSPOSIXErrorDomain`) and leaving
-    the file unchanged. The payload file is synchronized and closed before the cryptainer file is created. On any
-    failure, the files created are removed;
-  - `normalizedCryptainerBasename(_:)` removes a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in
-    any letter case, once: `Clip.CRYPT.JSON` and `Clip.FlightBox` give `Clip`;
+    replaces the `offloaded:` parameter of earlier versions. The basename is converted to Unicode NFC (CLI
+    specification section 2.5) and the directory used as given; the names reach the file system as these bytes, not
+    through Foundation's file system representation, which decomposes them on Apple systems. Files are created with
+    `O_EXCL`: an existing file is never overwritten, the helper throwing the POSIX `EEXIST` error (an `NSError` of
+    `NSPOSIXErrorDomain`) and leaving the file unchanged. The payload file is synchronized and closed before the
+    cryptainer file is created. On any failure, the files created are removed;
+  - `normalizedCryptainerBasename(_:)` converts the basename to Unicode NFC, then removes a trailing `.crypt`,
+    `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any letter case, once: `Clip.CRYPT.JSON` and `Clip.FlightBox` give
+    `Clip`;
   - `cryptainerFileName(basename:format:)` appends the lowercase suffix of the format to the normalized basename:
     `Clip` and `Clip.CRYPT.JSON` both give `Clip.crypt.cbor` in WA-CBOR;
   - `flightboxFileName(basename:)` appends `.flightbox` to the normalized basename: `Clip`, `Clip.CRYPT` and
@@ -255,7 +258,8 @@ swift build
 ```
 
 For instance, `wa_flightbox_encrypt_file_cli -p profile.cbor --format cbor recording.mp4` writes
-`recording.mp4.crypt.cbor` and `recording.mp4.crypt.cbor.payload`, and prints their paths. Device profiles come from
+`recording.mp4.crypt.cbor` and `recording.mp4.crypt.cbor.payload`, and prints their paths; the last component of
+the output basename is converted to Unicode NFC first, as in the tools of the other languages. Device profiles come from
 `scripts/flightbox/export_device_profile.py`.
 
 `--format flightbox` (in any letter case) writes a single flightbox file, `recording.mp4.flightbox`, and prints its

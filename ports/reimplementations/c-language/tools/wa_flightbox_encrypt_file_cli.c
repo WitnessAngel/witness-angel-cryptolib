@@ -616,6 +616,7 @@ int main(int argument_count, char **arguments)
     wa_device_profile_t *device_profile = NULL;
     wa_value_t *metadata = NULL;
     char error_location[WA_CLI_ERROR_LOCATION_SIZE];
+    char *normalized_basename;
     char *cryptainer_path = NULL; /* or the flightbox file */
     char *payload_path = NULL;    /* or the temporary file of the flightbox file */
     wa_cli_output_t cryptainer_output;
@@ -658,13 +659,19 @@ int main(int argument_count, char **arguments)
      * would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force. A flightbox
      * file has no payload file: its second output is its temporary file, whose leftover is an unfinished recording,
      * refused as well, and deleted with --force. */
-    if (parsed.is_flightbox_file) {
-        cryptainer_path = wa_tool_build_flightbox_path(parsed.output_basename != NULL ? parsed.output_basename
-                                                                                      : parsed.input_path);
-    } else {
-        cryptainer_path = wa_tool_build_cryptainer_path(
-            parsed.output_basename != NULL ? parsed.output_basename : parsed.input_path, parsed.document_format);
+    /* The name of the outputs in Unicode NFC, before the suffix handling; directories and inputs are used as given */
+    normalized_basename = wa_tool_get_path_with_nfc_name(
+        parsed.output_basename != NULL ? parsed.output_basename : parsed.input_path);
+    if (normalized_basename == NULL) {
+        fprintf(stderr, "Error: out of memory\n");
+        goto cleanup;
     }
+    if (parsed.is_flightbox_file) {
+        cryptainer_path = wa_tool_build_flightbox_path(normalized_basename);
+    } else {
+        cryptainer_path = wa_tool_build_cryptainer_path(normalized_basename, parsed.document_format);
+    }
+    free(normalized_basename);
     if (cryptainer_path == NULL) {
         fprintf(stderr, "Error: invalid output basename\n");
         goto cleanup;

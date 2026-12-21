@@ -22,10 +22,10 @@
 
 ## 4. C host tools
 
-- [ ] 4.1 In `ports/reimplementations/c-language/tools/wa_tool_common.c`, add a function returning the NFC form of a UTF-8 name, malloc()'d, or a copy of the name when it isn't valid UTF-8. Use `NormalizeString` on Windows, CoreFoundation on macOS, and `utf8proc_NFC` elsewhere (design D5). Document it in `wa_tool_common.h`. Verify with a tool-level unit test (NFD to NFC, NFC unchanged, invalid UTF-8 unchanged).
-- [ ] 4.2 Apply it in `wa_flightbox_encrypt_file_cli.c` to the output basename before `wa_tool_build_cryptainer_path()`. Verify with the C CLI tests that `Café.CRYPT` (NFD) with `--format cbor` gives `Café.crypt.cbor` (NFC).
-- [ ] 4.3 Link the tool targets only, in `CMakeLists.txt`: `Normaliz` on Windows, CoreFoundation on Apple, utf8proc elsewhere, found with pkg-config or `find_package` and a clear error naming the package if missing. Install `libutf8proc-dev` in the Linux C jobs of `.github/workflows/ci.yml`. Verify the MSYS2 build of both backends and a Linux (WSL) build pass, and that `nm` on the static library shows no utf8proc or normalization symbol.
-- [ ] 4.4 Document in the C README that the core library uses names as given and that hosts pass NFC names, and list utf8proc in the host-tool build requirements.
+- [x] 4.1 In `ports/reimplementations/c-language/tools/wa_tool_common.c`, add a function returning the NFC form of a UTF-8 name, malloc()'d, or a copy of the name when it isn't valid UTF-8. Use `NormalizeString` on Windows, CoreFoundation on macOS, and `utf8proc_NFC` elsewhere (design D5). Document it in `wa_tool_common.h`. Verify with a tool-level unit test (NFD to NFC, NFC unchanged, invalid UTF-8 unchanged).
+- [x] 4.2 Apply it in `wa_flightbox_encrypt_file_cli.c` to the output basename before `wa_tool_build_cryptainer_path()`. Verify with the C CLI tests that `Café.CRYPT` (NFD) with `--format cbor` gives `Café.crypt.cbor` (NFC).
+- [x] 4.3 Link the tool targets only, in `CMakeLists.txt`: `Normaliz` on Windows, CoreFoundation on Apple, utf8proc elsewhere, found with pkg-config or `find_package` and a clear error naming the package if missing. Install `libutf8proc-dev` in the Linux C jobs of `.github/workflows/ci.yml`. Verify the MSYS2 build of both backends and a Linux (WSL) build pass, and that `nm` on the static library shows no utf8proc or normalization symbol.
+- [x] 4.4 Document in the C README that the core library uses names as given and that hosts pass NFC names, and list utf8proc in the host-tool build requirements.
 
 ## 5. Rust host tools
 

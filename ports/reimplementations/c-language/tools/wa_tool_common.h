@@ -4,7 +4,7 @@
  */
 
 /* Helpers shared by the host CLI and the test driver: whole-file reading, exclusive file creation, file sinks,
- * cryptainer output naming (design D14), hex, status names.
+ * cryptainer output naming (design D14) and Unicode normalization of names, hex, status names.
  *
  * Paths are those of main()'s arguments: in the ANSI code page on Windows, unless wa_tool_get_utf8_arguments() is
  * called first. */
@@ -98,6 +98,19 @@ char *wa_tool_append_suffix(const char *path, const char *suffix);
 
 /* `path` + WA_OFFLOADED_PAYLOAD_SUFFIX, malloc()'d */
 char *wa_tool_build_payload_path(const char *cryptainer_path);
+
+/* Unicode Normalization Form C of a UTF-8 name (CLI specification section 2.5), malloc()'d: e.g. "e" followed by
+ * U+0301 becomes U+00E9, so that a name has the same bytes whatever the system which typed it. NFC, not NFKC:
+ * compatibility characters such as U+FB01 are kept. A name which is not valid UTF-8 (or which the normalizer of the
+ * system refuses) is copied as given, never partially normalized. NormalizeString() on Windows, CoreFoundation on
+ * Apple systems, utf8proc elsewhere; the library itself has no Unicode tables, and uses names as given. NULL only
+ * when out of memory. */
+char *wa_tool_get_nfc_name(const char *name);
+
+/* `path` with its last component (after the last '/', or '/' or '\\' on Windows) converted as by
+ * wa_tool_get_nfc_name(); the directory part designates existing directories, so it is kept as given. malloc()'d,
+ * NULL only when out of memory. */
+char *wa_tool_get_path_with_nfc_name(const char *path);
 
 /* 1 if `text` is `lowercase_word` in any ASCII letter case, else 0 */
 int wa_tool_equals_ignoring_case(const char *text, const char *lowercase_word);

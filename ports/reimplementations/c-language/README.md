@@ -67,7 +67,9 @@ the specification, to be audited against `src/wacryptolib/cryptainer/_flightbox.
 4. Name files with `wa_document_format_get_cryptainer_suffix()`: `<basename>.crypt.json` or
    `<basename>.crypt.cbor`, and `<cryptainer file name>` + `WA_OFFLOADED_PAYLOAD_SUFFIX` (`.payload`) for an
    offloaded payload ciphertext; a flightbox file is `<basename>` + `WA_FLIGHTBOX_FILE_SUFFIX` (`.flightbox`), written
-   as `<flightbox file name>` + `WA_TEMPORARY_FILE_SUFFIX` (`~`) until it is complete.
+   as `<flightbox file name>` + `WA_TEMPORARY_FILE_SUFFIX` (`~`) until it is complete. The library has no Unicode
+   tables and uses names as given: a host should pass a basename in Unicode NFC (CLI specification section 2.5), as
+   the host CLI does, so that "é" has the same bytes whatever the system that typed it.
 
 Every function returns a `wa_status_t`, described by `wa_status_get_description()`. After any error, an encryptor
 only accepts `wa_cryptainer_encryptor_destroy()`, and the caller should delete the partial output files.
@@ -471,6 +473,10 @@ same peak for both, with either backend), and the same for 1 MiB and 64 MiB reco
 Requirements: CMake 3.16+, a C99 compiler (GCC or Clang), and network access at configure time to fetch the
 pinned Mbed TLS 3.6.8 or wolfSSL 5.8.4 archives (or `-DWA_USE_SYSTEM_CRYPTO_LIBRARIES=ON` to use installed ones).
 Supported hosts: Linux and macOS, and Windows through MSYS2 MinGW-w64 GCC or Clang. MSVC is not supported.
+The host tools (`WA_BUILD_TOOLS`) write their output names in Unicode NFC with the normalizer of the system:
+`NormalizeString()` (Normaliz) on Windows, CoreFoundation on macOS, and the utf8proc library elsewhere, found with
+pkg-config or in the CMake search paths (`libutf8proc-dev` on Debian and Ubuntu, `utf8proc-devel` on Fedora,
+`utf8proc-dev` on Alpine). The library itself needs none of them.
 
 ```sh
 cmake -S ports/reimplementations/c-language -B build_mbedtls -DWA_CRYPTO_BACKEND=MBEDTLS -DWA_ENABLE_SANITIZERS=ON
@@ -503,6 +509,10 @@ build_mbedtls/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor
 build_mbedtls/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightbox recording.bin
 # -> recording.bin.flightbox
 ```
+
+The name of the outputs (the `-o` basename, or the input path) has its last component converted to Unicode NFC
+before the suffixes are handled, so `Café.CRYPT` typed in NFD (`e` then U+0301) gives `Café.crypt.cbor` in NFC
+(U+00E9); a name that is not valid UTF-8 is used as given, and so are directories and the paths of the inputs.
 
 The CLI never overwrites an existing file unless `--force` is given, and then only replaces the old outputs once
 the new ones are complete (written to `<output>.tmp-NNN` files, renamed at the end): a failed run leaves the

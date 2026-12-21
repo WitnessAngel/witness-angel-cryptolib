@@ -31,6 +31,12 @@
 #include <unistd.h>
 #endif
 
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#elif !defined(_WIN32)
+#include <utf8proc.h>
+#endif
+
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 28))
 #define WA_TOOL_HAS_RENAMEAT2 1
 #else
@@ -629,6 +635,162 @@ int wa_tool_equals_ignoring_case(const char *text, const char *lowercase_word)
 {
     size_t length = strlen(text);
     return length == strlen(lowercase_word) && wa_tool_ends_with_ignoring_case(text, length, lowercase_word);
+}
+
+static char *wa_tool_copy_text(const char *text)
+{
+    size_t size = strlen(text) + 1u;
+    char *copy = (char *)malloc(size);
+    if (copy != NULL) {
+        memcpy(copy, text, size);
+    }
+    return copy;
+}
+
+/* NFC of a non-ASCII UTF-8 name, malloc()'d; NULL if the name is not valid UTF-8, if the normalizer refuses it, or
+ * when out of memory (told apart by *is_out_of_memory) */
+static char *wa_tool_normalize_to_nfc(const char *name, int *is_out_of_memory)
+{
+#if defined(_WIN32)
+    enum { WA_TOOL_MAXIMUM_NORMALIZATION_ATTEMPTS = 10 };
+    wchar_t *wide_name = NULL;
+    wchar_t *normalized_wide_name = NULL;
+    char *normalized_name = NULL;
+    int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, NULL, 0);
+    int normalized_length;
+    int attempt;
+    *is_out_of_memory = 0;
+    if (wide_length <= 0) {
+        return NULL; /* Invalid UTF-8 */
+    }
+    wide_name = (wchar_t *)malloc((size_t)wide_length * sizeof(wchar_t));
+    if (wide_name == NULL) {
+        *is_out_of_memory = 1;
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide_name, wide_length) != wide_length) {
+        free(wide_name);
+        return NULL;
+    }
+    /* The estimate may be too small: a negative result with ERROR_INSUFFICIENT_BUFFER gives a new one */
+    normalized_length = NormalizeString(NormalizationC, wide_name, -1, NULL, 0);
+    for (attempt = 0; attempt < WA_TOOL_MAXIMUM_NORMALIZATION_ATTEMPTS && normalized_length > 0; ++attempt) {
+        free(normalized_wide_name);
+        normalized_wide_name = (wchar_t *)malloc((size_t)normalized_length * sizeof(wchar_t));
+        if (normalized_wide_name == NULL) {
+            *is_out_of_memory = 1;
+            break;
+        }
+        normalized_length = NormalizeString(NormalizationC, wide_name, -1, normalized_wide_name, normalized_length);
+        if (normalized_length > 0) {
+            break; /* Null-terminated, the terminator being counted */
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            break; /* E.g. ERROR_NO_UNICODE_TRANSLATION */
+        }
+        normalized_length = -normalized_length;
+    }
+    if (normalized_wide_name != NULL && normalized_length > 0) {
+        int length =
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized_wide_name, -1, NULL, 0, NULL, NULL);
+        normalized_name = length > 0 ? (char *)malloc((size_t)length) : NULL;
+        if (length > 0 && normalized_name == NULL) {
+            *is_out_of_memory = 1;
+        } else if (normalized_name != NULL &&
+                   WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized_wide_name, -1, normalized_name,
+                                       length, NULL, NULL) != length) {
+            free(normalized_name);
+            normalized_name = NULL;
+        }
+    }
+    free(normalized_wide_name);
+    free(wide_name);
+    return normalized_name;
+#elif defined(__APPLE__)
+    CFStringRef string;
+    CFMutableStringRef mutable_string;
+    char *normalized_name = NULL;
+    *is_out_of_memory = 0;
+    string = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)name, (CFIndex)strlen(name),
+                                     kCFStringEncodingUTF8, false);
+    if (string == NULL) {
+        return NULL; /* Invalid UTF-8 */
+    }
+    mutable_string = CFStringCreateMutableCopy(kCFAllocatorDefault, 0, string);
+    CFRelease(string);
+    if (mutable_string == NULL) {
+        *is_out_of_memory = 1;
+        return NULL;
+    }
+    CFStringNormalize(mutable_string, kCFStringNormalizationFormC);
+    {
+        CFIndex size =
+            CFStringGetMaximumSizeForEncoding(CFStringGetLength(mutable_string), kCFStringEncodingUTF8) + 1;
+        normalized_name = size > 0 ? (char *)malloc((size_t)size) : NULL;
+        if (normalized_name == NULL) {
+            *is_out_of_memory = 1;
+        } else if (!CFStringGetCString(mutable_string, normalized_name, size, kCFStringEncodingUTF8)) {
+            free(normalized_name);
+            normalized_name = NULL;
+        }
+    }
+    CFRelease(mutable_string);
+    return normalized_name;
+#else
+    utf8proc_uint8_t *normalized_name = NULL;
+    utf8proc_ssize_t result = utf8proc_map((const utf8proc_uint8_t *)name, 0, &normalized_name,
+                                           (utf8proc_option_t)(UTF8PROC_NULLTERM | UTF8PROC_STABLE | UTF8PROC_COMPOSE));
+    *is_out_of_memory = result == UTF8PROC_ERROR_NOMEM;
+    if (result < 0) {
+        return NULL; /* E.g. UTF8PROC_ERROR_INVALIDUTF8, surrogates included */
+    }
+    return (char *)normalized_name; /* malloc()'d by utf8proc */
+#endif
+}
+
+char *wa_tool_get_nfc_name(const char *name)
+{
+    const unsigned char *character;
+    char *normalized_name;
+    int is_out_of_memory = 0;
+    for (character = (const unsigned char *)name; *character != 0 && *character < 0x80u; ++character) {
+    }
+    if (*character == 0) {
+        return wa_tool_copy_text(name); /* ASCII names are in NFC */
+    }
+    normalized_name = wa_tool_normalize_to_nfc(name, &is_out_of_memory);
+    if (normalized_name != NULL || is_out_of_memory) {
+        return normalized_name;
+    }
+    return wa_tool_copy_text(name); /* Not valid UTF-8: used as given */
+}
+
+char *wa_tool_get_path_with_nfc_name(const char *path)
+{
+    size_t directory_length = 0;
+    size_t index;
+    char *normalized_name;
+    char *normalized_path;
+    for (index = 0; path[index] != 0; ++index) {
+#if defined(_WIN32)
+        if (path[index] == '/' || path[index] == '\\') {
+#else
+        if (path[index] == '/') {
+#endif
+            directory_length = index + 1u;
+        }
+    }
+    normalized_name = wa_tool_get_nfc_name(path + directory_length);
+    if (normalized_name == NULL) {
+        return NULL;
+    }
+    normalized_path = (char *)malloc(directory_length + strlen(normalized_name) + 1u);
+    if (normalized_path != NULL) {
+        memcpy(normalized_path, path, directory_length);
+        strcpy(normalized_path + directory_length, normalized_name);
+    }
+    free(normalized_name);
+    return normalized_path;
 }
 
 int wa_tool_parse_document_format(const char *name, wa_document_format_t *format_out)

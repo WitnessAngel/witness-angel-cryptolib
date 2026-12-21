@@ -6,8 +6,8 @@
 Output file handling of the C CLI: --force replaces existing outputs only once the new ones are complete (an
 existing recording is never lost on failure, a replaced payload file being put back when its cryptainer cannot be
 replaced), files created by a failed run are deleted, outputs that are one of the input files are refused (whatever
-the spelling of their path), files of any name are reachable, stdin is usable once, and chunk sizes are strict
-decimal numbers.
+the spelling of their path), files of any name are reachable, output names are in Unicode NFC, stdin is usable
+once, and chunk sizes are strict decimal numbers.
 
 Encryption failures after the outputs are created are provoked with a directory as input file, which opens but
 cannot be read on POSIX systems.
@@ -16,6 +16,7 @@ cannot be read on POSIX systems.
 import importlib.util
 import os
 import stat
+import sys
 import unicodedata
 
 import pytest
@@ -25,6 +26,12 @@ from c_flightbox_interop_support import C_UNIT_TESTS_DIR
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
 PROFILE_FILENAME = "profile.cbor"
 INPUT_FILENAME = "input.bin"
+
+# "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD)
+NFC_CAFE = "Caf\u00e9"
+NFD_CAFE = "Cafe\u0301"
+# Implementations whose host tools give their outputs NFC names (CLI specification section 2.5)
+NFC_NAMING_IMPLEMENTATIONS = {"c"}
 
 
 def _get_valid_profile_bytes():
@@ -373,6 +380,45 @@ def test_non_ascii_paths(c_build, document_format, tmp_path):
     assert file_names == sorted(
         name.split("/")[1] for name in [input_name, profile_name, metadata_name, cryptainer_name, payload_name]
     )
+
+
+@pytest.mark.parametrize("output_option", [True, False], ids=["output-option", "input-name"])
+def test_output_names_in_nfc(c_build, document_format, tmp_path, output_option):
+    """The last component of the output basename (given with -o, or the input path) is converted to Unicode NFC before
+    the suffixes are handled; the input is opened under its given name, and directories are kept as given."""
+    if c_build.implementation not in NFC_NAMING_IMPLEMENTATIONS:
+        pytest.skip("%s build: output names not converted to NFC" % c_build.implementation)
+    directory_name = "Re\u0301pertoire"  # NFD, kept as given
+    input_name = NFD_CAFE + ".bin"
+    try:
+        (tmp_path / directory_name).mkdir()
+        (tmp_path / directory_name / input_name).write_bytes(b"first recording " * 100)
+    except (OSError, UnicodeError):
+        pytest.skip("File system without such names")
+    if os.listdir(tmp_path) != [directory_name] or os.listdir(tmp_path / directory_name) != [input_name]:
+        pytest.skip("File system converting names to another normalization form")
+    (tmp_path / PROFILE_FILENAME).write_bytes(VALID_PROFILE_BYTES)
+    arguments = [directory_name + "/" + input_name, "-p", PROFILE_FILENAME, "--format", document_format]
+    if output_option:
+        arguments += ["-o", directory_name + "/" + NFD_CAFE + ".CRYPT"]  # The suffix is stripped in any letter case
+        basename = NFC_CAFE
+    else:
+        basename = NFC_CAFE + ".bin"
+    cryptainer_name, payload_name = _get_output_names(basename, document_format)
+
+    process = c_build.run_cli(*arguments, cwd=tmp_path)
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode("utf-8").splitlines() == [
+        directory_name + "/" + cryptainer_name,
+        directory_name + "/" + payload_name,
+    ]
+    assert sorted(os.listdir(tmp_path)) == sorted([directory_name, PROFILE_FILENAME])
+    file_names = os.listdir(tmp_path / directory_name)
+    if c_build.implementation == "java" and sys.platform == "darwin":
+        # The JVM of macOS creates files under decomposed names (NFD), whatever the names the tools give it
+        file_names = [unicodedata.normalize("NFC", name) for name in file_names]
+        input_name = unicodedata.normalize("NFC", input_name)
+    assert sorted(file_names) == sorted([input_name, cryptainer_name, payload_name])
 
 
 def test_stdin_usable_once(c_build, tmp_path):

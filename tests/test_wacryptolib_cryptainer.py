@@ -4109,6 +4109,60 @@ def test_create_cryptainer_encryption_stream(tmp_path):
     assert plaintext == b"bonjoureveryone"
 
 
+def test_cryptainer_storage_purge_spares_encryptions_in_progress(tmp_path):
+    # CPY3-14: the savegame of a recording in progress used to be purged like a forsaken unfinished cryptainer
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+        default_cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_dir=tmp_path,
+        max_cryptainer_count=0,
+    )
+
+    def _create_stream(filename_base):
+        return storage.create_cryptainer_encryption_stream(
+            filename_base, cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=True
+        )
+
+    # A forsaken savegame, e.g. of a crashed process, is purged
+    forsaken_stream = CryptainerStorage(cryptainer_dir=tmp_path, keystore_pool=DUMMY_KEYSTORE_POOL)
+    forsaken_stream = forsaken_stream.create_cryptainer_encryption_stream(
+        "forsaken.dat", cryptainer_metadata=None, signature_policy=None, cryptoconf=SIMPLE_CRYPTOCONF
+    )
+    forsaken_stream.encrypt_chunk(b"abc")
+    forsaken_stream.abort()  # Its files are closed, its savegame being kept
+
+    stream1 = _create_stream("rec1.dat")
+    stream1.encrypt_chunk(b"abc")
+    assert storage.list_cryptainer_names(as_sorted_list=True, finished=None) == [Path("rec1.dat.crypt.json~")]
+
+    stream2 = _create_stream("rec2.dat")  # Purges, but not the cryptainer of stream1, still open
+    assert storage.list_cryptainer_names(as_sorted_list=True, finished=None) == [
+        Path("rec1.dat.crypt.json~"),
+        Path("rec2.dat.crypt.json~"),
+    ]
+
+    stream1.finalize_cryptainer()
+    stream2.abort()  # Its savegame is kept for recovery, but no more protected
+    storage.purge_exceeding_cryptainers()
+    assert storage.list_cryptainer_names(as_sorted_list=True, finished=None) == []
+
+    # Background encryptions are protected too, while they run
+    listings_during_encryption = []
+
+    def _fake_encryption(filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf):
+        temp_filepath = cryptainer_filepath.with_name(cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX)
+        temp_filepath.write_bytes(b"{}")  # As if this encryption were writing its cryptainer
+        storage.purge_exceeding_cryptainers()
+        listings_during_encryption.append(storage.list_cryptainer_names(as_sorted_list=True, finished=None))
+        temp_filepath.unlink()
+
+    with mock.patch.object(storage, "_do_encrypt_payload_and_dump_cryptainer_to_filepath", _fake_encryption):
+        storage.enqueue_file_for_encryption("bg.dat", b"abc", cryptainer_metadata=None)
+        storage.wait_for_idle_state()
+    assert listings_during_encryption == [[Path("bg.dat.crypt.json~")]]
+    assert storage._in_progress_cryptainer_names == {}
+
+
 @pytest.mark.parametrize(
     "cryptoconf",
     [SIMPLE_CRYPTOCONF, COMPLEX_CRYPTOCONF, SIMPLE_SHAMIR_CRYPTOCONF, COMPLEX_SHAMIR_CRYPTOCONF, ECIES_SHAMIR_CRYPTOCONF,

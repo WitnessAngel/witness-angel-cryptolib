@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 from typing import Optional
 import uuid
+import weakref
 
 from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, CRYPTAINER_DATETIME_LENGTH, \
     CRYPTAINER_DATETIME_FORMAT, logger, get_cryptainer_size_on_filesystem, load_cryptainer_from_filesystem, \
@@ -302,6 +303,10 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         self._pending_executor_futures = []
         self._lock = threading.Lock()
         self._offload_payload_ciphertext = offload_payload_ciphertext
+        # Encryptions in progress in this instance, whose unfinished cryptainers must not be purged
+        self._open_encryption_streams = weakref.WeakSet()
+        self._in_progress_cryptainer_names = {}  # Temporary name -> count of background encryptions writing it
+        self._in_progress_lock = threading.Lock()  # Not self._lock, which purges hold
 
     def __del__(self):
         executor = getattr(self, "_thread_pool_executor", None)  # Missing if the constructor failed
@@ -324,14 +329,15 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
     def _purge_exceeding_cryptainers(self) -> int:
         """Purge cryptainers first by date, then total quota, then count, depending on instance settings.
 
-        Unfinished cryptainers are, for now, ALWAYS included in the purge, since we assume they are forsaken
-        if they are still pending at this time.
+        Unfinished cryptainers are included in the purge, since we assume they are forsaken if they are still pending
+        at this time, except those which an encryption in progress in this storage instance is writing (an open
+        encryption stream, or a background encryption), which are neither deleted nor counted.
         """
 
         deleted_cryptainer_count = 0
 
         if self._max_cryptainer_age is not None:  # FIRST these, since their deletion is unconditional
-            cryptainer_dicts = self.list_cryptainer_properties(with_age=True, finished=None)
+            cryptainer_dicts = self._list_purgeable_cryptainer_properties(with_age=True)
             for cryptainer_dict in cryptainer_dicts:
                 ##print("COMPARING", cryptainer_dict["age"], self._max_cryptainer_age)
                 if cryptainer_dict["age"] > self._max_cryptainer_age:
@@ -342,7 +348,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         if self._max_cryptainer_quota is not None:
             max_cryptainer_quota = self._max_cryptainer_quota
 
-            cryptainer_dicts = self.list_cryptainer_properties(with_size=True, with_age=True, finished=None)
+            cryptainer_dicts = self._list_purgeable_cryptainer_properties(with_size=True, with_age=True)
             cryptainer_dicts.sort(key=lambda x: (-x["age"], x["name"]), reverse=True)  # Oldest last
 
             total_space_consumed = sum(x["size"] for x in cryptainer_dicts)
@@ -355,7 +361,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
                 deleted_cryptainer_count += 1
 
         if self._max_cryptainer_count is not None:
-            cryptainer_dicts = self.list_cryptainer_properties(with_age=True, finished=None)
+            cryptainer_dicts = self._list_purgeable_cryptainer_properties(with_age=True)
             cryptainers_count = len(cryptainer_dicts)
 
             if cryptainers_count > self._max_cryptainer_count:
@@ -371,6 +377,28 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
                     deleted_cryptainer_count += 1
 
         return deleted_cryptainer_count
+
+    def _get_in_progress_cryptainer_names(self) -> set:
+        """Return the temporary names (final name + "~") of the cryptainers being written by this instance."""
+        with self._in_progress_lock:
+            in_progress_cryptainer_names = set(self._in_progress_cryptainer_names)
+        for encryption_stream in list(self._open_encryption_streams):
+            # Custom stream classes might lack these flags, they are then considered open as long as they exist
+            if getattr(encryption_stream, "_is_finalized", False) or getattr(encryption_stream, "_is_failed", False):
+                continue
+            cryptainer_filepath = getattr(encryption_stream, "_cryptainer_filepath", None)
+            if cryptainer_filepath is not None:
+                in_progress_cryptainer_names.add(cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX)
+        return in_progress_cryptainer_names
+
+    def _list_purgeable_cryptainer_properties(self, **kwargs) -> list:
+        in_progress_cryptainer_names = self._get_in_progress_cryptainer_names()
+        cryptainer_dicts = self.list_cryptainer_properties(finished=None, **kwargs)
+        return [
+            cryptainer_dict
+            for cryptainer_dict in cryptainer_dicts
+            if str(cryptainer_dict["name"]) not in in_progress_cryptainer_names  # Names are relative paths
+        ]
 
     def _encrypt_payload_and_stream_cryptainer_to_filesystem(
         self, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
@@ -421,6 +449,28 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
 
         cryptainer_filepath = self._get_new_cryptainer_filepath(filename_base)
 
+        # Protected from purges, which might run in another thread meanwhile
+        temp_cryptainer_name = cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX
+        with self._in_progress_lock:
+            self._in_progress_cryptainer_names[temp_cryptainer_name] = (
+                self._in_progress_cryptainer_names.get(temp_cryptainer_name, 0) + 1
+            )
+        try:
+            self._do_encrypt_payload_and_dump_cryptainer_to_filepath(
+                filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
+            )
+        finally:
+            with self._in_progress_lock:
+                self._in_progress_cryptainer_names[temp_cryptainer_name] -= 1
+                if not self._in_progress_cryptainer_names[temp_cryptainer_name]:
+                    del self._in_progress_cryptainer_names[temp_cryptainer_name]
+
+        logger.info("Data file %r successfully encrypted into storage cryptainer", filename_base)
+        return cryptainer_filepath.name
+
+    def _do_encrypt_payload_and_dump_cryptainer_to_filepath(
+        self, filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
+    ):
         if self._use_streaming_encryption_for_cryptoconf(cryptoconf):
             # We can use newer, low-memory, streamed API
             logger.debug(
@@ -450,9 +500,6 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             dump_cryptainer_to_filesystem(
                 cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=self._offload_payload_ciphertext
             )
-
-        logger.info("Data file %r successfully encrypted into storage cryptainer", filename_base)
-        return cryptainer_filepath.name
 
     @catch_and_log_exception("CryptainerStorage._offloaded_encrypt_payload_and_dump_cryptainer")
     def _offloaded_encrypt_payload_and_dump_cryptainer(self, filename_base, payload, cryptainer_metadata, cryptoconf):
@@ -529,6 +576,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             dump_initial_cryptainer=dump_initial_cryptainer,
             **cryptainer_encryption_stream_extra_kwargs,
         )
+        self._open_encryption_streams.add(cryptainer_encryption_stream)  # Its unfinished cryptainer is not purged
         return cryptainer_encryption_stream
 
     @synchronized

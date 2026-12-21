@@ -5,7 +5,8 @@
 """Tests of the packaging of the MicroPython flightbox port (ports/reimplementations/micropython/): its vendored copies
 and patches, its platform utilities, and a smoke run of the port whose cryptainers wacryptolib decrypts. The smoke run
 uses CPython, plus the MicroPython interpreter of the WA_MICROPYTHON environment variable (or "micropython" in PATH), if
-any: e.g. WA_MICROPYTHON=/path/to/micropython (a command line, split on whitespace)."""
+any: e.g. WA_MICROPYTHON=/path/to/micropython (a command line, split on whitespace). Without one, the MicroPython
+variant is skipped, unless WA_REQUIRE_MICROPYTHON is set to a non-empty value (as in CI), which makes it fail."""
 
 import importlib
 import importlib.util
@@ -272,7 +273,10 @@ def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, 
 
     command = [sys.executable, "-I"] if interpreter == "cpython" else _get_micropython_command()
     if not command:
-        pytest.skip("No MicroPython interpreter (set WA_MICROPYTHON, or put micropython in PATH)")
+        message = "No MicroPython interpreter (set WA_MICROPYTHON, or put micropython in PATH)"
+        if os.environ.get("WA_REQUIRE_MICROPYTHON"):  # E.g. in CI, where a missing interpreter is a setup error
+            pytest.fail(message + ", while WA_REQUIRE_MICROPYTHON is set")
+        pytest.skip(message)
     keystore_pool, keys = port_keystore_pool_and_keys
     driver_path, keys_path, output_path = tmp_path / "driver.py", tmp_path / "keys.json", tmp_path / "output.json"
     driver_path.write_text(PORT_DRIVER_SOURCE, encoding="utf8")

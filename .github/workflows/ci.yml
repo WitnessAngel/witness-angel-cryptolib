@@ -46,6 +46,21 @@ jobs:
       - run: python -m pip install tox
       - run: python -m tox -e doc
 
+  micropython-flightbox:  # MicroPython flightbox port: its tests, and its smoke run under MicroPython (unix port)
+    runs-on: ubuntu-24.04  # Which ships MicroPython 1.22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y micropython
+      - run: micropython -c "import sys; print(sys.implementation)"
+      - run: python -m pip install tox
+      - run: python -m tox -e micropython_flightbox
+        env:
+          WA_REQUIRE_MICROPYTHON: "1"  # Fail rather than skip the MicroPython run if the interpreter is missing
+
   c-flightbox:  # Flightbox C encryptor: build matrix, unit tests, fuzz smoke runs, Cortex-M4 builds, interop tests
     runs-on: ubuntu-latest
     steps:

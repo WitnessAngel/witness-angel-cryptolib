@@ -498,6 +498,177 @@ fn error_locations_are_written_and_truncated() {
     assert_eq!(load_profile(b"\xff", out_of_range).0, WA_FFI_STATUS_INVALID_ARGUMENT);
 }
 
+/// The first bytes of every flightbox file: tag 55799, then tag "WACS" on "CBOR".
+const FLIGHTBOX_FILE_LABEL: [u8; 12] = [0xd9, 0xd9, 0xf8, 0xda, 0x57, 0x41, 0x43, 0x53, 0x43, 0x42, 0x4f, 0x52];
+
+fn cbor_options() -> WaFfiEncryptorOptions {
+    WaFfiEncryptorOptions {
+        document_format: WA_FFI_DOCUMENT_FORMAT_CBOR,
+        ..wa_ffi_default_encryptor_options()
+    }
+}
+
+/// Create a flightbox file encryptor with `options`: the status, the handle and a copy of the lent file head.
+fn create_flightbox_file_encryptor(
+    profile: *const WaFfiProfile,
+    options: WaFfiEncryptorOptions,
+) -> (i32, *mut WaFfiEncryptor, Vec<u8>) {
+    let mut encryptor = null_mut();
+    let (mut file_head, mut file_head_length) = (null(), usize::MAX);
+    let status = unsafe {
+        wa_ffi_encryptor_create_flightbox_file(
+            profile,
+            null(),
+            0,
+            false,
+            options,
+            &mut encryptor,
+            &mut file_head,
+            &mut file_head_length,
+            null_mut(),
+            0,
+        )
+    };
+    (
+        status,
+        encryptor,
+        unsafe { lent_bytes(file_head, file_head_length) }.to_vec(),
+    )
+}
+
+/// Whether `output` is empty or exactly one CBOR byte string with the shortest header (design D3).
+fn is_one_chunk_item(output: &[u8]) -> bool {
+    let Some((&initial_byte, rest)) = output.split_first() else {
+        return true;
+    };
+    let (header_length, content_length) = match initial_byte {
+        0x40..=0x57 => (1, usize::from(initial_byte - 0x40)),
+        0x58 if rest[0] >= 24 => (2, usize::from(rest[0])),
+        0x59 => (3, usize::from(u16::from_be_bytes([rest[0], rest[1]]))),
+        _ => return false,
+    };
+    content_length > 0 && output.len() == header_length + content_length
+}
+
+#[test]
+fn flightbox_file_encryptors_lend_the_bytes_of_the_file() {
+    assert_eq!(c_string(wa_ffi_flightbox_file_suffix()).as_deref(), Some(".flightbox"));
+    assert_eq!(c_string(wa_ffi_temporary_file_suffix()).as_deref(), Some("~"));
+    let profile = light_profile();
+    let (status, encryptor, file_head) = create_flightbox_file_encryptor(profile, cbor_options());
+    assert_eq!(status, WA_FFI_STATUS_OK);
+    assert!(file_head.starts_with(&FLIGHTBOX_FILE_LABEL));
+    for chunk in [&[0x42u8; 100][..], &[], &[0x17; 7], &[0x99; 300]] {
+        let (status, output) = encrypt_chunk(encryptor, chunk);
+        assert_eq!(status, WA_FFI_STATUS_OK);
+        assert!(is_one_chunk_item(&output), "{output:?}");
+    }
+    let (status, remaining, cryptainer) = finish(encryptor);
+    assert_eq!(status, WA_FFI_STATUS_OK);
+    // The remaining file bytes: the last chunk item (the padded AES_CBC block), then the tail, which is the cryptainer
+    assert_eq!(remaining.len(), 1 + 16 + cryptainer.len());
+    assert!(is_one_chunk_item(&remaining[..17]));
+    assert!(remaining.ends_with(cryptainer));
+    // A WA-CBOR document: a map
+    assert_eq!(cryptainer.first().map(|byte| byte >> 5), Some(5));
+    unsafe {
+        wa_ffi_encryptor_release(encryptor);
+        wa_ffi_profile_release(profile);
+    }
+}
+
+#[test]
+fn flightbox_file_creations_refuse_invalid_arguments() {
+    let profile = light_profile();
+    // WA-CBOR only (design D6): Extended JSON, the default document format, is refused before any effect
+    let unknown_format = WaFfiEncryptorOptions {
+        document_format: 0,
+        ..cbor_options()
+    };
+    for options in [wa_ffi_default_encryptor_options(), unknown_format] {
+        let (status, encryptor, file_head) = create_flightbox_file_encryptor(profile, options);
+        assert_eq!(status, WA_FFI_STATUS_INVALID_ARGUMENT);
+        assert!(encryptor.is_null());
+        assert!(file_head.is_empty());
+    }
+    let mut encryptor = null_mut();
+    let (mut file_head, mut file_head_length) = (null(), 0);
+    let mut location = [0x55 as c_char; 64];
+    unsafe {
+        let null_head_outputs: [(*mut *const u8, *mut usize); 2] =
+            [(null_mut(), &mut file_head_length), (&mut file_head, null_mut())];
+        for (file_head_out, file_head_length_out) in null_head_outputs {
+            assert_eq!(
+                wa_ffi_encryptor_create_flightbox_file(
+                    profile,
+                    null(),
+                    0,
+                    false,
+                    cbor_options(),
+                    &mut encryptor,
+                    file_head_out,
+                    file_head_length_out,
+                    location.as_mut_ptr(),
+                    location.len(),
+                ),
+                WA_FFI_STATUS_INVALID_ARGUMENT
+            );
+        }
+        assert_eq!(
+            wa_ffi_encryptor_create_flightbox_file(
+                null(),
+                null(),
+                0,
+                false,
+                cbor_options(),
+                &mut encryptor,
+                &mut file_head,
+                &mut file_head_length,
+                null_mut(),
+                0,
+            ),
+            WA_FFI_STATUS_INVALID_ARGUMENT
+        );
+        assert!(encryptor.is_null());
+        assert_eq!((file_head, file_head_length), (null(), 0));
+        assert_eq!(
+            wa_ffi_encryptor_create_flightbox_file(
+                profile,
+                null(),
+                0,
+                false,
+                cbor_options(),
+                null_mut(),
+                &mut file_head,
+                &mut file_head_length,
+                null_mut(),
+                0,
+            ),
+            WA_FFI_STATUS_INVALID_ARGUMENT
+        );
+        // Metadata that is not a map: no handle, no head
+        let metadata = [0x80u8];
+        assert_eq!(
+            wa_ffi_encryptor_create_flightbox_file(
+                profile,
+                metadata.as_ptr(),
+                metadata.len(),
+                true,
+                cbor_options(),
+                &mut encryptor,
+                &mut file_head,
+                &mut file_head_length,
+                location.as_mut_ptr(),
+                location.len(),
+            ),
+            WA_FFI_STATUS_INVALID_PROFILE
+        );
+        assert!(encryptor.is_null());
+        assert_eq!((file_head, file_head_length), (null(), 0));
+        wa_ffi_profile_release(profile);
+    }
+}
+
 /// Spec "Same verdicts as the Rust library" and "Missing public key": every profile sample of the shared vectors,
 /// with the status and location of the Rust library.
 #[test]
@@ -693,6 +864,76 @@ mod test_support_entry_points {
             wa_ffi_encryptor_release(encryptor);
             wa_ffi_profile_release(profile);
         }
+    }
+
+    /// Spec "Outputs of a flightbox file encryptor": two chunks, then finalization, give the file of the Rust library.
+    #[test]
+    fn flightbox_file_outputs_are_the_file_of_the_rust_library() {
+        use wa_flightbox::CryptainerEncryptor;
+        use wa_flightbox_backend_conformance::test_support::DeterministicHooks;
+        use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
+
+        let chunks: [&[u8]; 2] = [&[0x42; 100], &[0x17; 37]];
+        let profile = light_profile();
+        let mut encryptor = null_mut();
+        let (mut file_head, mut file_head_length) = (null(), 0);
+        let status = unsafe {
+            wa_ffi_test_encryptor_create_flightbox_file_deterministic(
+                profile,
+                null(),
+                0,
+                false,
+                cbor_options(),
+                11,
+                WA_FFI_TEST_DEFAULT_START_TIME,
+                &mut encryptor,
+                &mut file_head,
+                &mut file_head_length,
+                null_mut(),
+                0,
+            )
+        };
+        assert_eq!(status, WA_FFI_STATUS_OK);
+        let mut file = unsafe { lent_bytes(file_head, file_head_length) }.to_vec();
+        for chunk in chunks {
+            let (status, output) = encrypt_chunk(encryptor, chunk);
+            assert_eq!(status, WA_FFI_STATUS_OK);
+            file.extend_from_slice(&output);
+        }
+        let (status, remaining, tail) = finish(encryptor);
+        assert_eq!(status, WA_FFI_STATUS_OK);
+        file.extend_from_slice(remaining);
+        let tail = tail.to_vec();
+        unsafe {
+            wa_ffi_encryptor_release(encryptor);
+            wa_ffi_profile_release(profile);
+        }
+
+        let device_profile = wa_flightbox::DeviceProfile::load_from_cbor(
+            &sample(LIGHT_PROFILE_SAMPLE),
+            &wa_flightbox::EncryptorLimits::default(),
+        )
+        .unwrap();
+        let options = wa_flightbox::EncryptorOptions {
+            document_format: wa_flightbox::DocumentFormat::Cbor,
+            ..wa_flightbox::EncryptorOptions::default()
+        };
+        let mut hooks = DeterministicHooks::new(11);
+        let mut library_file = Vec::new();
+        let mut library_encryptor = CryptainerEncryptor::<RustCryptoBackend, _>::create_flightbox_file(
+            &device_profile,
+            None,
+            &options,
+            &mut hooks,
+            &mut library_file,
+        )
+        .unwrap();
+        for chunk in chunks {
+            library_encryptor.encrypt_chunk(chunk).unwrap();
+        }
+        library_encryptor.finalize_cryptainer().unwrap();
+        assert_eq!(file, library_file);
+        assert!(file.ends_with(&tail));
     }
 
     #[test]

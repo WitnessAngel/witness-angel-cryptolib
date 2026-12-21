@@ -22,13 +22,17 @@
 //!   released while a call on it runs.
 //! - Every function catches panics: a panic gives `WA_FFI_STATUS_INTERNAL_ERROR`, and the encryptor concerned then
 //!   refuses every operation with `WA_FFI_STATUS_WRONG_STATE`.
+//! - A flightbox file encryptor (OpenSpec change `generalize-flightbox-file-format`, design D7) lends the bytes of
+//!   the file, which the caller writes in order: the label and the head at creation, at most one chunk item per chunk
+//!   call, and the remaining file bytes at finalization. The library opens no file and commits nothing: the caller
+//!   commits its destination after writing the creation output, and after writing the finalization output.
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use crate::binding_core::build_information::BUILD_INFORMATION_NUL_TERMINATED;
-use crate::binding_core::encryptor::Encryptor;
+use crate::binding_core::encryptor::{CryptainerLayout, Encryptor};
 use crate::binding_core::limits_and_options::{
     DOCUMENT_FORMAT_CBOR, DOCUMENT_FORMAT_EXTENDED_JSON, LimitValues, OptionValues, cryptainer_suffix_of_code,
 };
@@ -361,10 +365,10 @@ struct CreationArguments<'a> {
     profile: &'a LoadedProfile,
     metadata_cbor: Option<&'a [u8]>,
     options: OptionValues,
-    offloaded: bool,
+    layout: CryptainerLayout,
 }
 
-/// Check the arguments of a creation and run `create` on them, storing the handle.
+/// Check the arguments of a creation and run `create` on them, storing the handle; the caller catches panics.
 ///
 /// # Safety
 /// As [`wa_ffi_encryptor_create`].
@@ -375,40 +379,103 @@ unsafe fn create_encryptor(
     metadata_cbor_length: usize,
     has_metadata: bool,
     options: WaFfiEncryptorOptions,
-    offloaded: bool,
+    layout: CryptainerLayout,
     encryptor_out: *mut *mut WaFfiEncryptor,
+    error_location: *mut c_char,
+    error_location_capacity: usize,
+    create: impl FnOnce(CreationArguments<'_>) -> Result<Encryptor, BindingError>,
+) -> Result<(), BindingError> {
+    if encryptor_out.is_null() {
+        return Err(invalid_argument());
+    }
+    check_location_buffer(error_location, error_location_capacity)?;
+    let arguments = (|| {
+        // SAFETY: by the contract of the caller, a non-null profile handle is live.
+        let profile = unsafe { profile_of(profile) }?;
+        let metadata_cbor = if has_metadata {
+            // SAFETY: by the contract of the caller, `metadata_cbor` is valid for `metadata_cbor_length` bytes.
+            Some(unsafe { input_bytes(metadata_cbor, metadata_cbor_length) }?)
+        } else if metadata_cbor.is_null() && metadata_cbor_length == 0 {
+            None
+        } else {
+            // Bytes given without `has_metadata`: an inconsistent call
+            return Err(invalid_argument());
+        };
+        Ok(CreationArguments {
+            profile,
+            metadata_cbor,
+            options: options.into(),
+            layout,
+        })
+    })();
+    let result = arguments.and_then(create).map(|encryptor| WaFfiEncryptor { encryptor });
+    // SAFETY: `encryptor_out` is non-null and valid for writes, and the location buffer was checked, by the
+    // contract of the caller.
+    unsafe { store_handle(result, encryptor_out, error_location, error_location_capacity) }
+}
+
+/// [`create_encryptor`] for a flightbox file, lending the label and the head of the file; on error, both head
+/// outputs are null and 0, and no handle is stored.
+///
+/// # Safety
+/// As [`wa_ffi_encryptor_create_flightbox_file`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_flightbox_file_encryptor(
+    profile: *const WaFfiProfile,
+    metadata_cbor: *const u8,
+    metadata_cbor_length: usize,
+    has_metadata: bool,
+    options: WaFfiEncryptorOptions,
+    encryptor_out: *mut *mut WaFfiEncryptor,
+    file_head_out: *mut *const u8,
+    file_head_length_out: *mut usize,
     error_location: *mut c_char,
     error_location_capacity: usize,
     create: impl FnOnce(CreationArguments<'_>) -> Result<Encryptor, BindingError>,
 ) -> i32 {
     status_of(|| {
-        if encryptor_out.is_null() {
+        if file_head_out.is_null() || file_head_length_out.is_null() {
             return Err(invalid_argument());
         }
-        check_location_buffer(error_location, error_location_capacity)?;
-        let arguments = (|| {
-            // SAFETY: by the contract of the caller, a non-null profile handle is live.
-            let profile = unsafe { profile_of(profile) }?;
-            let metadata_cbor = if has_metadata {
-                // SAFETY: by the contract of the caller, `metadata_cbor` is valid for `metadata_cbor_length` bytes.
-                Some(unsafe { input_bytes(metadata_cbor, metadata_cbor_length) }?)
-            } else if metadata_cbor.is_null() && metadata_cbor_length == 0 {
-                None
-            } else {
-                // Bytes given without `has_metadata`: an inconsistent call
-                return Err(invalid_argument());
-            };
-            Ok(CreationArguments {
+        // SAFETY: both head outputs are non-null and valid for writes, by the contract of the caller.
+        unsafe { lend_bytes(&[], file_head_out, file_head_length_out) };
+        // SAFETY: the contract of the caller is that of `create_encryptor`.
+        unsafe {
+            create_encryptor(
                 profile,
                 metadata_cbor,
-                options: options.into(),
-                offloaded,
-            })
-        })();
-        let result = arguments.and_then(create).map(|encryptor| WaFfiEncryptor { encryptor });
-        // SAFETY: `encryptor_out` is non-null and valid for writes, and the location buffer was checked, by the
-        // contract of the caller.
-        unsafe { store_handle(result, encryptor_out, error_location, error_location_capacity) }
+                metadata_cbor_length,
+                has_metadata,
+                options,
+                CryptainerLayout::FlightboxFile,
+                encryptor_out,
+                error_location,
+                error_location_capacity,
+                create,
+            )
+        }?;
+        // SAFETY: `create_encryptor` succeeded, so it wrote into `encryptor_out` a new handle, which no other code
+        // knows yet.
+        let handle = unsafe { encryptor_out.read() };
+        // SAFETY: `handle` is live, made by `Box::into_raw` just above.
+        let encryptor = unsafe { encryptor_of(handle) }?;
+        let lent = encryptor.read_flightbox_file_head(|file_head| {
+            // SAFETY: both head outputs are valid for writes; the head stays in the encryptor, unchanged until its
+            // finalization or its release.
+            unsafe { lend_bytes(file_head, file_head_out, file_head_length_out) };
+            Ok(())
+        });
+        if let Err(error) = lent {
+            // SAFETY: `handle` was made by `Box::into_raw` above and is known to no other code, so it is released
+            // once; the outputs are valid for writes, by the contract of the caller.
+            unsafe {
+                drop(Box::from_raw(handle));
+                encryptor_out.write(std::ptr::null_mut());
+                lend_bytes(&[], file_head_out, file_head_length_out);
+            }
+            return Err(error);
+        }
+        Ok(())
     })
 }
 
@@ -435,16 +502,73 @@ pub unsafe extern "C" fn wa_ffi_encryptor_create(
     error_location: *mut c_char,
     error_location_capacity: usize,
 ) -> i32 {
-    // SAFETY: the contract of the caller is that of `create_encryptor`.
+    status_of(|| {
+        // SAFETY: the contract of the caller is that of `create_encryptor`.
+        unsafe {
+            create_encryptor(
+                profile,
+                metadata_cbor,
+                metadata_cbor_length,
+                has_metadata,
+                options,
+                CryptainerLayout::of_offloaded_flag(offloaded),
+                encryptor_out,
+                error_location,
+                error_location_capacity,
+                |arguments| {
+                    Encryptor::create(
+                        arguments.profile,
+                        arguments.metadata_cbor,
+                        arguments.options,
+                        arguments.layout,
+                    )
+                },
+            )
+        }
+    })
+}
+
+/// Create a flightbox file encryptor from a profile, with the randomness and the clock of the operating system; the
+/// arguments are those of `wa_ffi_encryptor_create`, `options.document_format` being `WA_FFI_DOCUMENT_FORMAT_CBOR`
+/// (any other value gives `WA_FFI_STATUS_INVALID_ARGUMENT`, the default one included).
+///
+/// `*file_head_out` and `*file_head_length_out` receive the first bytes of the file, its label and its head, lent
+/// until the finalization or the release of the encryptor. The chunk calls then lend at most one chunk item each,
+/// and `wa_ffi_encryptor_finalize_cryptainer` lends the remaining file bytes (the last chunk item, if any, and the
+/// tail) and, as the cryptainer, the tail alone. The library opens no file and commits nothing: the caller writes
+/// these outputs in order to its destination, and commits it (flush and sync) at two points:
+/// - commit point 1: after writing the file head lent here, before giving the first chunk;
+/// - commit point 2: after writing the remaining file bytes lent by finalization.
+///
+/// On error `*encryptor_out` is null, the head outputs are null and 0, and the location is written as for
+/// `wa_ffi_encryptor_create`.
+///
+/// # Safety
+/// As `wa_ffi_encryptor_create`, and both head outputs must be valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wa_ffi_encryptor_create_flightbox_file(
+    profile: *const WaFfiProfile,
+    metadata_cbor: *const u8,
+    metadata_cbor_length: usize,
+    has_metadata: bool,
+    options: WaFfiEncryptorOptions,
+    encryptor_out: *mut *mut WaFfiEncryptor,
+    file_head_out: *mut *const u8,
+    file_head_length_out: *mut usize,
+    error_location: *mut c_char,
+    error_location_capacity: usize,
+) -> i32 {
+    // SAFETY: the contract of the caller is that of `create_flightbox_file_encryptor`.
     unsafe {
-        create_encryptor(
+        create_flightbox_file_encryptor(
             profile,
             metadata_cbor,
             metadata_cbor_length,
             has_metadata,
             options,
-            offloaded,
             encryptor_out,
+            file_head_out,
+            file_head_length_out,
             error_location,
             error_location_capacity,
             |arguments| {
@@ -452,7 +576,7 @@ pub unsafe extern "C" fn wa_ffi_encryptor_create(
                     arguments.profile,
                     arguments.metadata_cbor,
                     arguments.options,
-                    arguments.offloaded,
+                    arguments.layout,
                 )
             },
         )
@@ -461,8 +585,9 @@ pub unsafe extern "C" fn wa_ffi_encryptor_create(
 
 /// Encrypt the next payload chunk, of any length (0 allowed). `*payload_ciphertext_out` and
 /// `*payload_ciphertext_length_out` receive the payload ciphertext produced during the call (none for an inline
-/// encryptor), lent until the next call on the encryptor or its release. On error they are null and 0, and the
-/// encryptor refuses every further operation, except for invalid arguments, which have no other effect.
+/// encryptor; for a flightbox file encryptor, at most one chunk item of the file, holding that ciphertext), lent
+/// until the next call on the encryptor or its release. On error they are null and 0, and the encryptor refuses
+/// every further operation, except for invalid arguments, which have no other effect.
 ///
 /// # Safety
 /// `encryptor` must be a live encryptor handle, `chunk` valid for reads of `chunk_length` bytes, and both output
@@ -500,7 +625,9 @@ pub unsafe extern "C" fn wa_ffi_encryptor_encrypt_chunk(
 }
 
 /// Finalize the encryptor, at most once. The remaining payload ciphertext (none for an inline encryptor) and the
-/// serialized cryptainer are lent until the release of the encryptor. On error all four outputs are null and 0, and
+/// serialized cryptainer are lent until the release of the encryptor. For a flightbox file encryptor, the first
+/// output is the remaining file bytes, the last chunk item, if any, then the tail, after which the caller commits
+/// its destination (commit point 2); the cryptainer is the tail alone. On error all four outputs are null and 0, and
 /// the encryptor refuses every further operation, except for invalid arguments.
 ///
 /// # Safety
@@ -574,6 +701,8 @@ struct StaticCStrings {
     statuses: Vec<(CString, CString)>,
     cryptainer_suffixes: Vec<(u32, CString)>,
     offloaded_payload_suffix: CString,
+    flightbox_file_suffix: CString,
+    temporary_file_suffix: CString,
 }
 
 fn static_c_strings() -> &'static StaticCStrings {
@@ -590,6 +719,8 @@ fn static_c_strings() -> &'static StaticCStrings {
             .filter_map(|code| Some((code, c_string(cryptainer_suffix_of_code(code)?))))
             .collect(),
         offloaded_payload_suffix: c_string(wa_flightbox::OFFLOADED_PAYLOAD_SUFFIX),
+        flightbox_file_suffix: c_string(wa_flightbox::FLIGHTBOX_FILE_SUFFIX),
+        temporary_file_suffix: c_string(wa_flightbox::TEMPORARY_FILE_SUFFIX),
     })
 }
 
@@ -637,6 +768,19 @@ pub extern "C" fn wa_ffi_offloaded_payload_suffix() -> *const c_char {
     })
 }
 
+/// The suffix of a flightbox file name (`".flightbox"`), static.
+#[unsafe(no_mangle)]
+pub extern "C" fn wa_ffi_flightbox_file_suffix() -> *const c_char {
+    value_of(std::ptr::null(), || static_c_strings().flightbox_file_suffix.as_ptr())
+}
+
+/// The suffix appended to a final file name to name the file being written (`"~"`), renamed to the final name once
+/// complete and committed, static.
+#[unsafe(no_mangle)]
+pub extern "C" fn wa_ffi_temporary_file_suffix() -> *const c_char {
+    value_of(std::ptr::null(), || static_c_strings().temporary_file_suffix.as_ptr())
+}
+
 /// The build information, a static JSON object: implementation, version, native library version, backend,
 /// document formats, edges, and `"test_support"`.
 #[unsafe(no_mangle)]
@@ -674,16 +818,66 @@ pub mod test_support {
         error_location: *mut c_char,
         error_location_capacity: usize,
     ) -> i32 {
-        // SAFETY: the contract of the caller is that of `create_encryptor`.
+        status_of(|| {
+            // SAFETY: the contract of the caller is that of `create_encryptor`.
+            unsafe {
+                create_encryptor(
+                    profile,
+                    metadata_cbor,
+                    metadata_cbor_length,
+                    has_metadata,
+                    options,
+                    CryptainerLayout::of_offloaded_flag(offloaded),
+                    encryptor_out,
+                    error_location,
+                    error_location_capacity,
+                    |arguments| {
+                        create_deterministic_encryptor(
+                            arguments.profile,
+                            arguments.metadata_cbor,
+                            arguments.options,
+                            arguments.layout,
+                            seed,
+                            start_time,
+                        )
+                    },
+                )
+            }
+        })
+    }
+
+    /// `wa_ffi_encryptor_create_flightbox_file` with the deterministic generator and clock of
+    /// `wa_ffi_test_encryptor_create_deterministic`: the file bytes are those that the Rust test driver writes with
+    /// `--output-flightbox --seed seed --time start_time`.
+    ///
+    /// # Safety
+    /// As `wa_ffi_encryptor_create_flightbox_file`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn wa_ffi_test_encryptor_create_flightbox_file_deterministic(
+        profile: *const WaFfiProfile,
+        metadata_cbor: *const u8,
+        metadata_cbor_length: usize,
+        has_metadata: bool,
+        options: WaFfiEncryptorOptions,
+        seed: u64,
+        start_time: u64,
+        encryptor_out: *mut *mut WaFfiEncryptor,
+        file_head_out: *mut *const u8,
+        file_head_length_out: *mut usize,
+        error_location: *mut c_char,
+        error_location_capacity: usize,
+    ) -> i32 {
+        // SAFETY: the contract of the caller is that of `create_flightbox_file_encryptor`.
         unsafe {
-            create_encryptor(
+            create_flightbox_file_encryptor(
                 profile,
                 metadata_cbor,
                 metadata_cbor_length,
                 has_metadata,
                 options,
-                offloaded,
                 encryptor_out,
+                file_head_out,
+                file_head_length_out,
                 error_location,
                 error_location_capacity,
                 |arguments| {
@@ -691,7 +885,7 @@ pub mod test_support {
                         arguments.profile,
                         arguments.metadata_cbor,
                         arguments.options,
-                        arguments.offloaded,
+                        arguments.layout,
                         seed,
                         start_time,
                     )

@@ -22,6 +22,10 @@
 //! - A `byte[]` chunk is copied by `GetByteArrayRegion` in windows of at most 64 KiB into the scratch buffer of the
 //!   encryptor, wiped before the call returns; a direct `ByteBuffer` is read in place and must not be modified
 //!   during the call.
+//! - A flightbox file encryptor (design D7) returns the bytes of the file: `flightboxFileHead` the label and the
+//!   head, each chunk call at most one chunk item, `finalizeCryptainer` the remaining file bytes, and
+//!   `finishedCryptainer` the tail alone. The edge opens no file and commits nothing: the Java layer commits its
+//!   destination after writing the head, and after writing the remaining file bytes.
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -34,7 +38,7 @@ use jni::sys::{JNI_ERR, JNI_VERSION_1_6, jboolean, jint, jlong};
 use jni::{Env, JavaVM, NativeMethod, jni_sig, jni_str, native_method};
 
 use crate::binding_core::build_information::BUILD_INFORMATION;
-use crate::binding_core::encryptor::{CopiedChunkSource, Encryptor};
+use crate::binding_core::encryptor::{CopiedChunkSource, CryptainerLayout, Encryptor};
 use crate::binding_core::limits_and_options::{LimitValues, OptionValues, cryptainer_suffix_of_code};
 use crate::binding_core::loaded_profile::LoadedProfile;
 use crate::binding_core::status::{BindingError, Status};
@@ -169,6 +173,15 @@ const NATIVE_BRIDGE_METHODS: &[NativeMethod<'static>] = &[
         ) -> jlong,
     },
     flightbox_native_method! {
+        static fn create_flightbox_file_encryptor(
+            profile_handle: jlong,
+            metadata_cbor: [jbyte],
+            document_format: jint,
+            payload_processing_slice_size: jint
+        ) -> jlong,
+    },
+    flightbox_native_method! { static fn flightbox_file_head(encryptor_handle: jlong) -> [jbyte], },
+    flightbox_native_method! {
         static fn encrypt_chunk_from_array(encryptor_handle: jlong, chunk: [jbyte], offset: jint, length: jint)
             -> [jbyte],
     },
@@ -187,6 +200,8 @@ const NATIVE_BRIDGE_METHODS: &[NativeMethod<'static>] = &[
     flightbox_native_method! { static fn status_description(status: jint) -> JString, },
     flightbox_native_method! { static fn cryptainer_suffix(document_format: jint) -> JString, },
     flightbox_native_method! { static fn offloaded_payload_suffix() -> JString, },
+    flightbox_native_method! { static fn flightbox_file_suffix() -> JString, },
+    flightbox_native_method! { static fn temporary_file_suffix() -> JString, },
     flightbox_native_method! { static fn default_encryptor_limits() -> [jint], },
     flightbox_native_method! { static fn default_encryptor_options() -> [jint], },
     flightbox_native_method! { static fn build_information() -> JString, },
@@ -417,8 +432,42 @@ fn create_encryptor<'local>(
         document_format,
         payload_processing_slice_size,
     )?;
-    let encryptor = Encryptor::create(profile, metadata_cbor.as_deref(), options, offloaded)?;
+    let layout = CryptainerLayout::of_offloaded_flag(offloaded);
+    let encryptor = Encryptor::create(profile, metadata_cbor.as_deref(), options, layout)?;
     Ok(handle_of(encryptor))
+}
+
+/// A flightbox file encryptor, whose `document_format` must be WA-CBOR; its first bytes are read with
+/// `flightbox_file_head`.
+fn create_flightbox_file_encryptor<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    profile_handle: jlong,
+    metadata_cbor: JByteArray<'local>,
+    document_format: jint,
+    payload_processing_slice_size: jint,
+) -> EdgeResult<jlong> {
+    let (profile, metadata_cbor, options) = creation_arguments(
+        env,
+        profile_handle,
+        &metadata_cbor,
+        document_format,
+        payload_processing_slice_size,
+    )?;
+    let layout = CryptainerLayout::FlightboxFile;
+    let encryptor = Encryptor::create(profile, metadata_cbor.as_deref(), options, layout)?;
+    Ok(handle_of(encryptor))
+}
+
+/// The label and the head of a flightbox file, after which the Java layer commits its destination; readable until
+/// finalization.
+fn flightbox_file_head<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    encryptor_handle: jlong,
+) -> EdgeResult<JByteArray<'local>> {
+    let encryptor = encryptor_of(encryptor_handle)?;
+    encryptor.read_flightbox_file_head(|file_head| output_array(env, file_head))
 }
 
 /// A `byte[]` chunk range, copied window by window into the scratch buffer.
@@ -559,6 +608,14 @@ fn offloaded_payload_suffix<'local>(env: &mut Env<'local>, _class: JClass<'local
     optional_string(env, Some(wa_flightbox::OFFLOADED_PAYLOAD_SUFFIX))
 }
 
+fn flightbox_file_suffix<'local>(env: &mut Env<'local>, _class: JClass<'local>) -> EdgeResult<JString<'local>> {
+    optional_string(env, Some(wa_flightbox::FLIGHTBOX_FILE_SUFFIX))
+}
+
+fn temporary_file_suffix<'local>(env: &mut Env<'local>, _class: JClass<'local>) -> EdgeResult<JString<'local>> {
+    optional_string(env, Some(wa_flightbox::TEMPORARY_FILE_SUFFIX))
+}
+
 fn default_encryptor_limits<'local>(env: &mut Env<'local>, _class: JClass<'local>) -> EdgeResult<JIntArray<'local>> {
     let limits = LimitValues::default();
     int_array(
@@ -604,6 +661,16 @@ pub mod test_support {
             fn = create_deterministic_encryptor_native,
         },
         flightbox_native_method! {
+            static fn create_deterministic_flightbox_file_encryptor(
+                profile_handle: jlong,
+                metadata_cbor: [jbyte],
+                document_format: jint,
+                payload_processing_slice_size: jint,
+                seed: jlong,
+                start_time: jlong
+            ) -> jlong,
+        },
+        flightbox_native_method! {
             static fn trigger_panic(encryptor_handle: jlong),
         },
         flightbox_native_method! { static fn live_profile_count() -> jlong, fn = live_profile_count_native, },
@@ -646,8 +713,37 @@ pub mod test_support {
         // Seeds are 64-bit patterns: a negative Java long is the same bits
         let seed = u64::from_ne_bytes(seed.to_ne_bytes());
         let start_time = u64::try_from(start_time).map_err(|_| invalid_argument())?;
+        let layout = CryptainerLayout::of_offloaded_flag(offloaded);
         let encryptor =
-            create_deterministic_encryptor(profile, metadata_cbor.as_deref(), options, offloaded, seed, start_time)?;
+            create_deterministic_encryptor(profile, metadata_cbor.as_deref(), options, layout, seed, start_time)?;
+        Ok(handle_of(encryptor))
+    }
+
+    /// `createFlightboxFileEncryptor` with the deterministic generator and clock of
+    /// `createDeterministicEncryptor`.
+    #[allow(clippy::too_many_arguments)]
+    fn create_deterministic_flightbox_file_encryptor<'local>(
+        env: &mut Env<'local>,
+        _class: JClass<'local>,
+        profile_handle: jlong,
+        metadata_cbor: JByteArray<'local>,
+        document_format: jint,
+        payload_processing_slice_size: jint,
+        seed: jlong,
+        start_time: jlong,
+    ) -> EdgeResult<jlong> {
+        let (profile, metadata_cbor, options) = creation_arguments(
+            env,
+            profile_handle,
+            &metadata_cbor,
+            document_format,
+            payload_processing_slice_size,
+        )?;
+        let seed = u64::from_ne_bytes(seed.to_ne_bytes());
+        let start_time = u64::try_from(start_time).map_err(|_| invalid_argument())?;
+        let layout = CryptainerLayout::FlightboxFile;
+        let encryptor =
+            create_deterministic_encryptor(profile, metadata_cbor.as_deref(), options, layout, seed, start_time)?;
         Ok(handle_of(encryptor))
     }
 

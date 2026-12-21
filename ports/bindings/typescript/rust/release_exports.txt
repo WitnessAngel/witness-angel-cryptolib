@@ -18,11 +18,15 @@ function build_information
 function cryptainer_suffix
 function error_kind_descriptions
 function error_kind_status_names
+function flightbox_file_suffix
 function offloaded_payload_suffix
+function temporary_file_suffix
 function wasmencryptor_close
 function wasmencryptor_create
+function wasmencryptor_create_flightbox_file
 function wasmencryptor_encrypt_chunk
 function wasmencryptor_finalize_cryptainer
+function wasmencryptor_flightbox_file_head
 function wasmerror_cause
 function wasmerror_description
 function wasmerror_instance_terminated

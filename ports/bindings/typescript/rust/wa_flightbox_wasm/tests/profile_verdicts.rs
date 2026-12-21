@@ -95,7 +95,7 @@ fn native_verdicts() {
             }
         }
     }
-    assert_eq!(verdicts.len(), 146);
+    assert_eq!(verdicts.len(), 148);
     if let Ok(path) = std::env::var("WA_NATIVE_PROFILE_VERDICTS") {
         std::fs::write(path, serde_json::to_string_pretty(&Json::Array(verdicts)).unwrap()).unwrap();
     }

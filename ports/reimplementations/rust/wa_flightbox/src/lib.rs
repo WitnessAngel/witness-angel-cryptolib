@@ -67,6 +67,7 @@ pub use crate::build_information::{BuildInformation, VERSION, build_information}
 pub use crate::core::cryptainer_encryptor::{
     CryptainerEncryptor, EncryptorOptions, FinishedCryptainer, encrypt_payload_in_one_call,
 };
+pub use crate::core::payload_encryption_pipeline::ChunkPieces;
 pub use crate::encoding::device_profile::{DEVICE_PROFILE_FORMAT, DeviceProfile};
 pub use crate::encoding::document_serialization::{
     DocumentFormat, FLIGHTBOX_FILE_SUFFIX, OFFLOADED_PAYLOAD_SUFFIX, TEMPORARY_FILE_SUFFIX, write_document,

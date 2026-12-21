@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use wa_flightbox_backend_conformance::test_support::device_profile_sample;
-use wa_flightbox_ffi::binding_core::encryptor::{CopiedChunkSource, Encryptor};
+use wa_flightbox_ffi::binding_core::encryptor::{CopiedChunkSource, CryptainerLayout, Encryptor};
 use wa_flightbox_ffi::binding_core::limits_and_options::{LimitValues, OptionValues};
 use wa_flightbox_ffi::binding_core::loaded_profile::LoadedProfile;
 use wa_flightbox_ffi::binding_core::status::{BindingError, Status};
@@ -240,9 +240,17 @@ fn no_released_block_holds_key_or_chunk_bytes_in_any_release_state() {
                 document_format,
                 ..OptionValues::default()
             };
-            for offloaded in [false, true] {
+            for layout in [
+                CryptainerLayout::Inline,
+                CryptainerLayout::Offloaded,
+                CryptainerLayout::FlightboxFile,
+            ] {
+                // A flightbox file is WA-CBOR only
+                if layout == CryptainerLayout::FlightboxFile && document_format != 2 {
+                    continue;
+                }
                 let random_draws =
-                    deterministic_random_draws(&profile, None, options, offloaded, SEED, DEFAULT_START_TIME).unwrap();
+                    deterministic_random_draws(&profile, None, options, layout, SEED, DEFAULT_START_TIME).unwrap();
                 let patterns = secret_patterns(&random_draws, &plaintext);
                 for release_state in [
                     ReleaseState::Open,
@@ -251,20 +259,13 @@ fn no_released_block_holds_key_or_chunk_bytes_in_any_release_state() {
                     ReleaseState::Poisoned,
                 ] {
                     let ((), tracking) = track(patterns, || {
-                        let encryptor = create_deterministic_encryptor(
-                            &profile,
-                            None,
-                            options,
-                            offloaded,
-                            SEED,
-                            DEFAULT_START_TIME,
-                        )
-                        .unwrap();
+                        let encryptor =
+                            create_deterministic_encryptor(&profile, None, options, layout, SEED, DEFAULT_START_TIME)
+                                .unwrap();
                         use_and_release(encryptor, &plaintext, release_state);
                     });
-                    let context = format!(
-                        "{sample_name}, format {document_format}, offloaded: {offloaded}, {release_state:?}: {tracking:?}"
-                    );
+                    let context =
+                        format!("{sample_name}, format {document_format}, {layout:?}, {release_state:?}: {tracking:?}");
                     assert!(tracking.scanned_block_count > 20, "{context}");
                     assert_eq!(tracking.released_secret_count, 0, "{context}");
                     // The panic machinery may keep a few bytes for the rest of the thread's life

@@ -39,6 +39,10 @@ header = """/* This file is part of Witness Angel Cryptolib
  *   while a call on it runs.
  * - A panic inside the library gives WA_FFI_STATUS_INTERNAL_ERROR, the encryptor concerned then refusing every
  *   operation with WA_FFI_STATUS_WRONG_STATE. A double panic or a failed small allocation aborts the process.
+ * - A flightbox file encryptor (wa_ffi_encryptor_create_flightbox_file) lends the bytes of the file: the label and
+ *   the head at creation, at most one chunk item per chunk call, the remaining file bytes at finalization. The library
+ *   opens no file and commits nothing; the caller writes these outputs in order and commits its destination at two
+ *   points: after the creation output, and after the finalization output.
  * - The declarations under WA_FFI_TEST_SUPPORT exist only in test builds (cargo feature test-support).
  */"""
 

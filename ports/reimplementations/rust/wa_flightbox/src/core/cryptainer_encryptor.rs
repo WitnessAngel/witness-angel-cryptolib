@@ -14,7 +14,9 @@ use crate::core::cryptainer_finalization::add_authentication_data;
 use crate::core::flightbox_file_framing::{
     ByteCountingSink, FLIGHTBOX_FILE_LABEL, MAXIMUM_DOCUMENT_SIZE, flightbox_file_tail_size,
 };
-use crate::core::payload_encryption_pipeline::{DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE, PayloadEncryptionPipeline};
+use crate::core::payload_encryption_pipeline::{
+    ChunkPieces, DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE, PayloadEncryptionPipeline,
+};
 use crate::crypto_backend::{AES_BLOCK_SIZE, CryptoBackend};
 use crate::encoding::buffered_sink_writer::sink_error_kind;
 use crate::encoding::device_profile::DeviceProfile;
@@ -243,6 +245,34 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
                 self.pipeline.encrypt_chunk_framed(chunk, destination)
             }
             output => self.pipeline.encrypt_chunk(chunk, output.as_sink()),
+        };
+        self.has_failed = result.is_err();
+        result
+    }
+
+    /// Step 2 for a chunk of `chunk_length` bytes that the caller gives in pieces, through
+    /// [`ChunkPieces::encrypt_piece`] in `give_pieces`: the outputs are those of [`Self::encrypt_chunk`] given the
+    /// whole chunk, so a flightbox file gets one chunk item for it. This suits a caller copying the chunk piece by
+    /// piece into a small buffer, such as a binding reading the memory of another runtime, which may also take
+    /// the output of each piece from its sink before giving the next one.
+    ///
+    /// Errors: those of `give_pieces`; those of the pieces, even when `give_pieces` ignored them;
+    /// `ErrorKind::InvalidArgument` when the pieces are longer or shorter, together, than `chunk_length`; and
+    /// `ErrorKind::WrongState` after any failed call. Any error fails the encryptor.
+    pub fn encrypt_chunk_in_pieces<E: From<Error>>(
+        &mut self,
+        chunk_length: usize,
+        give_pieces: impl FnOnce(&mut ChunkPieces<'_>) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        if self.has_failed {
+            return Err(Error::new(ErrorKind::WrongState).into());
+        }
+        let pipeline = &mut self.pipeline;
+        let result = match &mut self.output {
+            PayloadCiphertextOutput::FlightboxFile { destination, .. } => {
+                pipeline.encrypt_chunk_in_pieces_framed(chunk_length, destination, give_pieces)
+            }
+            output => pipeline.encrypt_chunk_in_pieces(chunk_length, output.as_sink(), give_pieces),
         };
         self.has_failed = result.is_err();
         result

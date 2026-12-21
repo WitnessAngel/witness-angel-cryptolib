@@ -47,6 +47,63 @@ fn write_to_sink(sink: &mut dyn OutputSink, bytes: &[u8]) -> Result<()> {
     sink.write(bytes).map_err(|error| Error::new(sink_error_kind(error)))
 }
 
+/// The pieces of one payload chunk, given by the caller of
+/// [`CryptainerEncryptor::encrypt_chunk_in_pieces`](crate::CryptainerEncryptor::encrypt_chunk_in_pieces): each
+/// piece is encrypted as soon as it is given, the chunk being the concatenation of the pieces.
+pub struct ChunkPieces<'a> {
+    encrypt_piece: &'a mut dyn FnMut(&[u8]) -> Result<()>,
+    remaining_length: usize,
+    /// The kind of the first failure of a piece, reported at the end of the chunk even if the caller ignored it
+    failure_kind: Option<ErrorKind>,
+}
+
+impl<'a> ChunkPieces<'a> {
+    fn new(encrypt_piece: &'a mut dyn FnMut(&[u8]) -> Result<()>, chunk_length: usize) -> Self {
+        Self {
+            encrypt_piece,
+            remaining_length: chunk_length,
+            failure_kind: None,
+        }
+    }
+
+    /// Encrypt the next piece of the chunk, of any length (0 allowed). Errors: `ErrorKind::InvalidArgument` for
+    /// pieces longer, together, than the chunk, and those of
+    /// [`CryptainerEncryptor::encrypt_chunk`](crate::CryptainerEncryptor::encrypt_chunk); after an error, every
+    /// later piece is refused with `ErrorKind::WrongState`.
+    pub fn encrypt_piece(&mut self, piece: &[u8]) -> Result<()> {
+        if self.failure_kind.is_some() {
+            return Err(Error::new(ErrorKind::WrongState));
+        }
+        let result = match self.remaining_length.checked_sub(piece.len()) {
+            Some(remaining_length) => {
+                self.remaining_length = remaining_length;
+                (self.encrypt_piece)(piece)
+            }
+            None => Err(Error::new(ErrorKind::InvalidArgument)),
+        };
+        if let Err(error) = &result {
+            self.failure_kind = Some(error.kind());
+        }
+        result
+    }
+
+    /// The number of bytes of the chunk not given yet.
+    pub fn remaining_length(&self) -> usize {
+        self.remaining_length
+    }
+
+    /// The first failure of a piece, or `ErrorKind::InvalidArgument` when the pieces are shorter than the chunk.
+    fn check_complete(&self) -> Result<()> {
+        if let Some(failure_kind) = self.failure_kind {
+            return Err(Error::new(failure_kind));
+        }
+        if self.remaining_length != 0 {
+            return Err(Error::new(ErrorKind::InvalidArgument));
+        }
+        Ok(())
+    }
+}
+
 impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
     /// One cipher stream per payload symkey, in layer order. `slice_size` must be a multiple of 16, at least 16
     /// (`ErrorKind::InvalidArgument` otherwise).
@@ -135,6 +192,35 @@ impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
         write_chunk_header(sink, output_length)?;
         let mut content_sink = ChunkContentSink::new(sink, output_length);
         let result = self.encrypt_chunk(chunk, &mut content_sink);
+        content_sink.check_complete(result)
+    }
+
+    /// Step 2 for a chunk of `chunk_length` bytes given in pieces by `give_pieces`: the ciphertext goes to `sink`
+    /// as [`Self::encrypt_chunk`] would send it for the whole chunk.
+    pub(crate) fn encrypt_chunk_in_pieces<E: From<Error>>(
+        &mut self,
+        chunk_length: usize,
+        sink: &mut dyn OutputSink,
+        give_pieces: impl FnOnce(&mut ChunkPieces<'_>) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        let mut encrypt_piece = |piece: &[u8]| self.encrypt_chunk(piece, sink);
+        let mut pieces = ChunkPieces::new(&mut encrypt_piece, chunk_length);
+        give_pieces(&mut pieces)?;
+        Ok(pieces.check_complete()?)
+    }
+
+    /// Step 2 of a flightbox file for a chunk given in pieces: as [`Self::encrypt_chunk_framed`], one chunk item
+    /// holding the ciphertext of the whole chunk, its header computed from `chunk_length` before the first piece.
+    pub(crate) fn encrypt_chunk_in_pieces_framed<E: From<Error>>(
+        &mut self,
+        chunk_length: usize,
+        sink: &mut dyn OutputSink,
+        give_pieces: impl FnOnce(&mut ChunkPieces<'_>) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        let output_length = self.chunk_output_length(chunk_length)?;
+        write_chunk_header(sink, output_length)?;
+        let mut content_sink = ChunkContentSink::new(sink, output_length);
+        let result = self.encrypt_chunk_in_pieces(chunk_length, &mut content_sink, give_pieces);
         content_sink.check_complete(result)
     }
 

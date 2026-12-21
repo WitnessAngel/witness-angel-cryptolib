@@ -402,11 +402,11 @@ unchanged in Deno and Bun, so no fallback script is used. React Native is not su
 
 | File | Raw | gzip -9 | Brotli 11 |
 | --- | ---: | ---: | ---: |
-| `.wasm`, `wasm-opt -Os` (shipped) | 221,301 | 88,914 | 72,225 |
-| `.wasm`, `wasm-opt -Oz` (for comparison) | 220,911 | 89,037 | 72,454 |
-| glue `wa_flightbox_wasm.js` | 27,388 | 5,664 | 5,017 |
+| `.wasm`, `wasm-opt -Os` (shipped) | 239,475 | 95,935 | 78,274 |
+| `.wasm`, `wasm-opt -Oz` (for comparison) | 238,896 | 95,986 | 78,424 |
+| glue `wa_flightbox_wasm.js` | 30,975 | 6,168 | 5,435 |
 
-<!-- module-sizes-record {"wasm_os":{"raw":221301,"gzip":88914,"brotli":72225},"wasm_oz":{"raw":220911,"gzip":89037,"brotli":72454},"glue_js":{"raw":27388,"gzip":5664,"brotli":5017}} -->
+<!-- module-sizes-record {"wasm_os":{"raw":239475,"gzip":95935,"brotli":78274},"wasm_oz":{"raw":238896,"gzip":95986,"brotli":78424},"glue_js":{"raw":30975,"gzip":6168,"brotli":5435}} -->
 
 <!-- module-sizes:end -->
 

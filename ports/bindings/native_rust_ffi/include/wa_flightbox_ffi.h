@@ -19,6 +19,10 @@
  *   while a call on it runs.
  * - A panic inside the library gives WA_FFI_STATUS_INTERNAL_ERROR, the encryptor concerned then refusing every
  *   operation with WA_FFI_STATUS_WRONG_STATE. A double panic or a failed small allocation aborts the process.
+ * - A flightbox file encryptor (wa_ffi_encryptor_create_flightbox_file) lends the bytes of the file: the label and
+ *   the head at creation, at most one chunk item per chunk call, the remaining file bytes at finalization. The library
+ *   opens no file and commits nothing; the caller writes these outputs in order and commits its destination at two
+ *   points: after the creation output, and after the finalization output.
  * - The declarations under WA_FFI_TEST_SUPPORT exist only in test builds (cargo feature test-support).
  */
 
@@ -171,10 +175,39 @@ int32_t wa_ffi_encryptor_create(const wa_ffi_profile_t *profile,
                                 char *error_location,
                                 size_t error_location_capacity);
 
+// Create a flightbox file encryptor from a profile, with the randomness and the clock of the operating system; the
+// arguments are those of `wa_ffi_encryptor_create`, `options.document_format` being `WA_FFI_DOCUMENT_FORMAT_CBOR`
+// (any other value gives `WA_FFI_STATUS_INVALID_ARGUMENT`, the default one included).
+//
+// `*file_head_out` and `*file_head_length_out` receive the first bytes of the file, its label and its head, lent
+// until the finalization or the release of the encryptor. The chunk calls then lend at most one chunk item each,
+// and `wa_ffi_encryptor_finalize_cryptainer` lends the remaining file bytes (the last chunk item, if any, and the
+// tail) and, as the cryptainer, the tail alone. The library opens no file and commits nothing: the caller writes
+// these outputs in order to its destination, and commits it (flush and sync) at two points:
+// - commit point 1: after writing the file head lent here, before giving the first chunk;
+// - commit point 2: after writing the remaining file bytes lent by finalization.
+//
+// On error `*encryptor_out` is null, the head outputs are null and 0, and the location is written as for
+// `wa_ffi_encryptor_create`.
+//
+// # Safety
+// As `wa_ffi_encryptor_create`, and both head outputs must be valid for writes.
+int32_t wa_ffi_encryptor_create_flightbox_file(const wa_ffi_profile_t *profile,
+                                               const uint8_t *metadata_cbor,
+                                               size_t metadata_cbor_length,
+                                               bool has_metadata,
+                                               wa_ffi_encryptor_options_t options,
+                                               wa_ffi_encryptor_t **encryptor_out,
+                                               const uint8_t **file_head_out,
+                                               size_t *file_head_length_out,
+                                               char *error_location,
+                                               size_t error_location_capacity);
+
 // Encrypt the next payload chunk, of any length (0 allowed). `*payload_ciphertext_out` and
 // `*payload_ciphertext_length_out` receive the payload ciphertext produced during the call (none for an inline
-// encryptor), lent until the next call on the encryptor or its release. On error they are null and 0, and the
-// encryptor refuses every further operation, except for invalid arguments, which have no other effect.
+// encryptor; for a flightbox file encryptor, at most one chunk item of the file, holding that ciphertext), lent
+// until the next call on the encryptor or its release. On error they are null and 0, and the encryptor refuses
+// every further operation, except for invalid arguments, which have no other effect.
 //
 // # Safety
 // `encryptor` must be a live encryptor handle, `chunk` valid for reads of `chunk_length` bytes, and both output
@@ -186,7 +219,9 @@ int32_t wa_ffi_encryptor_encrypt_chunk(const wa_ffi_encryptor_t *encryptor,
                                        size_t *payload_ciphertext_length_out);
 
 // Finalize the encryptor, at most once. The remaining payload ciphertext (none for an inline encryptor) and the
-// serialized cryptainer are lent until the release of the encryptor. On error all four outputs are null and 0, and
+// serialized cryptainer are lent until the release of the encryptor. For a flightbox file encryptor, the first
+// output is the remaining file bytes, the last chunk item, if any, then the tail, after which the caller commits
+// its destination (commit point 2); the cryptainer is the tail alone. On error all four outputs are null and 0, and
 // the encryptor refuses every further operation, except for invalid arguments.
 //
 // # Safety
@@ -219,6 +254,13 @@ const char *wa_ffi_document_format_cryptainer_suffix(uint32_t document_format);
 // The suffix appended to a cryptainer file name to name its offloaded payload file (`".payload"`), static.
 const char *wa_ffi_offloaded_payload_suffix(void);
 
+// The suffix of a flightbox file name (`".flightbox"`), static.
+const char *wa_ffi_flightbox_file_suffix(void);
+
+// The suffix appended to a final file name to name the file being written (`"~"`), renamed to the final name once
+// complete and committed, static.
+const char *wa_ffi_temporary_file_suffix(void);
+
 // The build information, a static JSON object: implementation, version, native library version, backend,
 // document formats, edges, and `"test_support"`.
 const char *wa_ffi_build_information(void);
@@ -240,6 +282,27 @@ int32_t wa_ffi_test_encryptor_create_deterministic(const wa_ffi_profile_t *profi
                                                    wa_ffi_encryptor_t **encryptor_out,
                                                    char *error_location,
                                                    size_t error_location_capacity);
+#endif
+
+#if defined(WA_FFI_TEST_SUPPORT)
+// `wa_ffi_encryptor_create_flightbox_file` with the deterministic generator and clock of
+// `wa_ffi_test_encryptor_create_deterministic`: the file bytes are those that the Rust test driver writes with
+// `--output-flightbox --seed seed --time start_time`.
+//
+// # Safety
+// As `wa_ffi_encryptor_create_flightbox_file`.
+int32_t wa_ffi_test_encryptor_create_flightbox_file_deterministic(const wa_ffi_profile_t *profile,
+                                                                  const uint8_t *metadata_cbor,
+                                                                  size_t metadata_cbor_length,
+                                                                  bool has_metadata,
+                                                                  wa_ffi_encryptor_options_t options,
+                                                                  uint64_t seed,
+                                                                  uint64_t start_time,
+                                                                  wa_ffi_encryptor_t **encryptor_out,
+                                                                  const uint8_t **file_head_out,
+                                                                  size_t *file_head_length_out,
+                                                                  char *error_location,
+                                                                  size_t error_location_capacity);
 #endif
 
 #if defined(WA_FFI_TEST_SUPPORT)

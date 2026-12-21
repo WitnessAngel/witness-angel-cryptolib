@@ -74,14 +74,18 @@ impl<'a> ChunkContentSink<'a> {
     }
 
     /// The result of the encryption that wrote the content, turned into an internal failure when the content was
-    /// not of the announced length.
-    pub(crate) fn check_complete(self, encryption_result: Result<()>) -> Result<()> {
+    /// not of the announced length. The error type is that of the encryption: an error of the library, or that of
+    /// a caller giving a chunk in pieces.
+    pub(crate) fn check_complete<E: From<Error>>(
+        self,
+        encryption_result: core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
         if self.has_overflowed {
-            return Err(Error::new(ErrorKind::InternalError));
+            return Err(Error::new(ErrorKind::InternalError).into());
         }
         encryption_result?;
         if self.remaining_length != 0 {
-            return Err(Error::new(ErrorKind::InternalError));
+            return Err(Error::new(ErrorKind::InternalError).into());
         }
         Ok(())
     }
@@ -161,7 +165,9 @@ mod tests {
         let mut content_sink = ChunkContentSink::new(&mut output, 4);
         content_sink.write(b"abc").unwrap();
         assert_eq!(
-            content_sink.check_complete(Ok(())).map_err(|error| error.kind()),
+            content_sink
+                .check_complete(Ok::<(), Error>(()))
+                .map_err(|error| error.kind()),
             Err(ErrorKind::InternalError)
         );
 
@@ -182,7 +188,7 @@ mod tests {
 
         let mut content_sink = ChunkContentSink::new(&mut output, 2);
         content_sink.write(b"fg").unwrap();
-        assert!(content_sink.check_complete(Ok(())).is_ok());
+        assert!(content_sink.check_complete(Ok::<(), Error>(())).is_ok());
     }
 
     #[test]

@@ -12,10 +12,16 @@
 //! Outputs are pulled: each chunk call hands the payload ciphertext produced during that call to a `deliver`
 //! closure of the edge, run under the lock. The C ABI lends these bytes until the next call; the JNI edge copies
 //! them into a new Java array. No code of a foreign language runs inside the Rust library.
+//!
+//! A flightbox file encryptor (OpenSpec change `generalize-flightbox-file-format`, design D7) returns the bytes of
+//! the file in the same way: the label and the head after its creation, at most one chunk item per chunk call, and
+//! the last chunk item and the tail at finalization, the tail alone being also the cryptainer document. Its
+//! destination is an in-memory queue whose commits do nothing: the language layer writes these outputs to its file,
+//! and commits it after the creation output and after the finalization output.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use wa_flightbox::{CryptainerEncryptor, OutputSink, PlatformHooks, SinkError};
+use wa_flightbox::{ChunkPieces, CommittingSink, CryptainerEncryptor, OutputSink, PlatformHooks, SinkError};
 use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -32,19 +38,47 @@ pub const COPIED_CHUNK_WINDOW_LENGTH: usize = 64 * 1024;
 /// for the next calls.
 pub const RETAINED_OUTPUT_CAPACITY_LIMIT: usize = 1024 * 1024;
 
-/// The payload ciphertext sink of an offloaded encryptor: the encryptor of the Rust library owns one handle of it,
-/// the binding core the other, which takes the queued bytes after each call. Payload ciphertext is not secret.
-#[derive(Clone, Debug, Default)]
-struct PayloadCiphertextQueue(Arc<Mutex<Vec<u8>>>);
+/// The layout of a cryptainer: where its payload ciphertext goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CryptainerLayout {
+    /// Stored inside the cryptainer document.
+    Inline,
+    /// Returned by the chunk calls and finalization, for a payload file apart from the cryptainer document.
+    Offloaded,
+    /// Returned with the documents as the bytes of a flightbox file: the label and the head at creation, chunk
+    /// items, then the tail at finalization. The documents are WA-CBOR.
+    FlightboxFile,
+}
 
-impl OutputSink for PayloadCiphertextQueue {
+impl CryptainerLayout {
+    /// The layout selected by the `offloaded` flag of the creations of the edges: offloaded or inline.
+    pub fn of_offloaded_flag(offloaded: bool) -> Self {
+        if offloaded { Self::Offloaded } else { Self::Inline }
+    }
+}
+
+/// The output sink of an offloaded or flightbox file encryptor: the encryptor of the Rust library owns one handle of
+/// it, the binding core the other, which takes the queued bytes after each call. Payload ciphertext and documents
+/// are not secret.
+#[derive(Clone, Debug, Default)]
+struct OutputQueue(Arc<Mutex<Vec<u8>>>);
+
+impl OutputSink for OutputQueue {
     fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
         let mut queued_bytes = self.0.lock().map_err(|_| SinkError::WriteFailure)?;
         queued_bytes.write(bytes)
     }
 }
 
-impl PayloadCiphertextQueue {
+/// The destination of a flightbox file encryptor: the commits requested by the Rust library do nothing here, the
+/// language layer committing its file after writing the creation output and the finalization output (design D7).
+impl CommittingSink for OutputQueue {
+    fn commit(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
+impl OutputQueue {
     /// Move the queued bytes into `taken_bytes`, whose previous content is discarded and whose buffer becomes the
     /// new queue: the two buffers alternate, and keep their capacity up to [`RETAINED_OUTPUT_CAPACITY_LIMIT`].
     fn take_queued_bytes(&self, taken_bytes: &mut Vec<u8>) -> Result<(), BindingError> {
@@ -67,10 +101,11 @@ impl PayloadCiphertextQueue {
 enum LibraryEncryptor {
     /// The payload ciphertext accumulates inside the cryptainer.
     Inline(CryptainerEncryptor<RustCryptoBackend>),
-    /// The payload ciphertext goes to the queue, emptied after each call.
+    /// The payload ciphertext goes to the queue, emptied after each call; for a flightbox file encryptor, the bytes
+    /// of the file go there.
     Offloaded {
-        encryptor: CryptainerEncryptor<RustCryptoBackend, PayloadCiphertextQueue>,
-        payload_ciphertext_queue: PayloadCiphertextQueue,
+        encryptor: CryptainerEncryptor<RustCryptoBackend, OutputQueue>,
+        payload_ciphertext_queue: OutputQueue,
     },
 }
 
@@ -81,6 +116,19 @@ impl LibraryEncryptor {
             Self::Offloaded { encryptor, .. } => encryptor.encrypt_chunk(chunk)?,
         }
         Ok(())
+    }
+
+    /// A chunk of `chunk_length` bytes given in pieces by `give_pieces`, with the outputs of the whole chunk: a
+    /// flightbox file encryptor writes one chunk item for it.
+    fn encrypt_chunk_in_pieces<E: From<wa_flightbox::Error>>(
+        &mut self,
+        chunk_length: usize,
+        give_pieces: impl FnOnce(&mut ChunkPieces<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Inline(encryptor) => encryptor.encrypt_chunk_in_pieces(chunk_length, give_pieces),
+            Self::Offloaded { encryptor, .. } => encryptor.encrypt_chunk_in_pieces(chunk_length, give_pieces),
+        }
     }
 
     /// Move the payload ciphertext produced so far into `taken_bytes`, cleared for an inline encryptor.
@@ -128,14 +176,29 @@ pub struct FinishedOutputs {
 }
 
 impl FinishedOutputs {
-    /// The payload ciphertext not yet returned by the chunk calls, empty for an inline encryptor.
+    /// The payload ciphertext not yet returned by the chunk calls, empty for an inline encryptor; for a flightbox
+    /// file encryptor, the remaining bytes of the file: its last chunk item, if any, and its tail.
     pub fn remaining_payload_ciphertext(&self) -> &[u8] {
         &self.remaining_payload_ciphertext
     }
 
-    /// The serialized cryptainer, in the document format chosen at creation.
+    /// The serialized cryptainer, in the document format chosen at creation; for a flightbox file encryptor, its
+    /// tail.
     pub fn cryptainer_document(&self) -> &[u8] {
         &self.cryptainer_document
+    }
+}
+
+/// An error while a copied chunk is given in pieces to the Rust library: one of the source of the chunk, or one of
+/// the library, kept apart so that the source's own error type is not required to hold the library's.
+enum CopiedChunkError<E> {
+    Source(E),
+    Library(wa_flightbox::Error),
+}
+
+impl<E> From<wa_flightbox::Error> for CopiedChunkError<E> {
+    fn from(error: wa_flightbox::Error) -> Self {
+        Self::Library(error)
     }
 }
 
@@ -143,6 +206,8 @@ struct OpenEncryptor {
     library_encryptor: LibraryEncryptor,
     /// The payload ciphertext of the last chunk call, lent to the C ABI until the next call.
     lent_payload_ciphertext: Vec<u8>,
+    /// The label and the head of a flightbox file, written at creation; empty for the other layouts.
+    flightbox_file_head: Vec<u8>,
     /// Allocated at the first copied chunk, wiped after each call, and wiped again when dropped.
     scratch_buffer: Option<Zeroizing<Box<[u8]>>>,
 }
@@ -192,17 +257,24 @@ impl OpenEncryptor {
         else {
             return Err(BindingError::new(Status::InternalError).into());
         };
-        let mut offset = 0;
-        while offset < chunk_length {
-            let window_length = chunk_length.saturating_sub(offset).min(COPIED_CHUNK_WINDOW_LENGTH);
-            let window = scratch_buffer
-                .get_mut(..window_length)
-                .ok_or(BindingError::new(Status::InternalError))?;
-            source.copy_window(offset, window)?;
-            library_encryptor.encrypt_chunk(window)?;
-            offset = offset.saturating_add(window_length);
-        }
-        Ok(())
+        // The windows are the pieces of one chunk of the library, whose outputs are those of the whole chunk
+        let result = library_encryptor.encrypt_chunk_in_pieces(chunk_length, |pieces| {
+            let mut offset = 0;
+            while offset < chunk_length {
+                let window_length = chunk_length.saturating_sub(offset).min(COPIED_CHUNK_WINDOW_LENGTH);
+                let window = scratch_buffer
+                    .get_mut(..window_length)
+                    .ok_or(wa_flightbox::Error::new(wa_flightbox::ErrorKind::InternalError))?;
+                source.copy_window(offset, window).map_err(CopiedChunkError::Source)?;
+                pieces.encrypt_piece(window)?;
+                offset = offset.saturating_add(window_length);
+            }
+            Ok(())
+        });
+        result.map_err(|error| match error {
+            CopiedChunkError::Source(error) => error,
+            CopiedChunkError::Library(error) => BindingError::from(error).into(),
+        })
     }
 }
 
@@ -252,19 +324,21 @@ impl std::fmt::Debug for Encryptor {
 
 impl Encryptor {
     /// Step 1, with the randomness and the clock of the operating system: an offloaded encryptor returns its
-    /// payload ciphertext through the chunk calls and finalization, an inline one stores it in the cryptainer.
+    /// payload ciphertext through the chunk calls and finalization, an inline one stores it in the cryptainer, and a
+    /// flightbox file encryptor returns the bytes of the file, starting with [`Self::read_flightbox_file_head`].
     ///
     /// `metadata_cbor` is the WA-CBOR encoding of the cryptainer metadata, `None` for no metadata. The encryptor
     /// keeps no reference to the profile. Errors, all before any random draw except the last ones: those of the
     /// metadata decoding, invalid argument for unknown options, invalid profile or nesting too deep for unusable
-    /// metadata, then randomness failure and those of the crypto backend.
+    /// metadata, invalid argument for a flightbox file whose document format is not WA-CBOR, then randomness failure
+    /// and those of the crypto backend.
     pub fn create(
         profile: &LoadedProfile,
         metadata_cbor: Option<&[u8]>,
         options: OptionValues,
-        offloaded: bool,
+        layout: CryptainerLayout,
     ) -> Result<Self, BindingError> {
-        Self::create_with_hooks(profile, metadata_cbor, options, offloaded, &mut OperatingSystemHooks)
+        Self::create_with_hooks(profile, metadata_cbor, options, layout, &mut OperatingSystemHooks)
     }
 
     /// [`Self::create`] with given hooks: the operating system ones, or the deterministic ones of `test-support`.
@@ -272,38 +346,56 @@ impl Encryptor {
         profile: &LoadedProfile,
         metadata_cbor: Option<&[u8]>,
         options: OptionValues,
-        offloaded: bool,
+        layout: CryptainerLayout,
         hooks: &mut dyn PlatformHooks,
     ) -> Result<Self, BindingError> {
         // The order of the Rust test driver: metadata decoding, then the options and the metadata rules
         let metadata = decode_metadata(profile, metadata_cbor)?;
         let options = options.to_encryptor_options()?;
         let device_profile = profile.device_profile();
-        let library_encryptor = if offloaded {
-            let payload_ciphertext_queue = PayloadCiphertextQueue::default();
-            let encryptor = CryptainerEncryptor::create_offloaded(
+        let mut flightbox_file_head = Vec::new();
+        let library_encryptor = match layout {
+            CryptainerLayout::Inline => LibraryEncryptor::Inline(CryptainerEncryptor::create_inline(
                 device_profile,
                 metadata.as_ref(),
                 &options,
                 hooks,
-                payload_ciphertext_queue.clone(),
-            )?;
-            LibraryEncryptor::Offloaded {
-                encryptor,
-                payload_ciphertext_queue,
+            )?),
+            CryptainerLayout::Offloaded => {
+                let payload_ciphertext_queue = OutputQueue::default();
+                let encryptor = CryptainerEncryptor::create_offloaded(
+                    device_profile,
+                    metadata.as_ref(),
+                    &options,
+                    hooks,
+                    payload_ciphertext_queue.clone(),
+                )?;
+                LibraryEncryptor::Offloaded {
+                    encryptor,
+                    payload_ciphertext_queue,
+                }
             }
-        } else {
-            LibraryEncryptor::Inline(CryptainerEncryptor::create_inline(
-                device_profile,
-                metadata.as_ref(),
-                &options,
-                hooks,
-            )?)
+            CryptainerLayout::FlightboxFile => {
+                let file_queue = OutputQueue::default();
+                let encryptor = CryptainerEncryptor::create_flightbox_file(
+                    device_profile,
+                    metadata.as_ref(),
+                    &options,
+                    hooks,
+                    file_queue.clone(),
+                )?;
+                file_queue.take_queued_bytes(&mut flightbox_file_head)?;
+                LibraryEncryptor::Offloaded {
+                    encryptor,
+                    payload_ciphertext_queue: file_queue,
+                }
+            }
         };
         Ok(Self {
             state: Mutex::new(EncryptorState::Open(Box::new(OpenEncryptor {
                 library_encryptor,
                 lent_payload_ciphertext: Vec::new(),
+                flightbox_file_head,
                 scratch_buffer: None,
             }))),
             #[cfg(feature = "test-support")]
@@ -371,6 +463,28 @@ impl Encryptor {
             library_encryptor.take_payload_ciphertext(lent_payload_ciphertext)?;
             source.deliver(lent_payload_ciphertext)
         })
+    }
+
+    /// The label and the head of a flightbox file, written at creation (design D7): the first bytes of the file,
+    /// after which the language layer commits it. `deliver` receives them, and may be called again until
+    /// finalization; its error fails the encryptor. Errors: invalid argument for an encryptor not created for a
+    /// flightbox file, wrong state once it is no longer open.
+    pub fn read_flightbox_file_head<R, E: From<BindingError>>(
+        &self,
+        deliver: impl FnOnce(&[u8]) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut state = self.lock_state()?;
+        let EncryptorState::Open(open_encryptor) = &*state else {
+            return Err(BindingError::new(Status::WrongState).into());
+        };
+        if open_encryptor.flightbox_file_head.is_empty() {
+            return Err(BindingError::new(Status::InvalidArgument).into());
+        }
+        let result = deliver(&open_encryptor.flightbox_file_head);
+        if result.is_err() {
+            *state = EncryptorState::Failed;
+        }
+        result
     }
 
     /// End of step 2 and step 3, at most once: `deliver` receives the outputs, kept until the encryptor is
@@ -471,6 +585,9 @@ mod tests {
 
     const PROFILE_SAMPLE: &str = "corpus_2026_current_01";
 
+    /// The first bytes of every flightbox file: tag 55799, then tag "WACSCBOR".
+    const FLIGHTBOX_FILE_LABEL: [u8; 12] = [0xd9, 0xd9, 0xf8, 0xda, 0x57, 0x41, 0x43, 0x53, 0x43, 0x42, 0x4f, 0x52];
+
     fn profile() -> LoadedProfile {
         LoadedProfile::load(&device_profile_sample(PROFILE_SAMPLE), LimitValues::default()).unwrap()
     }
@@ -483,8 +600,58 @@ mod tests {
     }
 
     fn deterministic_encryptor(profile: &LoadedProfile, document_format: u32, offloaded: bool) -> Encryptor {
+        let layout = CryptainerLayout::of_offloaded_flag(offloaded);
         let mut hooks = DeterministicHooks::new(7);
-        Encryptor::create_with_hooks(profile, None, options(document_format), offloaded, &mut hooks).unwrap()
+        Encryptor::create_with_hooks(profile, None, options(document_format), layout, &mut hooks).unwrap()
+    }
+
+    fn deterministic_flightbox_file_encryptor(profile: &LoadedProfile) -> Encryptor {
+        let mut hooks = DeterministicHooks::new(7);
+        let layout = CryptainerLayout::FlightboxFile;
+        Encryptor::create_with_hooks(profile, None, options(DOCUMENT_FORMAT_CBOR), layout, &mut hooks).unwrap()
+    }
+
+    /// The flightbox file written by the Rust library alone, for seed 7 and these chunks.
+    fn library_flightbox_file(chunks: &[&[u8]]) -> Vec<u8> {
+        let device_profile = wa_flightbox::DeviceProfile::load_from_cbor(
+            &device_profile_sample(PROFILE_SAMPLE),
+            &EncryptorLimits::default(),
+        )
+        .unwrap();
+        let options = EncryptorOptions {
+            document_format: DocumentFormat::Cbor,
+            ..EncryptorOptions::default()
+        };
+        let mut hooks = DeterministicHooks::new(7);
+        let mut file = Vec::new();
+        let mut encryptor = CryptainerEncryptor::<RustCryptoBackend, _>::create_flightbox_file(
+            &device_profile,
+            None,
+            &options,
+            &mut hooks,
+            &mut file,
+        )
+        .unwrap();
+        for chunk in chunks {
+            encryptor.encrypt_chunk(chunk).unwrap();
+        }
+        encryptor.finalize_cryptainer().unwrap();
+        file
+    }
+
+    /// Whether `output` is empty or exactly one CBOR byte string item with the shortest header (design D3).
+    fn is_one_chunk_item(output: &[u8]) -> bool {
+        let Some((&initial_byte, rest)) = output.split_first() else {
+            return true;
+        };
+        let (header_length, content_length) = match initial_byte {
+            0x40..=0x57 => (1, u64::from(initial_byte - 0x40)),
+            0x58 => (2, u64::from(rest[0])),
+            0x59 => (3, u64::from(u16::from_be_bytes([rest[0], rest[1]]))),
+            0x5a => (5, u64::from(u32::from_be_bytes(rest[..4].try_into().unwrap()))),
+            _ => return false,
+        };
+        output.len() as u64 == header_length + content_length
     }
 
     fn payload(length: usize) -> Vec<u8> {
@@ -862,7 +1029,8 @@ mod tests {
         let mut cryptainers = Vec::new();
         let start = system_time_now();
         for _ in 0..2 {
-            let encryptor = Encryptor::create(&profile, None, options(DOCUMENT_FORMAT_CBOR), true).unwrap();
+            let layout = CryptainerLayout::Offloaded;
+            let encryptor = Encryptor::create(&profile, None, options(DOCUMENT_FORMAT_CBOR), layout).unwrap();
             let mut payload_ciphertext = Vec::new();
             collect_chunk_output(&encryptor, b"same payload", &mut payload_ciphertext);
             let cryptainer = finish_into(&encryptor, &mut payload_ciphertext);
@@ -917,10 +1085,119 @@ mod tests {
                 Status::InvalidArgument,
             ),
         ];
-        for (metadata, options, status) in failures {
-            let error = Encryptor::create_with_hooks(&profile, metadata, options, true, &mut hooks).unwrap_err();
-            assert_eq!(error.status(), status);
+        for layout in [CryptainerLayout::Offloaded, CryptainerLayout::FlightboxFile] {
+            for (metadata, options, status) in failures {
+                let error = Encryptor::create_with_hooks(&profile, metadata, options, layout, &mut hooks).unwrap_err();
+                assert_eq!(error.status(), status);
+            }
+        }
+        // A flightbox file is WA-CBOR only (design D6), and the default document format is Extended JSON
+        for options in [options(DOCUMENT_FORMAT_EXTENDED_JSON), OptionValues::default()] {
+            let layout = CryptainerLayout::FlightboxFile;
+            let error = Encryptor::create_with_hooks(&profile, None, options, layout, &mut hooks).unwrap_err();
+            assert_eq!(error.status(), Status::InvalidArgument);
         }
         assert_eq!(hooks.random_call_count, 0);
+    }
+
+    #[test]
+    fn flightbox_file_outputs_are_the_file_of_the_library() {
+        let profile = profile();
+        let payload = payload(10_000);
+        for chunk_size in [0, 1, 15, 16, 17, 4099] {
+            let chunks: Vec<&[u8]> = if chunk_size == 0 {
+                vec![&payload[..]]
+            } else {
+                payload.chunks(chunk_size).collect()
+            };
+            for copied in [false, true] {
+                let encryptor = deterministic_flightbox_file_encryptor(&profile);
+                let mut file = encryptor
+                    .read_flightbox_file_head(|head| Ok::<_, BindingError>(head.to_vec()))
+                    .unwrap();
+                assert!(file.starts_with(&FLIGHTBOX_FILE_LABEL));
+                for chunk in &chunks {
+                    let mut chunk_output = Vec::new();
+                    if copied {
+                        let mut source = SliceSource {
+                            chunk,
+                            window_lengths: &mut Vec::new(),
+                            payload_ciphertext: &mut chunk_output,
+                            failing_offset: None,
+                        };
+                        encryptor.encrypt_copied_chunk(chunk.len(), &mut source).unwrap();
+                    } else {
+                        collect_chunk_output(&encryptor, chunk, &mut chunk_output);
+                    }
+                    assert!(is_one_chunk_item(&chunk_output), "{chunk_size} {copied}");
+                    file.extend_from_slice(&chunk_output);
+                }
+                // The head stays readable until finalization
+                assert!(
+                    file.starts_with(
+                        &encryptor
+                            .read_flightbox_file_head(|head| Ok::<_, BindingError>(head.to_vec()))
+                            .unwrap()
+                    )
+                );
+                let tail = finish_into(&encryptor, &mut file);
+                assert_eq!(file, library_flightbox_file(&chunks), "{chunk_size} {copied}");
+                // The cryptainer document is the tail, that of the offloaded cryptainer of the same seed (design D4)
+                assert!(file.ends_with(&tail));
+                assert_eq!(tail, library_outputs(DocumentFormat::Cbor, true, &payload).0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_copied_chunk_of_several_windows_gives_one_chunk_item() {
+        let profile = profile();
+        let chunk = payload(3 * COPIED_CHUNK_WINDOW_LENGTH + 5);
+        let encryptor = deterministic_flightbox_file_encryptor(&profile);
+        let mut file = encryptor
+            .read_flightbox_file_head(|head| Ok::<_, BindingError>(head.to_vec()))
+            .unwrap();
+        let mut window_lengths = Vec::new();
+        let mut chunk_output = Vec::new();
+        let mut source = SliceSource {
+            chunk: &chunk,
+            window_lengths: &mut window_lengths,
+            payload_ciphertext: &mut chunk_output,
+            failing_offset: None,
+        };
+        encryptor.encrypt_copied_chunk(chunk.len(), &mut source).unwrap();
+        assert_eq!(window_lengths.len(), 4);
+        assert!(is_one_chunk_item(&chunk_output));
+        assert!(chunk_output.len() > 3 * COPIED_CHUNK_WINDOW_LENGTH);
+        file.extend_from_slice(&chunk_output);
+        finish_into(&encryptor, &mut file);
+        assert_eq!(file, library_flightbox_file(&[&chunk]));
+    }
+
+    #[test]
+    fn the_flightbox_file_head_belongs_to_open_flightbox_file_encryptors() {
+        let profile = profile();
+        for offloaded in [false, true] {
+            let encryptor = deterministic_encryptor(&profile, DOCUMENT_FORMAT_CBOR, offloaded);
+            let error = encryptor
+                .read_flightbox_file_head(|_| Ok::<_, BindingError>(()))
+                .unwrap_err();
+            assert_eq!(error.status(), Status::InvalidArgument);
+        }
+        let encryptor = deterministic_flightbox_file_encryptor(&profile);
+        finish_into(&encryptor, &mut Vec::new());
+        let error = encryptor
+            .read_flightbox_file_head(|_| Ok::<_, BindingError>(()))
+            .unwrap_err();
+        assert_eq!(error.status(), Status::WrongState);
+
+        // A failed delivery of the head fails the encryptor
+        let encryptor = deterministic_flightbox_file_encryptor(&profile);
+        let failure = encryptor.read_flightbox_file_head(|_| Err::<(), _>(BindingError::new(Status::OutOfMemory)));
+        assert_eq!(failure.unwrap_err().status(), Status::OutOfMemory);
+        let error = encryptor
+            .encrypt_chunk_in_place(b"x", |_| Ok::<_, BindingError>(()))
+            .unwrap_err();
+        assert_eq!(error.status(), Status::WrongState);
     }
 }

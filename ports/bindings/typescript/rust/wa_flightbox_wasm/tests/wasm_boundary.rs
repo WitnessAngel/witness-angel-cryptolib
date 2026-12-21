@@ -12,15 +12,19 @@ mod common;
 use common::*;
 use js_sys::{ArrayBuffer, Uint8Array};
 use wa_flightbox::{
-    CryptainerEncryptor, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind, Map, OFFLOADED_PAYLOAD_SUFFIX,
-    Value, decode_document_from_cbor, write_document,
+    CryptainerEncryptor, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind, FLIGHTBOX_FILE_SUFFIX, Map,
+    OFFLOADED_PAYLOAD_SUFFIX, TEMPORARY_FILE_SUFFIX, Value, decode_document_from_cbor, write_document,
 };
 use wa_flightbox_backend_conformance::test_support::{DeterministicHooks, device_profile_sample, read_document};
 use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
-use wa_flightbox_wasm::encryptor::{WasmEncryptor, cryptainer_suffix, offloaded_payload_suffix};
+use wa_flightbox_wasm::encryptor::{
+    WasmEncryptor, cryptainer_suffix, flightbox_file_suffix, offloaded_payload_suffix, temporary_file_suffix,
+};
 use wa_flightbox_wasm::errors::WasmError;
 use wa_flightbox_wasm::profile::WasmProfile;
-use wa_flightbox_wasm::test_support::{create_deterministic_encryptor, deterministic_random_draws};
+use wa_flightbox_wasm::test_support::{
+    create_deterministic_encryptor, create_deterministic_flightbox_file_encryptor, deterministic_random_draws,
+};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -202,6 +206,70 @@ fn chunk_outputs_are_prefixes_of_the_library_ciphertext() {
     returned.extend_from_slice(&finished.remaining_payload_ciphertext().unwrap().to_vec());
     assert_eq!(returned, expected.payload_ciphertext);
     assert_eq!(finished.cryptainer().unwrap().to_vec(), expected.cryptainer);
+}
+
+/// Spec "Outputs of a flightbox file encryptor" (OpenSpec change `generalize-flightbox-file-format`): the head, the
+/// chunk outputs, one chunk item at most each, and the remaining file bytes are the file of the library, and the
+/// cryptainer is its tail.
+#[wasm_bindgen_test]
+fn flightbox_file_outputs_are_the_file_of_the_library() {
+    assert_eq!(flightbox_file_suffix(), FLIGHTBOX_FILE_SUFFIX);
+    assert_eq!(temporary_file_suffix(), TEMPORARY_FILE_SUFFIX);
+    let profile_name = "corpus_2026_cbor_key_ciphertexts_01";
+    // A chunk of several 64 KiB pieces, then smaller ones
+    let chunk_sizes = [200_000u32, 1, 0, 17, 4099];
+    let payload = pattern_array(chunk_sizes.iter().sum(), 11);
+    let device_profile =
+        wa_flightbox::DeviceProfile::load_from_cbor(&device_profile_sample(profile_name), &EncryptorLimits::default())
+            .unwrap();
+    let options = EncryptorOptions {
+        document_format: DocumentFormat::Cbor,
+        ..EncryptorOptions::default()
+    };
+    let mut hooks = DeterministicHooks::new(SEED);
+    hooks.unix_time_in_ten_thousandths_of_second = Some(START_TIME);
+    let mut library_file = Vec::new();
+    let mut library_encryptor = CryptainerEncryptor::<RustCryptoBackend, _>::create_flightbox_file(
+        &device_profile,
+        None,
+        &options,
+        &mut hooks,
+        &mut library_file,
+    )
+    .unwrap();
+
+    let profile = load_sample(profile_name);
+    let mut encryptor =
+        create_deterministic_flightbox_file_encryptor(&profile, &no_metadata(), 4096, SEED, START_TIME).unwrap();
+    let mut file = encryptor.flightbox_file_head().unwrap().to_vec();
+    let mut submitted = 0u32;
+    for size in chunk_sizes {
+        let chunk = payload.subarray(submitted, submitted + size);
+        submitted += size;
+        library_encryptor.encrypt_chunk(&chunk.to_vec()).unwrap();
+        let output = encryptor.encrypt_chunk(chunk.into()).unwrap().to_vec();
+        // Nothing, or one byte string whose content is the payload ciphertext of the chunk
+        if let Some(initial_byte) = output.first() {
+            assert_eq!(initial_byte >> 5, 2);
+        }
+        assert!(output.len() <= size as usize + 9);
+        file.extend_from_slice(&output);
+    }
+    let finished = encryptor.finalize_cryptainer().unwrap();
+    library_encryptor.finalize_cryptainer().unwrap();
+    file.extend_from_slice(&finished.remaining_payload_ciphertext().unwrap().to_vec());
+    assert_eq!(file, library_file);
+    let cryptainer = finished.cryptainer().unwrap().to_vec();
+    assert!(file.ends_with(&cryptainer));
+    assert_eq!(finished.document_format(), "cbor");
+    assert_eq!(kind(error_of(encryptor.flightbox_file_head())), ErrorKind::WrongState);
+    // Only flightbox file encryptors have a head
+    let mut offloaded = deterministic(&profile, "cbor", true, SEED);
+    assert_eq!(
+        kind(error_of(offloaded.flightbox_file_head())),
+        ErrorKind::InvalidArgument
+    );
+    offloaded.close();
 }
 
 #[wasm_bindgen_test]

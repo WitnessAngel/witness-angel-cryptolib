@@ -7,6 +7,10 @@
 //! point: every case, at every chunk size of the case, gives the driver's cryptainer and payload ciphertext byte for
 //! byte (tasks 3.5 and 3.7). The same runs check that no random value of 12 bytes or more drawn during the creation
 //! appears in what the encryptor returns (spec scenario "Only public data returned").
+//!
+//! The flightbox file cases (OpenSpec change `generalize-flightbox-file-format`, design D11) are replayed twice: as
+//! offloaded cases, and through `wa_ffi_test_encryptor_create_flightbox_file_deterministic`, whose outputs put end to
+//! end give the expected file of the case (spec scenario "Deterministic flightbox file").
 
 #![cfg(all(feature = "c-abi", feature = "test-support"))]
 #![allow(unsafe_code, clippy::undocumented_unsafe_blocks, missing_docs)]
@@ -16,6 +20,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use serde_json::Value as Json;
+use wa_flightbox_ffi::binding_core::encryptor::CryptainerLayout;
 use wa_flightbox_ffi::binding_core::limits_and_options::{LimitValues, OptionValues};
 use wa_flightbox_ffi::binding_core::loaded_profile::LoadedProfile;
 use wa_flightbox_ffi::binding_core::test_support::deterministic_random_draws;
@@ -80,6 +85,16 @@ struct GoldenCase {
     start_time: u64,
     cryptainer: Vec<u8>,
     payload_ciphertext: Vec<u8>,
+    /// The expected flightbox file, for a flightbox file case.
+    flightbox_file: Option<Vec<u8>>,
+}
+
+fn decode_hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2));
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("hex text"))
+        .collect()
 }
 
 impl GoldenCase {
@@ -106,6 +121,16 @@ impl GoldenCase {
             start_time: case["start_time"].as_u64().unwrap(),
             cryptainer: decode_base64(&text("cryptainer_base64")),
             payload_ciphertext: decode_base64(&text("payload_ciphertext_base64")),
+            flightbox_file: case["flightbox_file_hex"].as_str().map(decode_hex),
+        }
+    }
+
+    /// The layout of the creation that gives the outputs of the case.
+    fn layout(&self) -> CryptainerLayout {
+        if self.flightbox_file.is_some() {
+            CryptainerLayout::FlightboxFile
+        } else {
+            CryptainerLayout::of_offloaded_flag(self.offloaded)
         }
     }
 
@@ -202,6 +227,87 @@ fn replay(profile: *const WaFfiProfile, case: &GoldenCase, chunk_size: usize) ->
     (payload_ciphertext, cryptainer)
 }
 
+/// Replay a flightbox file case through the C ABI in chunks of `chunk_size` (0: the whole payload in one call): the
+/// creation output, each chunk output (each empty or one chunk item), and the remaining file bytes, end to end;
+/// with the cryptainer returned by finalization.
+fn replay_flightbox_file(profile: *const WaFfiProfile, case: &GoldenCase, chunk_size: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut location = [0 as c_char; 512];
+    let mut encryptor = null_mut();
+    let (metadata_pointer, metadata_length) = match &case.metadata_cbor {
+        Some(metadata_cbor) => (metadata_cbor.as_ptr(), metadata_cbor.len()),
+        None => (null(), 0),
+    };
+    let mut file_head = null();
+    let mut file_head_length = 0;
+    let status = unsafe {
+        wa_ffi_test_encryptor_create_flightbox_file_deterministic(
+            profile,
+            metadata_pointer,
+            metadata_length,
+            case.metadata_cbor.is_some(),
+            case.options(),
+            case.seed,
+            case.start_time,
+            &mut encryptor,
+            &mut file_head,
+            &mut file_head_length,
+            location.as_mut_ptr(),
+            location.len(),
+        )
+    };
+    assert_eq!(
+        status,
+        WA_FFI_STATUS_OK,
+        "{}: creation at {}",
+        case.name,
+        location_text(&location)
+    );
+    let mut file = unsafe { std::slice::from_raw_parts(file_head, file_head_length) }.to_vec();
+    let chunk_size = if chunk_size == 0 {
+        case.payload.len().max(1)
+    } else {
+        chunk_size
+    };
+    for chunk in case.payload.chunks(chunk_size) {
+        let mut output = null();
+        let mut output_length = 0;
+        unsafe {
+            assert_eq!(
+                wa_ffi_encryptor_encrypt_chunk(encryptor, chunk.as_ptr(), chunk.len(), &mut output, &mut output_length),
+                WA_FFI_STATUS_OK,
+                "{}",
+                case.name
+            );
+            if output_length > 0 {
+                file.extend_from_slice(std::slice::from_raw_parts(output, output_length));
+            }
+        }
+    }
+    let mut remaining = null();
+    let mut remaining_length = 0;
+    let mut cryptainer = null();
+    let mut cryptainer_length = 0;
+    let cryptainer = unsafe {
+        assert_eq!(
+            wa_ffi_encryptor_finalize_cryptainer(
+                encryptor,
+                &mut remaining,
+                &mut remaining_length,
+                &mut cryptainer,
+                &mut cryptainer_length
+            ),
+            WA_FFI_STATUS_OK,
+            "{}",
+            case.name
+        );
+        file.extend_from_slice(std::slice::from_raw_parts(remaining, remaining_length));
+        let cryptainer = std::slice::from_raw_parts(cryptainer, cryptainer_length).to_vec();
+        wa_ffi_encryptor_release(encryptor);
+        cryptainer
+    };
+    (file, cryptainer)
+}
+
 fn load_profile(case: &GoldenCase) -> *mut WaFfiProfile {
     let mut profile = null_mut();
     let status = unsafe {
@@ -221,8 +327,9 @@ fn load_profile(case: &GoldenCase) -> *mut WaFfiProfile {
 #[test]
 fn every_golden_case_is_reproduced_byte_for_byte_at_every_chunk_size() {
     let cases = golden_cases();
-    assert_eq!(cases.len(), 48);
+    assert_eq!(cases.len(), 48 + 21);
     let mut replay_count = 0;
+    let mut flightbox_file_replay_count = 0;
     for case in cases.iter().map(GoldenCase::from_json) {
         let profile = load_profile(&case);
         assert!(!case.chunk_sizes.is_empty());
@@ -239,10 +346,22 @@ fn every_golden_case_is_reproduced_byte_for_byte_at_every_chunk_size() {
                 case.name
             );
             replay_count += 1;
+            if let Some(expected_file) = &case.flightbox_file {
+                let (file, cryptainer) = replay_flightbox_file(profile, &case, chunk_size);
+                assert!(
+                    file == *expected_file,
+                    "{}, chunk size {chunk_size}: flightbox file differs",
+                    case.name
+                );
+                // The cryptainer of a flightbox file encryptor is its tail, that of the offloaded run (design D4)
+                assert!(cryptainer == case.cryptainer, "{}: tail differs", case.name);
+                flightbox_file_replay_count += 1;
+            }
         }
         unsafe { wa_ffi_profile_release(profile) };
     }
-    assert_eq!(replay_count, 48 * 5);
+    assert_eq!(replay_count, 48 * 5 + 21);
+    assert_eq!(flightbox_file_replay_count, 21);
 }
 
 #[test]
@@ -258,12 +377,18 @@ fn no_random_value_of_a_run_is_returned() {
             &loaded_profile,
             case.metadata_cbor.as_deref(),
             options,
-            case.offloaded,
+            case.layout(),
             case.seed,
             case.start_time,
         )
         .unwrap();
-        let outputs = [case.cryptainer.as_slice(), case.payload_ciphertext.as_slice()];
+        let flightbox_file = case.flightbox_file.as_deref().unwrap_or_default();
+        let outputs = [
+            case.cryptainer.as_slice(),
+            case.payload_ciphertext.as_slice(),
+            flightbox_file,
+        ];
+
         for random_value in random_draws.iter().filter(|value| value.len() >= 12) {
             // Raw, and as the base64 text of a value serialized on its own in Extended JSON
             for pattern in [random_value[..12].to_vec(), encode_base64(&random_value[..12])] {

@@ -8,7 +8,7 @@
 
 use wa_flightbox_backend_conformance::test_support::DeterministicHooks;
 
-use crate::binding_core::encryptor::Encryptor;
+use crate::binding_core::encryptor::{CryptainerLayout, Encryptor};
 use crate::binding_core::limits_and_options::OptionValues;
 use crate::binding_core::loaded_profile::LoadedProfile;
 use crate::binding_core::status::BindingError;
@@ -34,12 +34,12 @@ pub fn create_deterministic_encryptor(
     profile: &LoadedProfile,
     metadata_cbor: Option<&[u8]>,
     options: OptionValues,
-    offloaded: bool,
+    layout: CryptainerLayout,
     seed: u64,
     start_time: u64,
 ) -> Result<Encryptor, BindingError> {
     let mut hooks = deterministic_hooks(seed, start_time);
-    Encryptor::create_with_hooks(profile, metadata_cbor, options, offloaded, &mut hooks)
+    Encryptor::create_with_hooks(profile, metadata_cbor, options, layout, &mut hooks)
 }
 
 /// Every random output of at least 12 bytes that [`create_deterministic_encryptor`] draws for these arguments,
@@ -48,12 +48,12 @@ pub fn deterministic_random_draws(
     profile: &LoadedProfile,
     metadata_cbor: Option<&[u8]>,
     options: OptionValues,
-    offloaded: bool,
+    layout: CryptainerLayout,
     seed: u64,
     start_time: u64,
 ) -> Result<Vec<Vec<u8>>, BindingError> {
     let mut hooks = deterministic_hooks(seed, start_time);
     hooks.recorded_outputs = Some(Vec::new());
-    Encryptor::create_with_hooks(profile, metadata_cbor, options, offloaded, &mut hooks)?;
+    Encryptor::create_with_hooks(profile, metadata_cbor, options, layout, &mut hooks)?;
     Ok(hooks.recorded_outputs.unwrap_or_default())
 }

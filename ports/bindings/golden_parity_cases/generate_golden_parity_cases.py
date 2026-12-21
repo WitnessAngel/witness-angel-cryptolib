@@ -27,8 +27,18 @@ cases.json is a list of cases, each with:
   dictionary (the encoder sorts them);
 - document_format ("json" or "cbor"), offloaded;
 - seed, start_time (the driver's --seed and --time);
-- cryptainer_base64, payload_ciphertext_base64 (empty when inline).
+- cryptainer_base64, payload_ciphertext_base64 (empty when inline);
+- flightbox_file_hex (or null): the expected flightbox file, in hex (added by generalize-flightbox-file-format,
+  design D11).
 A binding ignores the optional fields it has no use for.
+
+The flightbox file cases (names "<profile>/cbor/flightbox_file/<metadata>/chunks_<N>" and ".../empty_payload") cover
+a payload layer of AES_CBC alone, of a stream cipher alone, and nested payload layers; chunk sizes of 1, 15, 16, 17 and
+4099 bytes, metadata, and an empty payload. Each has a single chunk size, since the bytes of a flightbox file depend on
+the chunks given (one chunk item per call). They are made by the driver's "encrypt-cryptainer --output-flightbox";
+they are also offloaded WA-CBOR cases (offloaded is true): cryptainer_base64 is the tail of the file, and
+payload_ciphertext_base64 the content of its chunks, which the driver's offloaded run with the same seed gives too
+(design D4). A binding without flightbox file output replays them as offloaded cases.
 
 Usage, from the repository root, with wacryptolib importable (PYTHONPATH=src) and the native Rust host tools built:
     python ports/bindings/golden_parity_cases/generate_golden_parity_cases.py [--driver PATH] [--output PATH]
@@ -58,6 +68,16 @@ CHUNK_SIZES = [0, 1, 16, 17, 4099]
 PAYLOAD_LENGTH = 4133
 METADATA_NAME = "ascii"
 DOCUMENT_FORMATS = ("json", "cbor")
+
+# The flightbox file cases: AES_CBC alone, a stream cipher alone, then nested payload layers
+FLIGHTBOX_PROFILE_PAYLOAD_LAYERS = (
+    ("cbor_key_ciphertexts_01_single_layer_cbor", ["AES_CBC"]),
+    ("synthetic_nested_symmetric_layers", ["CHACHA20_POLY1305"]),
+    ("synthetic_all_payload_algos", ["AES_CBC", "AES_EAX", "CHACHA20_POLY1305"]),
+)
+FLIGHTBOX_CHUNK_SIZES = (1, 15, 16, 17, 4099)
+FLIGHTBOX_METADATA_CHUNK_SIZE = 17
+FLIGHTBOX_FILE_LABEL_HEX = "d9d9f8da5741435343424f52"
 
 # Corpus profiles by their asset (generation directory, stem), then parity profiles of the interop suite by name
 CORPUS_ASSETS = (
@@ -247,9 +267,107 @@ def generate_cases(driver_path: Path) -> list:
                                 start_time=START_TIME,
                                 cryptainer_base64=encode(cryptainer_path.read_bytes()),
                                 payload_ciphertext_base64=encode(payload_path.read_bytes()) if offloaded else "",
+                                flightbox_file_hex=None,
                             )
                         )
+        for profile_name, payload_cipher_algos in FLIGHTBOX_PROFILE_PAYLOAD_LAYERS:
+            assert profile_name in profiles, profile_name
+            cryptoconf = profiles[profile_name][0]
+            assert [layer["payload_cipher_algo"] for layer in cryptoconf["payload_cipher_layers"]] == payload_cipher_algos
+            profile_path = work_dir / "profile.cbor"
+            profile_path.write_bytes(profiles[profile_name][3])
+            variants = [(None, chunk_size, payload) for chunk_size in FLIGHTBOX_CHUNK_SIZES]
+            variants.append((METADATA_NAME, FLIGHTBOX_METADATA_CHUNK_SIZE, payload))
+            variants.append((None, 0, b""))
+            for metadata_name, chunk_size, case_payload in variants:
+                cases.append(
+                    make_flightbox_file_case(
+                        driver_path,
+                        work_dir,
+                        profile_name=profile_name,
+                        profile_bytes=profiles[profile_name][3],
+                        payload=case_payload,
+                        chunk_size=chunk_size,
+                        metadata_name=metadata_name,
+                        metadata_cbor=metadata_cbor,
+                        metadata_description=metadata_description,
+                    )
+                )
     return cases
+
+
+def make_flightbox_file_case(
+    driver_path: Path,
+    work_dir: Path,
+    *,
+    profile_name,
+    profile_bytes,
+    payload,
+    chunk_size,
+    metadata_name,
+    metadata_cbor,
+    metadata_description,
+) -> dict:
+    """A flightbox file case: the file of the driver's flightbox run, and the outputs of its offloaded run with the
+    same seed, which are the tail and the chunk contents of the file (design D4)."""
+    seed = get_seed(profile_name, "cbor", "flightbox_file", metadata_name, chunk_size, len(payload))
+    input_path = work_dir / "flightbox_payload.bin"
+    input_path.write_bytes(payload)
+    profile_path = work_dir / "flightbox_profile.cbor"
+    profile_path.write_bytes(profile_bytes)
+    flightbox_path = work_dir / "case.flightbox"
+    cryptainer_path = work_dir / "case.crypt.cbor"
+    payload_path = work_dir / "case.crypt.cbor.payload"
+    for path in (flightbox_path, cryptainer_path, payload_path):
+        path.unlink(missing_ok=True)
+    common_arguments = [
+        "--profile", profile_path,
+        "--input", input_path,
+        "--format", "cbor",
+        "--chunk-size", chunk_size,
+        "--seed", seed,
+        "--time", START_TIME,
+    ]  # fmt: skip
+    if metadata_name is not None:
+        metadata_path = work_dir / "flightbox_metadata.cbor"
+        metadata_path.write_bytes(metadata_cbor)
+        common_arguments += ["--metadata", metadata_path]
+    run_driver(driver_path, ["encrypt-cryptainer", "--output-flightbox", flightbox_path, *common_arguments])
+    run_driver(
+        driver_path,
+        [
+            "encrypt-cryptainer",
+            "--output-cryptainer", cryptainer_path,
+            "--output-payload", payload_path,
+            *common_arguments,
+        ],
+    )  # fmt: skip
+    flightbox_file = flightbox_path.read_bytes()
+    tail = cryptainer_path.read_bytes()
+    assert flightbox_file.hex().startswith(FLIGHTBOX_FILE_LABEL_HEX), profile_name
+    assert flightbox_file.endswith(tail), (profile_name, chunk_size, metadata_name)
+    return dict(
+        name="%s/cbor/flightbox_file/%s/%s"
+        % (
+            profile_name,
+            metadata_name or "no_metadata",
+            "chunks_%d" % chunk_size if payload else "empty_payload",
+        ),
+        profile_cbor_base64=encode(profile_bytes),
+        payload_base64=encode(payload),
+        chunk_sizes=[chunk_size],
+        metadata_cbor_base64=None if metadata_name is None else encode(metadata_cbor),
+        metadata_name=metadata_name,
+        metadata_description=None if metadata_name is None else metadata_description,
+        document_format="cbor",
+        offloaded=True,
+        seed=seed,
+        start_time=START_TIME,
+        cryptainer_base64=encode(tail),
+        payload_ciphertext_base64=encode(payload_path.read_bytes()),
+        flightbox_file_hex=flightbox_file.hex(),
+    )
+
 
 
 def dump_cases(cases: list) -> str:

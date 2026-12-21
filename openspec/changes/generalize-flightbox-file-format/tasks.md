@@ -63,9 +63,9 @@
 
 ## 6. Native layers of the bindings and golden cases
 
-- [ ] 6.1 Add the flightbox file creation to the C ABI and the JNI edge of `wa_flightbox_ffi` (D7), and regenerate the header with the two commit points documented. Verify with `check_header_freshness.py`, `check_unsafe_code_placement.py`, the C ABI tests under Miri, and the scenarios of the `rust-flightbox-ffi` delta.
-- [ ] 6.2 Add the flightbox file creation to the WebAssembly crate and its export allowlist. Verify that the release module builds reproducibly, and that its size is recorded again in the TypeScript README.
-- [ ] 6.3 Add the flightbox cases of D11 to `ports/bindings/golden_parity_cases/`, and regenerate them with the Rust test driver. Verify with `test_golden_parity_cases_fresh.py`, and that the expected files equal those of the C test driver.
+- [x] 6.1 Add the flightbox file creation to the C ABI and the JNI edge of `wa_flightbox_ffi` (D7), and regenerate the header with the two commit points documented. Verify with `check_header_freshness.py`, `check_unsafe_code_placement.py`, the C ABI tests under Miri, and the scenarios of the `rust-flightbox-ffi` delta.
+- [x] 6.2 Add the flightbox file creation to the WebAssembly crate and its export allowlist. Verify that the release module builds reproducibly, and that its size is recorded again in the TypeScript README.
+- [x] 6.3 Add the flightbox cases of D11 to `ports/bindings/golden_parity_cases/`, and regenerate them with the Rust test driver. Verify with `test_golden_parity_cases_fresh.py`, and that the expected files equal those of the C test driver.
 
 ## 7. TypeScript binding
 

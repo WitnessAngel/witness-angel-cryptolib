@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use wa_flightbox::{CryptainerEncryptor, DeviceProfile, EncryptorLimits, EncryptorOptions, OutputSink, SinkError};
 use wa_flightbox_backend_conformance::test_support::{DeterministicHooks, device_profile_sample};
 use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
-use wa_flightbox_ffi::binding_core::encryptor::{CopiedChunkSource, Encryptor};
+use wa_flightbox_ffi::binding_core::encryptor::{CopiedChunkSource, CryptainerLayout, Encryptor};
 use wa_flightbox_ffi::binding_core::limits_and_options::{LimitValues, OptionValues};
 use wa_flightbox_ffi::binding_core::loaded_profile::LoadedProfile;
 use wa_flightbox_ffi::binding_core::status::BindingError;
@@ -81,7 +81,7 @@ fn run_library_directly(device_profile: &DeviceProfile, payload: &[u8], chunk_le
 
 fn run_in_place(profile: &LoadedProfile, payload: &[u8], chunk_length: usize) -> Duration {
     let start = Instant::now();
-    let encryptor = Encryptor::create(profile, None, OptionValues::default(), true).unwrap();
+    let encryptor = Encryptor::create(profile, None, OptionValues::default(), CryptainerLayout::Offloaded).unwrap();
     for chunk in payload.chunks(chunk_length) {
         encryptor
             .encrypt_chunk_in_place(chunk, |payload_ciphertext| {
@@ -97,7 +97,7 @@ fn run_in_place(profile: &LoadedProfile, payload: &[u8], chunk_length: usize) ->
 
 fn run_copied(profile: &LoadedProfile, payload: &[u8], chunk_length: usize) -> Duration {
     let start = Instant::now();
-    let encryptor = Encryptor::create(profile, None, OptionValues::default(), true).unwrap();
+    let encryptor = Encryptor::create(profile, None, OptionValues::default(), CryptainerLayout::Offloaded).unwrap();
     for chunk in payload.chunks(chunk_length) {
         let mut source = SliceSource {
             chunk,

@@ -101,9 +101,101 @@ def test_metadata_descriptions_encode_to_the_metadata_bytes():
 
     cases = json.loads(generate_golden_parity_cases.CASES_PATH.read_text(encoding="utf8"))
     described_cases = [case for case in cases if case["metadata_description"] is not None]
-    assert len(described_cases) == 24
+    assert len(described_cases) == 24 + 3
     for case in cases:
         assert (case["metadata_description"] is None) == (case["metadata_cbor_base64"] is None), case["name"]
     for case in described_cases:
         metadata_cbor = dump_to_cbor_bytes(_build_metadata_tree(case["metadata_description"]))
         assert generate_golden_parity_cases.encode(metadata_cbor) == case["metadata_cbor_base64"], case["name"]
+
+
+def _cbor_item_end(data: bytes, offset: int) -> int:
+    """The offset just after the CBOR data item at `offset` (definite lengths only, as WA-CBOR has)."""
+    major_type, additional_information = data[offset] >> 5, data[offset] & 0x1F
+    argument_length = {24: 1, 25: 2, 26: 4, 27: 8}.get(additional_information, 0)
+    assert additional_information < 28, "indefinite or reserved length"
+    argument = int.from_bytes(data[offset + 1 : offset + 1 + argument_length], "big") if argument_length else None
+    if argument is None:
+        argument = additional_information
+    offset += 1 + argument_length
+    if major_type in (2, 3):  # byte and text strings
+        return offset + argument
+    if major_type == 4:  # array
+        for _index in range(argument):
+            offset = _cbor_item_end(data, offset)
+        return offset
+    if major_type == 5:  # map
+        for _index in range(2 * argument):
+            offset = _cbor_item_end(data, offset)
+        return offset
+    if major_type == 6:  # tag
+        return _cbor_item_end(data, offset)
+    return offset  # integers and simple values
+
+
+def _split_chunk_items(file_bytes: bytes, offset: int) -> list:
+    """The chunk items of a flightbox file from `offset` (just after its head) up to its tail: (header, content)."""
+    items = []
+    while file_bytes[offset] >> 5 == 2:  # a byte string
+        additional_information = file_bytes[offset] & 0x1F
+        argument_length = {24: 1, 25: 2, 26: 4, 27: 8}.get(additional_information, 0)
+        header_length = 1 + argument_length
+        if argument_length:
+            content_length = int.from_bytes(file_bytes[offset + 1 : offset + header_length], "big")
+        else:
+            content_length = additional_information
+        items.append(
+            (
+                file_bytes[offset : offset + header_length],
+                file_bytes[offset + header_length : offset + header_length + content_length],
+            )
+        )
+        offset += header_length + content_length
+    return items
+
+
+def test_flightbox_file_cases_are_read_by_wacryptolib(tmp_path):
+    # Design D11: the expected files are valid, FINISHED, and consistent with the offloaded fields of their case
+    from wacryptolib.cryptainer import (
+        encode_flightbox_chunk_header,
+        read_flightbox_file,
+    )
+    from wacryptolib.utilities import FLIGHTBOX_FILE_LABEL, dump_to_cbor_bytes, load_from_cbor_bytes
+
+    cases = json.loads(generate_golden_parity_cases.CASES_PATH.read_text(encoding="utf8"))
+    flightbox_cases = [case for case in cases if case["flightbox_file_hex"] is not None]
+    assert len(flightbox_cases) == 21
+    assert {len(case["chunk_sizes"]) for case in flightbox_cases} == {1}
+    assert {case["chunk_sizes"][0] for case in flightbox_cases} == {0, 1, 15, 16, 17, 4099}
+    assert any(not case["payload_base64"] for case in flightbox_cases)
+    assert any(case["metadata_name"] for case in flightbox_cases)
+    for case in flightbox_cases:
+        assert case["document_format"] == "cbor" and case["offloaded"], case["name"]
+        file_bytes = bytes.fromhex(case["flightbox_file_hex"])
+        tail = generate_golden_parity_cases.base64.b64decode(case["cryptainer_base64"])
+        payload_ciphertext = generate_golden_parity_cases.base64.b64decode(case["payload_ciphertext_base64"])
+        filepath = tmp_path / "case.flightbox"
+        filepath.write_bytes(file_bytes)
+        content = read_flightbox_file(filepath)
+        assert content.findings == [], (case["name"], content.findings)
+        assert content.cryptainer["cryptainer_state"] == "FINISHED", case["name"]
+        assert content.payload_ciphertext == payload_ciphertext, case["name"]
+        assert file_bytes.endswith(tail), case["name"]
+        assert dump_to_cbor_bytes(load_from_cbor_bytes(tail)) == tail, case["name"]
+
+        # The label, the head, one item per chunk call holding output, then the tail
+        assert file_bytes.startswith(FLIGHTBOX_FILE_LABEL), case["name"]
+        head_end = _cbor_item_end(file_bytes, len(FLIGHTBOX_FILE_LABEL))
+        head = load_from_cbor_bytes(file_bytes[len(FLIGHTBOX_FILE_LABEL) : head_end])
+        assert head["cryptainer_state"] == "STARTED", case["name"]
+        items = _split_chunk_items(file_bytes, head_end)
+        items_end = head_end + sum(len(header) + len(item) for header, item in items)
+        assert file_bytes[items_end:] == tail, case["name"]
+        assert b"".join(item for _header, item in items) == payload_ciphertext, case["name"]
+
+        assert all(header == encode_flightbox_chunk_header(len(item)) and item for header, item in items), case["name"]
+        payload_length = len(generate_golden_parity_cases.base64.b64decode(case["payload_base64"]))
+        chunk_size = case["chunk_sizes"][0] or max(payload_length, 1)
+        call_count = max(1, -(-payload_length // chunk_size))
+        assert len(items) <= call_count + 1, case["name"]
+

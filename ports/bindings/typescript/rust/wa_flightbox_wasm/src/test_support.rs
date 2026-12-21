@@ -11,7 +11,7 @@ use wa_flightbox_backend_conformance::test_support::DeterministicHooks;
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroize;
 
-use crate::encryptor::WasmEncryptor;
+use crate::encryptor::{CryptainerLayout, WasmEncryptor};
 use crate::errors::WasmError;
 use crate::javascript_bytes::copy_to_new_javascript_array;
 use crate::metadata::WasmMetadataBuilder;
@@ -41,7 +41,27 @@ pub fn create_deterministic_encryptor(
         metadata,
         document_format,
         payload_processing_slice_size,
-        offloaded,
+        CryptainerLayout::of_offloaded_flag(offloaded),
+        &mut deterministic_hooks(seed, start_time),
+    )
+}
+
+/// A flightbox file encryptor (WA-CBOR documents) over the same deterministic generator and clock as
+/// [`create_deterministic_encryptor`], as with the drivers' `--output-flightbox`.
+#[wasm_bindgen]
+pub fn create_deterministic_flightbox_file_encryptor(
+    profile: &WasmProfile,
+    metadata: &WasmMetadataBuilder,
+    payload_processing_slice_size: u32,
+    seed: u64,
+    start_time: u64,
+) -> Result<WasmEncryptor, WasmError> {
+    WasmEncryptor::create_with_hooks(
+        profile,
+        metadata,
+        "cbor",
+        payload_processing_slice_size,
+        CryptainerLayout::FlightboxFile,
         &mut deterministic_hooks(seed, start_time),
     )
 }
@@ -65,7 +85,7 @@ pub fn deterministic_random_draws(
         metadata,
         document_format,
         payload_processing_slice_size,
-        offloaded,
+        CryptainerLayout::of_offloaded_flag(offloaded),
         &mut hooks,
     );
     let mut recorded_outputs = hooks.recorded_outputs.take().unwrap_or_default();

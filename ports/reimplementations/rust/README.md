@@ -119,6 +119,11 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
   header takes 1 byte below 24 bytes of ciphertext, 2 below 256, 3 below 64 KiB and 5 beyond, and a reader goes
   through items one by one. An AES_CBC layer holds back the bytes of an incomplete block, so a call of fewer than
   16 bytes may write nothing. Chunks of a few KiB keep the overhead under 0.1 %.
+- **Chunks given in pieces**: `encrypt_chunk_in_pieces(chunk_length, give_pieces)` encrypts a chunk of
+  `chunk_length` bytes that the closure hands over piece by piece, through `ChunkPieces::encrypt_piece()`, with the
+  outputs of `encrypt_chunk()` given the whole chunk: one chunk item in a flightbox file. The bindings use it to copy
+  a chunk from the memory of another runtime through a small buffer. Pieces longer or shorter, together, than
+  `chunk_length` give `ErrorKind::InvalidArgument`, and any error fails the encryptor.
 - **Getters**: `document_format()`, `is_offloaded()` (true for a flightbox file too) and `is_flightbox_file()` on
   an encryptor, in any state; `document_format()`, `cryptainer_suffix()` (`.crypt.json`, `.crypt.cbor` or
   `.flightbox`) and the tree `cryptainer()` on a finished cryptainer; `limits()` on a profile.

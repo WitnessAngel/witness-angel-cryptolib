@@ -17,7 +17,7 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     encrypt_payload_and_stream_cryptainer_to_filesystem, encrypt_payload_into_cryptainer, dump_cryptainer_to_filesystem, \
     is_cryptainer_cryptoconf_streamable, CryptainerEncryptionPipeline, _get_offloaded_file_path, split_cryptainer_suffix,     get_cryptainer_suffix, \
     KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
-    OperationReport, DecryptionErrorType, DecryptionErrorCriticity
+    OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format
 from wacryptolib.cryptainer._filesystem import _is_flightbox_filename
 from wacryptolib.exceptions import FlightboxFileError
 from wacryptolib.keystore import KeystorePoolBase
@@ -526,7 +526,12 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         cryptoconf = cryptoconf or self._default_cryptoconf
         if not cryptoconf:
             raise RuntimeError("Either default or file-specific cryptoconf must be provided to CryptainerStorage")
-        return ensure_validated_cryptoconf(cryptoconf)  # No-op for the default cryptoconf
+        cryptoconf = ensure_validated_cryptoconf(cryptoconf)  # No-op for the default cryptoconf
+        # In the caller's thread, and before any random draw, even for background encryptions
+        check_cryptoconf_fits_cryptainer_file_format(
+            cryptoconf, get_cryptainer_document_format(self._cryptainer_file_format)
+        )
+        return cryptoconf
 
     def _cleanup_before_new_record_encryption(self):
         """

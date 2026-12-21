@@ -991,11 +991,9 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
         )
     _check_files_are_untouched()
 
-    # A cryptainer which can't be serialized in its file format is detected before any file creation too
+    # A cryptoconf too deep for the file format is refused before any random draw or file creation too
 
-    from wacryptolib.utilities.wacbor import WaCborEncodingError
-
-    with pytest.raises(WaCborEncodingError):  # Too deep for WA-CBOR, but accepted by an encryptor without file format
+    with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
         encrypt_payload_and_stream_cryptainer_to_filesystem(
             payload=b"stuffs",
             cryptainer_filepath=tmp_path / "fresh.crypt.cbor",
@@ -6165,6 +6163,72 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront(share
         with pytest.raises(WaCborEncodingError):
             dump_to_cbor_bytes(cryptainer)
         dump_to_json_bytes(cryptainer)
+
+
+@pytest.mark.parametrize("cryptainer_file_format", ["cbor", "flightbox"])
+def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront_by_pipeline_and_storage(
+    tmp_path, cryptainer_file_format
+):
+    # CPY-7: the streaming pipeline and the storage give their target file format to the encryptor
+    too_deep_cryptoconf = _get_cryptoconf_with_nested_key_cipher_layers(31)
+    storable_cryptoconf = _get_cryptoconf_with_nested_key_cipher_layers(30)
+    suffix = {"cbor": ".crypt.cbor", "flightbox": ".flightbox"}[cryptainer_file_format]
+    keystore_pool = InMemoryKeystorePool()
+    (tmp_path / "storage").mkdir()
+    (tmp_path / "json_storage").mkdir()
+
+    with patch("wacryptolib.cryptainer._encryptor.generate_symkey") as generate_symkey_mock:
+        with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+            CryptainerEncryptionPipeline(
+                tmp_path / ("pipeline" + suffix),
+                cryptoconf=too_deep_cryptoconf,
+                cryptainer_metadata=None,
+                signature_policy=None,
+                keystore_pool=keystore_pool,
+            )
+
+        storage = CryptainerStorage(
+            tmp_path / "storage",
+            keystore_pool=keystore_pool,
+            cryptainer_file_format=cryptainer_file_format,
+            offload_payload_ciphertext=random_bool(),
+        )
+        for encrypt in (
+            lambda: storage.encrypt_file("a", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf),
+            lambda: storage.enqueue_file_for_encryption(
+                "b", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf
+            ),
+            lambda: storage.create_cryptainer_encryption_stream(
+                "c", cryptainer_metadata=None, signature_policy=None, cryptoconf=too_deep_cryptoconf
+            ),
+        ):
+            with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+                encrypt()
+        storage_with_default_cryptoconf = CryptainerStorage(
+            tmp_path / "storage",
+            keystore_pool=keystore_pool,
+            cryptainer_file_format=cryptainer_file_format,
+            default_cryptoconf=too_deep_cryptoconf,
+        )
+        with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+            storage_with_default_cryptoconf.encrypt_file("d", payload=b"abc", cryptainer_metadata=None)
+
+    assert not generate_symkey_mock.called
+    assert not keystore_pool.get_local_keyfactory().list_keypair_identifiers()
+    assert not list(tmp_path.glob("pipeline*"))
+    storage.wait_for_idle_state()
+    assert not storage.list_cryptainer_names()
+    assert not any((tmp_path / "storage").iterdir())
+
+    # The deepest cryptoconf which fits is still accepted, and gives decryptable cryptainers
+    storage.encrypt_file("e", payload=b"abc", cryptainer_metadata=None, cryptoconf=storable_cryptoconf)
+    assert storage.list_cryptainer_names(as_sorted_list=True) == [Path("e" + suffix)]
+    assert storage.decrypt_cryptainer_from_storage("e" + suffix)[0] == b"abc"
+
+    # Extended JSON storages still accept the cryptoconf, as before
+    json_storage = CryptainerStorage(tmp_path / "json_storage", keystore_pool=keystore_pool)
+    json_storage.encrypt_file("f", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf)
+    assert json_storage.decrypt_cryptainer_from_storage("f.crypt.json")[0] == b"abc"
 
 
 def test_too_deeply_nested_cryptoconf_is_a_validation_error_via_json_schema():

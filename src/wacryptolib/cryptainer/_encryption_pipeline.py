@@ -10,7 +10,8 @@ from typing import Optional
 
 from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, CryptainerEncryptor, OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, \
     dump_cryptainer_to_filesystem, logger, _get_offloaded_file_path, KEY_CIPHERTEXT_FORMAT_JSON, KEY_CIPHERTEXT_FORMATS, \
-    FLIGHTBOX_FILE_FORMAT, FlightboxFileStreamWriter, build_flightbox_head, dump_flightbox_document
+    FLIGHTBOX_FILE_FORMAT, FlightboxFileStreamWriter, build_flightbox_head, dump_flightbox_document, \
+    get_cryptainer_document_format
 from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_format
 from wacryptolib.exceptions import EncryptionError
 from wacryptolib.keystore import KeystorePoolBase
@@ -80,6 +81,10 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
             signature_policy=signature_policy,
             keystore_pool=keystore_pool,
             key_ciphertext_format=key_ciphertext_format,
+            # So that a cryptoconf too deep for the file format fails before any random draw or key generation
+            cryptainer_file_format=get_cryptainer_document_format(
+                _get_written_cryptainer_file_format(cryptainer_filepath)
+            ),
         )
 
         (

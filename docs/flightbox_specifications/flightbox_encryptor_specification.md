@@ -643,7 +643,12 @@ random draws (no partial output being written, §7.3):
 
 A failure on such a key aborts the encryption without output, like any validation error.
 
-**Nesting depth.** wacryptolib has no limit on the nesting of key cipher layers. An encryptor MAY
+**Nesting depth.** wacryptolib has no limit of its own on the nesting of key cipher layers, only the one
+of the cryptainer file format: WA-CBOR documents, hence WA-CBOR and flightbox cryptainer files, nest maps
+and arrays at most 64 levels deep, which allows 30 key cipher nesting levels (15 when each level but the
+last is a shared secret); its streaming pipeline and `CryptainerStorage` refuse deeper cryptoconfs for such
+files before any random draw (`check_cryptoconf_fits_cryptainer_file_format()`), while Extended JSON files
+have no limit. An encryptor MAY
 cap it, to bound recursion or stack use, and MUST then reject deeper cryptoconfs at validation time, with a
 dedicated error (§5.5), never fail half-way. The depth unit is the **key cipher nesting level**: the
 `key_cipher_layers` list of a payload layer is at level 1, and the list inside a symmetric key layer or a

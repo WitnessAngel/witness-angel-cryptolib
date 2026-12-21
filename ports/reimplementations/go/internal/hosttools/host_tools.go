@@ -199,14 +199,50 @@ func endsWithIgnoringASCIICase(text, suffix string) bool {
 }
 
 // BuildCryptainerPath returns the path of the cryptainer file of an output basename (encryptor specification,
-// section 9): a trailing ".crypt", ".crypt.json" or ".crypt.cbor", in any case, is replaced by the lowercase suffix
-// of the format (NormalizeCryptainerBasename); false when nothing is left to name the file.
+// section 9): a trailing ".crypt", ".crypt.json", ".crypt.cbor" or ".flightbox", in any case, is replaced by the
+// lowercase suffix of the format (NormalizeCryptainerBasename); false when nothing is left to name the file.
 func BuildCryptainerPath(basename string, format common.DocumentFormat) (string, bool) {
 	stem := NormalizeCryptainerBasename(basename)
 	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
 		return "", false
 	}
 	return stem + format.CryptainerSuffix(), true
+}
+
+// BuildFlightboxFilePath returns the path of the flightbox file of an output basename (section 3.3 of the
+// command-line specification): the normalized basename followed by ".flightbox"; false when nothing is left to name
+// the file.
+func BuildFlightboxFilePath(basename string) (string, bool) {
+	stem := NormalizeCryptainerBasename(basename)
+	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
+		return "", false
+	}
+	return stem + FlightboxFileSuffix, true
+}
+
+// FlightboxFileSuffix and TemporaryFileSuffix name a flightbox file and its temporary file.
+const (
+	FlightboxFileSuffix = ".flightbox"
+	TemporaryFileSuffix = "~"
+)
+
+// CreateFlightboxTemporaryFile creates exclusively the temporary file of a flightbox file. On POSIX systems, the
+// file which will replace an existing regular file at finalPath gets its permission bits (not its owner), as
+// OpenTemporaryOutputFile does; a symbolic link is not followed. Otherwise it gets the default permissions.
+func CreateFlightboxTemporaryFile(temporaryPath, finalPath string) (*os.File, error) {
+	permissions, isReplacing := permissionsOfReplacedFile(finalPath)
+	file, err := openOutputFileWithPermissions(temporaryPath, false, permissions)
+	if err != nil {
+		return nil, err
+	}
+	if isReplacing {
+		if err := file.Chmod(permissions); err != nil {
+			_ = file.Close()
+			_ = os.Remove(temporaryPath)
+			return nil, err
+		}
+	}
+	return file, nil
 }
 
 // BuildPayloadPath returns the path of the offloaded payload file of a cryptainer file.

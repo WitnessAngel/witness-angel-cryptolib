@@ -13,6 +13,7 @@ import (
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/core"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/encoding"
+	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/hosttools"
 )
 
 func TestPublicConstantsEqualTheInternalOnes(t *testing.T) {
@@ -20,7 +21,9 @@ func TestPublicConstantsEqualTheInternalOnes(t *testing.T) {
 		DefaultPayloadProcessingSliceSize != core.DefaultPayloadProcessingSliceSize ||
 		OffloadedPayloadSuffix != encoding.OffloadedPayloadSuffix ||
 		MaxMetadataNodeCount != encoding.MaxMetadataNodeCount ||
-		MaxSharedSecretShardCount != common.MaxSharedSecretShardCount {
+		MaxSharedSecretShardCount != common.MaxSharedSecretShardCount ||
+		FlightboxFileSuffix != core.FlightboxFileSuffix || TemporaryFileSuffix != core.TemporaryFileSuffix ||
+		core.FlightboxFileSuffix != hosttools.FlightboxFileSuffix || core.TemporaryFileSuffix != hosttools.TemporaryFileSuffix {
 		t.Fatal("a public constant differs from the internal one")
 	}
 }

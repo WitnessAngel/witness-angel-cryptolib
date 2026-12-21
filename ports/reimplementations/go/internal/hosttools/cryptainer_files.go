@@ -18,10 +18,11 @@ import (
 )
 
 // typedCryptainerSuffixes are removed from a basename by NormalizeCryptainerBasename, the first that matches.
-var typedCryptainerSuffixes = [...]string{".crypt.json", ".crypt.cbor", ".crypt"}
+var typedCryptainerSuffixes = [...]string{".crypt.json", ".crypt.cbor", ".crypt", ".flightbox"}
 
-// NormalizeCryptainerBasename returns basename without a trailing ".crypt", ".crypt.json" or ".crypt.cbor" suffix in
-// any ASCII case (only the first that matches is removed, as by the C tools).
+// NormalizeCryptainerBasename returns basename without a trailing ".crypt", ".crypt.json", ".crypt.cbor" or
+// ".flightbox" suffix in any ASCII case (only the first that matches is removed, as by the C tools), whatever the
+// format of the cryptainer.
 func NormalizeCryptainerBasename(basename string) string {
 	for _, typedSuffix := range typedCryptainerSuffixes {
 		if endsWithIgnoringASCIICase(basename, typedSuffix) {
@@ -68,6 +69,8 @@ const (
 	StepCryptainerFileCreation
 	// StepCryptainerFileWriting: the cryptainer could not be written, or its file flushed and closed.
 	StepCryptainerFileWriting
+	// StepFlightboxFileClosing: the flightbox file could not be closed (EncryptToFlightboxFile).
+	StepFlightboxFileClosing
 )
 
 // OutputFileEncryption describes an encryption into output files, for EncryptToOutputFiles.

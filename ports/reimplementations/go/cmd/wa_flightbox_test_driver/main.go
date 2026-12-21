@@ -28,6 +28,10 @@
 //	                                                          deterministic cryptainer (seeded random, clock T in
 //	                                                          1/10000 s incremented per call); offloaded when
 //	                                                          --output-payload is given; N = 0 for one chunk
+//	encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+//	                   [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+//	                                                          the same, into a flightbox file written directly,
+//	                                                          without a temporary name nor commits
 //
 // build-info prints flightbox.GetBuildInformation(): "implementation": "go", "version", "backend": "GO_CRYPTO",
 // "document_formats" and "test_support", the fields common to every implementation, then "fips140_enabled",
@@ -511,7 +515,10 @@ type encryptionArguments struct {
 	profilePath, inputPath, cryptainerPath string
 	payloadPath, metadataPath              string
 	hasPayloadPath, hasMetadataPath        bool
-	format                                 common.DocumentFormat
+	// --output-flightbox: the flightbox file, instead of the cryptainer and payload files
+	flightboxPath    string
+	hasFlightboxPath bool
+	format           common.DocumentFormat
 	// 0: one chunk
 	chunkSize, seed, time uint64
 }
@@ -519,7 +526,7 @@ type encryptionArguments struct {
 func parseEncryptionArguments(arguments []string) (*encryptionArguments, error) {
 	parsed := &encryptionArguments{format: common.FormatExtendedJSON, seed: defaultSeed,
 		time: testsupport.DefaultTime}
-	var hasProfilePath, hasInputPath, hasCryptainerPath bool
+	var hasProfilePath, hasInputPath, hasCryptainerPath, hasFormat bool
 	var err error
 	for index := 0; index+1 < len(arguments); index += 2 {
 		name, value := arguments[index], arguments[index+1]
@@ -532,10 +539,13 @@ func parseEncryptionArguments(arguments []string) (*encryptionArguments, error) 
 			parsed.cryptainerPath, hasCryptainerPath = value, true
 		case "--output-payload":
 			parsed.payloadPath, parsed.hasPayloadPath = value, true
+		case "--output-flightbox":
+			parsed.flightboxPath, parsed.hasFlightboxPath = value, true
 		case "--metadata":
 			parsed.metadataPath, parsed.hasMetadataPath = value, true
 		case "--format":
 			parsed.format, err = parseFormat(value)
+			hasFormat = true
 		case "--chunk-size":
 			parsed.chunkSize, err = parseUnsigned("chunk size", value)
 		case "--seed":
@@ -549,14 +559,36 @@ func parseEncryptionArguments(arguments []string) (*encryptionArguments, error) 
 			return nil, err
 		}
 	}
-	if len(arguments)%2 != 0 || !hasProfilePath || !hasInputPath || !hasCryptainerPath {
-		return nil, usageError("--profile, --input and --output-cryptainer are required, options taking a value")
+	const requiredOptions = "--profile, --input, and --output-cryptainer or --output-flightbox are required, " +
+		"options taking a value"
+	if parsed.hasFlightboxPath {
+		// The documents of a flightbox file are WA-CBOR (section 4.5 of the command-line specification)
+		if hasCryptainerPath || parsed.hasPayloadPath {
+			return nil, usageError("--output-flightbox excludes --output-cryptainer and --output-payload")
+		}
+		if hasFormat && parsed.format != common.FormatCBOR {
+			return nil, usageError("--output-flightbox takes the cbor format only")
+		}
+		parsed.format = common.FormatCBOR
+	} else if !hasCryptainerPath {
+		return nil, usageError(requiredOptions)
+	}
+	if len(arguments)%2 != 0 || !hasProfilePath || !hasInputPath {
+		return nil, usageError(requiredOptions)
 	}
 	return parsed, nil
 }
 
-// encryptDeterministically returns the cryptainer and, when offloaded, the payload ciphertext; the location of a
-// profile loading error is returned too, those of other errors not being reported.
+// flightboxFileBuffer is the in-memory destination of a flightbox file, whose commits do nothing.
+type flightboxFileBuffer struct {
+	bytes.Buffer
+}
+
+func (*flightboxFileBuffer) Sync() error { return nil }
+
+// encryptDeterministically returns the cryptainer and, when offloaded, the payload ciphertext, or the flightbox file
+// as the cryptainer with --output-flightbox; the location of a profile loading error is returned too, those of other
+// errors not being reported.
 func encryptDeterministically(arguments *encryptionArguments, hooks common.PlatformHooks, profileBytes,
 	metadataBytes, payload []byte) (cryptainer, payloadCiphertext []byte, profileErrorLocation string, err error) {
 	limits := common.DefaultEncryptorLimits()
@@ -573,9 +605,13 @@ func encryptDeterministically(arguments *encryptionArguments, hooks common.Platf
 		metadata = encoding.ToNative(tree)
 	}
 	var payloadSink bytes.Buffer
+	var flightboxFile flightboxFileBuffer
 	options := core.EncryptorOptions{Format: arguments.format, Metadata: metadata, Hooks: hooks}
 	if arguments.hasPayloadPath {
 		options.PayloadSink = &payloadSink
+	}
+	if arguments.hasFlightboxPath {
+		options.FlightboxFileDestination = &flightboxFile
 	}
 	encryptor, err := core.NewEncryptor(deviceProfile, options)
 	if err != nil {
@@ -601,6 +637,9 @@ func encryptDeterministically(arguments *encryptionArguments, hooks common.Platf
 	finished, err := encryptor.FinalizeCryptainer()
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if arguments.hasFlightboxPath {
+		return flightboxFile.Bytes(), nil, "", nil
 	}
 	var cryptainerBuffer bytes.Buffer
 	if _, err := finished.WriteTo(&cryptainerBuffer); err != nil {
@@ -647,7 +686,11 @@ func encryptCryptainer(arguments []string) (*jsonOutput, error) {
 		if parsed.hasPayloadPath {
 			writeError = writeFile(parsed.payloadPath, payloadCiphertext)
 		}
-		if writeError == nil {
+		switch {
+		case writeError != nil:
+		case parsed.hasFlightboxPath:
+			writeError = writeFile(parsed.flightboxPath, cryptainer)
+		default:
 			writeError = writeFile(parsed.cryptainerPath, cryptainer)
 		}
 		if writeError != nil {
@@ -693,6 +736,8 @@ const usage = `Usage: wa_flightbox_test_driver SUBCOMMAND ARGUMENTS... (byte str
   load-profile PROFILE_FILE
   encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]
                      [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+  encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+                     [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
 `
 
 var subcommands = map[string]func([]string) (*jsonOutput, error){

@@ -99,14 +99,14 @@ func ExampleEncryptToFiles() {
 	defer os.RemoveAll(directory)
 
 	recording := strings.NewReader("a recording, typically an *os.File")
-	files, err := flightbox.EncryptToFiles(profile, nil, recording, directory, "rec.mp4", true,
+	files, err := flightbox.EncryptToFiles(profile, nil, recording, directory, "rec.mp4", flightbox.OffloadedLayout,
 		flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println(filepath.Base(files.CryptainerFile), filepath.Base(files.PayloadFile))
 
-	_, err = flightbox.EncryptToFiles(profile, nil, strings.NewReader("again"), directory, "rec.mp4", true,
+	_, err = flightbox.EncryptToFiles(profile, nil, strings.NewReader("again"), directory, "rec.mp4", flightbox.OffloadedLayout,
 		flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
 	fmt.Println("second time:", errors.Is(err, fs.ErrExist))
 	// Output:

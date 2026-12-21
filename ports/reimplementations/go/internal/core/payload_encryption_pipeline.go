@@ -76,6 +76,8 @@ type payloadEncryptionPipeline struct {
 	// Intermediate ciphertexts, wiped by wipe
 	firstScratchBlock  []byte
 	secondScratchBlock []byte
+	// The output of the content of the current chunk of a flightbox file
+	chunkContent chunkContentOutput
 }
 
 // startPayloadEncryptionPipeline starts one cipher stream per payload symkey, in layer order. sliceSize must be a
@@ -147,6 +149,70 @@ func (pipeline *payloadEncryptionPipeline) encryptChunk(chunk []byte, output pay
 		chunk = chunk[len(slice):]
 	}
 	return nil
+}
+
+// chunkOutputLength is the length of the ciphertext that encryptChunk outputs for a chunk of chunkLength bytes, the
+// output of each node being the input of the next one (section 11.1 of the flightbox file format specification).
+// The whole call counts, not its slices: the output of a node over the call only depends on its state before the
+// call and on its whole input.
+func (pipeline *payloadEncryptionPipeline) chunkOutputLength(chunkLength int) (int, error) {
+	length := chunkLength
+	for nodeIndex := range pipeline.nodes {
+		var fits bool
+		if length, fits = pipeline.nodes[nodeIndex].stream.OutputLength(length); !fits {
+			return 0, common.NewError(common.ErrInvalidArgument)
+		}
+	}
+	return length, nil
+}
+
+// finalOutputLength is the length of the ciphertext that finalize outputs.
+func (pipeline *payloadEncryptionPipeline) finalOutputLength() (int, error) {
+	length := 0
+	for nodeIndex := range pipeline.nodes {
+		var fits bool
+		if length, fits = pipeline.nodes[nodeIndex].stream.FinalOutputLength(length); !fits {
+			return 0, common.NewError(common.ErrInvalidArgument)
+		}
+	}
+	return length, nil
+}
+
+// startChunkContent returns the output of the content of a chunk of announcedLength bytes, reused from call to call
+// so that steady-state writes allocate nothing.
+func (pipeline *payloadEncryptionPipeline) startChunkContent(writer *flightboxFileWriter,
+	announcedLength int) *chunkContentOutput {
+	pipeline.chunkContent = chunkContentOutput{writer: writer, remainingLength: announcedLength}
+	return &pipeline.chunkContent
+}
+
+// encryptChunkFramed is step 2 of a flightbox file: the ciphertext of the chunk goes to writer as one chunk item,
+// header first, or nothing when there is none. The slices are streamed without a buffer of the chunk size, and the
+// bytes written are checked against the length announced.
+func (pipeline *payloadEncryptionPipeline) encryptChunkFramed(chunk []byte, writer *flightboxFileWriter) error {
+	outputLength, err := pipeline.chunkOutputLength(len(chunk))
+	if err != nil {
+		return err
+	}
+	if err := writeChunkHeader(writer, outputLength); err != nil {
+		return err
+	}
+	content := pipeline.startChunkContent(writer, outputLength)
+	return content.checkComplete(pipeline.encryptChunk(chunk, content))
+}
+
+// finalizeFramed ends step 2 of a flightbox file: as finalize, the last ciphertext going to writer as one chunk
+// item.
+func (pipeline *payloadEncryptionPipeline) finalizeFramed(writer *flightboxFileWriter) error {
+	outputLength, err := pipeline.finalOutputLength()
+	if err != nil {
+		return err
+	}
+	if err := writeChunkHeader(writer, outputLength); err != nil {
+		return err
+	}
+	content := pipeline.startChunkContent(writer, outputLength)
+	return content.checkComplete(pipeline.finalize(content))
 }
 
 // finalize ends step 2: pending = b""; for node in nodes: pending = (node.encrypt(pending) if pending else b"") +

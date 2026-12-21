@@ -13,7 +13,7 @@
 #   - fuzz smoke runs of each fuzz target;
 #   - CGO_ENABLED=0 builds of the tools for every GOOS/GOARCH pair of the specification, with their sizes;
 #   - the cryptainers of the 386 test driver compared with those of the amd64 one, on every valid device profile
-#     sample, in each format, inline and offloaded;
+#     sample, in each format, inline and offloaded, and as flightbox files;
 #   - govulncheck, at a pinned version.
 # The tools of the host build are then usable by the interop tests, the list (with the Rust and C builds that
 # exist) being also written to <build root>/interop_build_dirs.txt:
@@ -246,34 +246,38 @@ EOF
     head -c 70000 /dev/urandom >"$parity_dir/payload.bin"
     comparison_count=0
     for profile_path in "$parity_dir"/profiles/*.cbor; do
-        for document_format in json cbor; do
-            for location in inline offloaded; do
-                for goarch in 386 amd64; do
-                    arguments=(encrypt-cryptainer --profile "$(native_path "$profile_path")"
-                        --input "$(native_path "$parity_dir/payload.bin")"
-                        --output-cryptainer "$(native_path "$parity_dir/$goarch.cryptainer")"
-                        --format "$document_format" --chunk-size 1000 --seed 7 --time 17000000000000)
-                    rm -f "$parity_dir/$goarch.payload"
-                    if [ "$location" = "offloaded" ]; then
-                        arguments+=(--output-payload "$(native_path "$parity_dir/$goarch.payload")")
-                    fi
-                    "$parity_dir/$goarch/wa_flightbox_test_driver$EXECUTABLE_SUFFIX" "${arguments[@]}" \
-                        >"$parity_dir/$goarch.json"
-                done
-                case_name="$(basename "$profile_path") $document_format $location"
-                if ! grep -F '"status": "WA_STATUS_OK"' "$parity_dir/amd64.json" >/dev/null; then
-                    cat "$parity_dir/amd64.json"
-                    echo "error: $case_name: no cryptainer" >&2
-                    exit 1
+        # A flightbox file holds WA-CBOR documents only
+        for parity_case in "json inline" "json offloaded" "cbor inline" "cbor offloaded" "cbor flightbox"; do
+            read -r document_format location <<< "$parity_case"
+            for goarch in 386 amd64; do
+                arguments=(encrypt-cryptainer --profile "$(native_path "$profile_path")"
+                    --input "$(native_path "$parity_dir/payload.bin")"
+                    --format "$document_format" --chunk-size 1000 --seed 7 --time 17000000000000)
+                rm -f "$parity_dir/$goarch.payload"
+                if [ "$location" = "flightbox" ]; then
+                    arguments+=(--output-flightbox "$(native_path "$parity_dir/$goarch.cryptainer")")
+                else
+                    arguments+=(--output-cryptainer "$(native_path "$parity_dir/$goarch.cryptainer")")
                 fi
-                for output_name in json cryptainer; do
-                    cmp "$parity_dir/386.$output_name" "$parity_dir/amd64.$output_name"
-                done
                 if [ "$location" = "offloaded" ]; then
-                    cmp "$parity_dir/386.payload" "$parity_dir/amd64.payload"
+                    arguments+=(--output-payload "$(native_path "$parity_dir/$goarch.payload")")
                 fi
-                comparison_count=$((comparison_count + 1))
+                "$parity_dir/$goarch/wa_flightbox_test_driver$EXECUTABLE_SUFFIX" "${arguments[@]}" \
+                    >"$parity_dir/$goarch.json"
             done
+            case_name="$(basename "$profile_path") $document_format $location"
+            if ! grep -F '"status": "WA_STATUS_OK"' "$parity_dir/amd64.json" >/dev/null; then
+                cat "$parity_dir/amd64.json"
+                echo "error: $case_name: no cryptainer" >&2
+                exit 1
+            fi
+            for output_name in json cryptainer; do
+                cmp "$parity_dir/386.$output_name" "$parity_dir/amd64.$output_name"
+            done
+            if [ "$location" = "offloaded" ]; then
+                cmp "$parity_dir/386.payload" "$parity_dir/amd64.payload"
+            fi
+            comparison_count=$((comparison_count + 1))
         done
     done
     echo "386 and amd64 drivers: identical outputs on $comparison_count cryptainers"

@@ -129,6 +129,38 @@ func (stream *SymmetricCipherStream) Encrypt(input, output []byte) (int, error) 
 	}
 }
 
+// OutputLength returns the number of bytes that Encrypt outputs for inputLength bytes in the current state: as many
+// for AES_EAX and CHACHA20_POLY1305, floor((r + n) / 16) * 16 for AES_CBC with r bytes pending; false on an overflow.
+func (stream *SymmetricCipherStream) OutputLength(inputLength int) (int, bool) {
+	if stream.algo == AESCBC {
+		return cbcWholeBlockLength(stream.cbc.pendingLength, inputLength, 0)
+	}
+	return inputLength, inputLength >= 0
+}
+
+// FinalOutputLength returns the number of bytes that Encrypt of inputLength bytes then Finish output in the current
+// state: as many for AES_EAX and CHACHA20_POLY1305, (floor((r + n) / 16) + 1) * 16 for AES_CBC with r bytes pending
+// (PKCS#7 always adds a block); false on an overflow.
+func (stream *SymmetricCipherStream) FinalOutputLength(inputLength int) (int, bool) {
+	if stream.algo == AESCBC {
+		return cbcWholeBlockLength(stream.cbc.pendingLength, inputLength, 1)
+	}
+	return inputLength, inputLength >= 0
+}
+
+// cbcWholeBlockLength is (floor((pendingLength + inputLength) / 16) + extraBlockCount) * 16, or false on an overflow.
+func cbcWholeBlockLength(pendingLength, inputLength, extraBlockCount int) (int, bool) {
+	length, fits := common.CheckedAdd(pendingLength, inputLength)
+	if !fits {
+		return 0, false
+	}
+	blockCount, fits := common.CheckedAdd(length/AESBlockSize, extraBlockCount)
+	if !fits {
+		return 0, false
+	}
+	return common.CheckedMul(blockCount, AESBlockSize)
+}
+
 // Finish ends the message: for AES-CBC, the padded final block is written to finalOutput and its length (16)
 // returned; for the AEADs, nothing is written and the tag is returned.
 func (stream *SymmetricCipherStream) Finish(finalOutput *[AESBlockSize]byte) (int, *[AEADTagSize]byte, error) {

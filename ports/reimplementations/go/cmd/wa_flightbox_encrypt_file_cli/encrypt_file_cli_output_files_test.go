@@ -41,7 +41,8 @@ func TestMain(m *testing.M) {
 }
 
 // makeOperationsFail makes fail the file operations named "replace SOURCE DESTINATION", "move-aside FILE",
-// "remove FILE" and "sync-directory FILE", by base names.
+// "remove FILE", "sync-directory FILE" and "rename SOURCE DESTINATION" (the renaming of a flightbox file without
+// --force), by base names; "appear FILE" creates FILE just before that renaming.
 func makeOperationsFail(failingOperations []string) {
 	injectedFailure := errors.New("injected failure")
 	isFailing := func(operation string, paths ...string) bool {
@@ -75,6 +76,18 @@ func makeOperationsFail(failingOperations []string) {
 			return injectedFailure
 		}
 		return originalSyncDirectoryOfFile(path)
+	}
+	originalRenameWithoutReplacement := renameWithoutReplacement
+	renameWithoutReplacement = func(sourcePath, destinationPath string) error {
+		if isFailing("rename", sourcePath, destinationPath) {
+			return injectedFailure
+		}
+		if isFailing("appear", destinationPath) { // Another process creates the file during the run
+			if err := os.WriteFile(destinationPath, []byte("other"), 0o644); err != nil {
+				return err
+			}
+		}
+		return originalRenameWithoutReplacement(sourcePath, destinationPath)
 	}
 }
 

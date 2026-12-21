@@ -50,15 +50,15 @@
 
 ## 4. Go library writer and file helper
 
-- [ ] 4.1 Add `NewFlightboxFileEncryptor`, which takes a writer that has `Sync() error`, with the framing, the size check, the document format rules and the failed state. Add the assumption check of 2.1. Verify with Go tests for the scenarios of the `go-flightbox-encryptor` delta, and with `go test -race` in WSL.
-- [ ] 4.2 Add the flightbox layout to the public file helper, following D8: the `~` file created exclusively, a sync after the head and after the tail, a rename without replacement (`unix.Renameat2` with `RENAME_NOREPLACE`, `MoveFileEx` without replacement, a `link`/`unlink` fallback), a directory sync, deletion on failure. Add `FlightboxFileName`, and make `NormalizeCryptainerBasename` strip `.flightbox`. Verify with tests of a leftover `~`, of a file appearing during the recording (`fs.ErrExist`), and of a failing source.
+- [x] 4.1 Add `NewFlightboxFileEncryptor`, which takes a writer that has `Sync() error`, with the framing, the size check, the document format rules and the failed state. Add the assumption check of 2.1. Verify with Go tests for the scenarios of the `go-flightbox-encryptor` delta, and with `go test -race` in WSL.
+- [x] 4.2 Add the flightbox layout to the public file helper, following D8: the `~` file created exclusively, a sync after the head and after the tail, a rename without replacement (`unix.Renameat2` with `RENAME_NOREPLACE`, `MoveFileEx` without replacement, a `link`/`unlink` fallback), a directory sync, deletion on failure. Add `FlightboxFileName`, and make `NormalizeCryptainerBasename` strip `.flightbox`. Verify with tests of a leftover `~`, of a file appearing during the recording (`fs.ErrExist`), and of a failing source.
 - [ ] 4.3 Document the flightbox layout in the Go README. Verify that `build_and_test_go.sh` passes, cross-builds and `govulncheck` included.
 
 ## 5. Host tools, test drivers and the interoperability suite
 
 - [ ] 5.1 Add `--format flightbox` to the C `wa_flightbox_encrypt_file_cli`, and `--output-flightbox` to `encrypt-cryptainer` of the C test driver, as sections 3 and 4.5 of the command-line specification state. Verify with the C tool tests for the scenarios of the `c-flightbox-encryptor` delta.
 - [x] 5.2 Do the same in the Rust host tools, in the native and `wasm32-wasip1` builds. Verify with the Rust tool tests, and by running the `.mjs` launchers once with `--format flightbox`.
-- [ ] 5.3 Do the same in the Go tools. Verify with the Go tool tests.
+- [x] 5.3 Do the same in the Go tools. Verify with the Go tool tests.
 - [ ] 5.4 Add the flightbox tests of D10 (checks 1 to 5) to the interoperability suite: wacryptolib's reader checks the findings, the state, the reset tail and the decryption. Verify that the suite passes against the C (Mbed TLS and wolfCrypt), Rust (native and `wasm32`) and Go builds. Also verify that it fails when the chunk length of one build is altered on purpose (for example a non-shortest header).
 
 ## 6. Native layers of the bindings and golden cases

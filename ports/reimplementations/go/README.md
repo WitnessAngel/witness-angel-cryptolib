@@ -23,6 +23,8 @@ Supported:
 - trustees `local_keyfactory`, `authenticator` and `jsonrpc_api`, with keys found in the profile;
 - cryptainers in relaxed Extended JSON or WA-CBOR, one format per cryptainer (for the cryptainer itself and for
   every structure encrypted into its key ciphertexts); both formats are always compiled;
+- flightbox files ([format specification](../../../docs/specifications/flightbox_file_format.md)): a single file
+  holding the cryptainer and its payload ciphertext, written as the payload is encrypted;
 - metadata given as native Go values, built in Go or decoded from WA-CBOR.
 
 Not supported, by design: signatures (signature confs are rejected with `ErrUnsupportedSignature`), payload
@@ -58,7 +60,7 @@ supported API: the `internal/` packages can't be imported from outside the modul
 | `internal/core` | The flightbox algorithm (§6 to §9 of the specification), with no crypto code: device profile loading, cryptoconf validation with error locations, base generation, key cipher layers, payload pipeline, finalization |
 | `internal/encoding` | The value tree, native metadata conversion, the WA-CBOR decoder of profiles, the Extended JSON and WA-CBOR writers, a constant-time base64 encoder, the secret byte buffer |
 | `internal/primitives` | The only package doing crypto: AES-CBC with PKCS#7, CMAC, EAX, streamed ChaCha20-Poly1305, OAEP-SHA-512 and its chunking, raw RSA, HPKE seal with its two KEMs, Shamir over GF(2^128), UUID0, public key constraints |
-| `internal/hosttools` | What the two commands and `flightbox.EncryptToFiles` share: the encryption of a reader into output files, file reading, exclusive and temporary output files, file naming, argument parsing |
+| `internal/hosttools` | What the two commands and `flightbox.EncryptToFiles` share: the encryption of a reader into output files or into a flightbox file, file reading, exclusive and temporary output files, the renaming without replacement, file naming, argument parsing |
 | `internal/testsupport` | The splitmix64 generator and the clock of the test drivers, and the loaders of the shared test vectors |
 | `cmd/wa_flightbox_encrypt_file_cli` | Encrypts a file, with the arguments and outputs of the C and Rust tools |
 | `cmd/wa_flightbox_test_driver` | The test driver of the interoperability tests |
@@ -123,6 +125,45 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.CryptainerSuffix()
   the hook. Messages never contain secret bytes.
 - **Panics**: none on any input. The library does not `recover()` at its boundary: a panic would be a bug.
 
+### Flightbox files
+
+`flightbox.NewFlightboxFileEncryptor(profile, metadata, destination, options)` writes a flightbox file
+([format specification](../../../docs/specifications/flightbox_file_format.md), section 11.1) to a
+`flightbox.FlightboxFileDestination`, an `io.Writer` that has `Sync() error`, such as an `*os.File`:
+
+```go
+file, err := os.OpenFile("rec.flightbox~", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // flightbox.TemporaryFileSuffix
+// ...
+encryptor, err := flightbox.NewFlightboxFileEncryptor(profile, metadata, file, flightbox.EncryptorOptions{})
+// The label and the head are written, and file.Sync() called, before it returns
+// ...
+_, err = io.Copy(encryptor, recording) // one chunk item per Write (or per read of ReadFrom), no Sync
+// ...
+_, err = encryptor.FinalizeCryptainer() // the last chunk item, the tail, then file.Sync()
+// ...
+// close the file, rename it to "rec.flightbox" (flightbox.FlightboxFileSuffix), synchronize the directory
+```
+
+- The documents of the file are WA-CBOR, as its key ciphertexts: `options.DocumentFormat` must be `FormatCBOR`, or
+  the zero value `FormatExtendedJSON`, which Go cannot tell from an unset format, and which gives WA-CBOR too; any
+  other value is `ErrInvalidArgument`. The encryptor reports `FormatCBOR` and `IsOffloaded()` (its documents carry
+  the offloaded marker), and `IsFlightboxFile()`; its finished cryptainer has `.flightbox` as `CryptainerSuffix()`,
+  and `WriteTo` writes the tail, which equals the cryptainer of an offloaded WA-CBOR encryptor of the same random
+  draws, whose payload file holds the chunks.
+- The library calls `Sync` twice: after the head, in the creation, and after the tail, in `FinalizeCryptainer`.
+  Everything in between is left to the destination: an `*os.File` hands each write to the operating system; a
+  buffered destination should flush after each chunk call, and may sync more often.
+- Each `Write` of a non-empty ciphertext writes one chunk item, of 1 to 9 header bytes before its content: tiny
+  writes inflate the file, so buffer the payload when it comes in small packets (a network stream). `ReadFrom`
+  writes one chunk item per read that returns bytes, its reads being of `PayloadProcessingSliceSize` bytes at most.
+- A head or a tail above 16 MiB (`MaximumFlightboxDocumentSize` in the specification), such as one carrying huge
+  metadata, is refused with `ErrInvalidProfile` before anything is written. A failing write or `Sync`, or a short
+  write, is `ErrSinkWriteFailure` (wrapping the error of the destination), and leaves the encryptor failed: nothing
+  more is written. `Close` writes nothing either, so a file closed before `FinalizeCryptainer` has no tail; wacryptolib
+  reads it as an unfinished recording, under its `~` name.
+- The file is the caller's: the library creates, renames and deletes nothing. `EncryptToFiles` with
+  `FlightboxFileLayout` does all of it, as the encrypt-file tool does with `--format flightbox`.
+
 ### Helpers
 
 The [`Example` functions](flightbox/example_test.go) show them too:
@@ -130,19 +171,26 @@ The [`Example` functions](flightbox/example_test.go) show them too:
 - `flightbox.EncryptPayloadInOneCall(profile, metadata, payload, options)` returns the document of an inline
   cryptainer for a payload already in memory: the bytes of `NewInlineEncryptor`, one `Write`, `FinalizeCryptainer`
   and `WriteTo`.
-- `flightbox.EncryptToFiles(profile, metadata, source, directory, basename, offloaded, options)` encrypts an
-  `io.Reader` into the file `directory/CryptainerFileName(basename, format)`, and when offloaded into its payload
-  file, the same name with ".payload" appended. It returns their paths in an `EncryptedFiles`. It never overwrites a
-  file: an existing output is refused before anything is created, with an error matching `fs.ErrExist` (and
+- `flightbox.EncryptToFiles(profile, metadata, source, directory, basename, layout, options)` encrypts an
+  `io.Reader` into files of `directory`, with a `flightbox.CryptainerLayout`: `InlineLayout` writes the file
+  `CryptainerFileName(basename, format)`; `OffloadedLayout` writes it and its payload file, the same name with
+  ".payload" appended; `FlightboxFileLayout` writes the flightbox file `FlightboxFileName(basename)`. It returns
+  their paths in an `EncryptedFiles`. It never overwrites a file: an existing output (for a flightbox file, its
+  `~` temporary file too) is refused before anything is created, with an error matching `fs.ErrExist` (and
   `ErrSinkWriteFailure`), and the files are created exclusively. The payload file is created once the encryptor
   exists and written first, the cryptainer file last, each one flushed to its storage device, then the directory
-  is synchronized (POSIX systems). On any failure, the files it created are deleted. A basename that is not a
-  plain file name gives `ErrInvalidArgument` at the location `basename`; the errors of the source are returned as
-  they are.
-- `flightbox.NormalizeCryptainerBasename(name)` removes one trailing `.crypt.json`, `.crypt.cbor` or `.crypt`,
-  in any ASCII case (`Clip.CRYPT.JSON` gives `Clip`), and `flightbox.CryptainerFileName(basename, format)`
-  normalizes then appends the suffix of the format (`CryptainerFileName("Clip", flightbox.FormatCBOR)` gives
-  `Clip.crypt.cbor`).
+  is synchronized (POSIX systems). A flightbox file is written under its name followed by `~`, created at the first
+  write of the encryptor, flushed to its storage device after the head and after the tail, then renamed to its name
+  without replacing a file that another process created meanwhile (`renameat2()` with `RENAME_NOREPLACE` on Linux,
+  `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` without `MOVEFILE_REPLACE_EXISTING` on
+  Windows, `link()` then `unlink()` elsewhere and as a fallback; on a file system without hard links, a check then a
+  rename, which leaves a race), and the directory is synchronized. On any failure, the files it created are deleted,
+  `~` included. A basename that is not a plain file name gives `ErrInvalidArgument` at the location `basename`;
+  the errors of the source are returned as they are.
+- `flightbox.NormalizeCryptainerBasename(name)` removes one trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or
+  `.flightbox`, in any ASCII case (`Clip.CRYPT.JSON` gives `Clip`), and `flightbox.CryptainerFileName(basename,
+  format)` normalizes then appends the suffix of the format (`CryptainerFileName("Clip", flightbox.FormatCBOR)`
+  gives `Clip.crypt.cbor`); `flightbox.FlightboxFileName(basename)` normalizes then appends `.flightbox`.
 - `flightbox.Version` is the library version, and `flightbox.GetBuildInformation()` returns a `BuildInformation`
   whose JSON keys are those of every implementation, `implementation` ("go"), `version`, `backend` ("GO_CRYPTO"),
   `document_formats` (`["json", "cbor"]`) and `test_support` (false), followed by `fips140_enabled`,
@@ -302,7 +350,7 @@ the build graph may only contain the modules of [`dependency_allowlist.txt`](dep
 | Module | Version | Licence | Use |
 |---|---|---|---|
 | `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause | `chacha20` and `poly1305`, composed into a streamed ChaCha20-Poly1305 (the standard library does not export one) |
-| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto`; `windows.MoveFileEx` for the write-through renaming of the encrypt-file tool on Windows |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto`; `windows.MoveFileEx` for the write-through renaming of the encrypt-file tool on Windows; `unix.Renameat2` (Linux) and `unix.RenamexNp` (Apple systems), and `windows.MoveFileEx`, for the renaming of flightbox files without replacement |
 | `filippo.io/bigmod` | v0.1.0 | BSD-3-Clause | Constant-time modular exponentiation for the raw RSA operation, a re-export of the standard library's internal `bigmod` |
 
 `go.sum` is committed; build with `GOFLAGS=-mod=readonly` and `GOTOOLCHAIN=local`.
@@ -327,6 +375,10 @@ Same input, same cryptainers, same validation rules and error names. What differ
   `MaxMetadataNodeCount` nodes (see above); memory comes from the Go runtime. The C and Rust libraries have no
   node count: they accept larger metadata as long as their memory lasts.
 - The lifecycle is checked at run time (`ErrWrongState`), not at compile time as in Rust.
+- A flightbox file encryptor accepts the zero `DocumentFormat`, `FormatExtendedJSON`, as the default (Go has no
+  "build default" format value), where C and Rust refuse an explicit Extended JSON with an invalid-argument error;
+  both give WA-CBOR documents. Its destination is a named interface, `FlightboxFileDestination`, rather than the
+  sinks with a `commit` of C and Rust.
 - `GODEBUG=fips140=only` refuses cryptainer creation (`ErrUnsupportedFeature`).
 - Sealing directly to an all-zero X25519 public key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, as in Rust, where
   the C library with Mbed TLS gives `WA_STATUS_CRYPTO_BACKEND_FAILURE`. Profiles cannot carry such keys.
@@ -369,7 +421,26 @@ build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor re
 # -> recording.bin.crypt.cbor and recording.bin.crypt.cbor.payload
 ```
 
-It handles its output files as the C tool of the same name does:
+With `--format flightbox` (in any letter case), it writes `recording.bin.flightbox` alone, through
+`recording.bin.flightbox~` (section 3 of the
+[command-line specification](../../../docs/flightbox_specifications/flightbox_cli_specification.md)):
+
+```sh
+build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightbox recording.bin
+# -> recording.bin.flightbox
+```
+
+- Both names are outputs: without `--force`, an existing flightbox file, then an existing `~` file, are refused.
+  With `--force`, a leftover `~` file is deleted (a symbolic link itself, not its target) at the first write of the
+  library, so that a creation refused by the library neither creates nor deletes a file.
+- The `~` file is created exclusively, flushed to its storage device at the two commits the library asks for, and
+  handed to the operating system after each chunk. Once closed, it is renamed without replacing a flightbox file
+  that appeared during the run (as `EncryptToFiles` does), or, with `--force`, over the existing one, whose
+  permission bits it gets on POSIX systems (a read-only one is refused on Windows). The directory is then
+  synchronized; a failure there keeps the file. On any other failure, the `~` file is deleted.
+- `--bundle` has no effect, and a `<flightbox file>.payload` next to it is neither refused nor deleted.
+
+For the other formats, it handles its output files as the C tool of the same name does:
 
 - Existing outputs are refused without `--force`, and an output that is one of the input files always is. With
   `--bundle`, an existing `<cryptainer file>.payload`, which would pass for the payload of the new cryptainer, is

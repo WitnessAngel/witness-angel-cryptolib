@@ -18,13 +18,22 @@
 // that is not usable as metadata, such as an array ("cryptainer creation failed"). The encryption into the output
 // files is that of flightbox.EncryptToFiles (hosttools.EncryptToOutputFiles), with output files of its own for
 // --force and the messages of the C tool at each step.
+//
+// With --format flightbox, the output is a flightbox file (docs/specifications/flightbox_file_format.md), which the
+// library writes as it encrypts, into "<flightbox file>~": created by the first write of the library, flushed to the
+// storage device at each commit it asks for, and renamed to the flightbox file once finished (section 3 of
+// docs/flightbox_specifications/flightbox_cli_specification.md). Without --force, the renaming never replaces a file
+// (hosttools.RenameWithoutReplacement); with --force, it replaces the flightbox file, after a leftover temporary file
+// was deleted at the first write.
 package main
 
 import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/flightbox"
@@ -46,10 +55,13 @@ type cliArguments struct {
 	// "": the input path
 	outputBasename    string
 	hasOutputBasename bool
-	format            flightbox.DocumentFormat
-	isBundle          bool
-	isForced          bool
-	chunkSize         int
+	// FormatCBOR for a flightbox file
+	format flightbox.DocumentFormat
+	// --format flightbox
+	isFlightboxFile bool
+	isBundle        bool
+	isForced        bool
+	chunkSize       int
 }
 
 type parsingOutcome int
@@ -68,18 +80,24 @@ Encrypt INPUT_FILE (or '-' for stdin) into a cryptainer, with a WA-CBOR device p
 Options:
   -p, --profile FILE          device profile (WA-CBOR), required
   -o, --output-basename NAME  basename of the output files (default: INPUT_FILE); a trailing
-                              .crypt, .crypt.json or .crypt.cbor suffix, in any case, is stripped
+                              .crypt, .crypt.json, .crypt.cbor or .flightbox suffix, in any case, is
+                              stripped
   -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)
-  --format json|cbor          cryptainer format, also used for its key ciphertexts (default: %s)
+  --format json|cbor|flightbox
+                              cryptainer format, also used for its key ciphertexts (default: %s);
+                              flightbox writes a single <basename>.flightbox file, in WA-CBOR, through
+                              <basename>.flightbox~, which must not exist either
   --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded
-                              into <cryptainer file>.payload, which must not exist with --bundle)
+                              into <cryptainer file>.payload, which must not exist with --bundle); no
+                              effect with --format flightbox
   --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: %d)
   --force                     replace existing output files, once the new ones are complete (with
                               --bundle, delete an existing <cryptainer file>.payload)
   -h, --help                  show this help
 
 Formats of this build: %s
-`, hosttools.DocumentFormatNames[0], defaultChunkSize, strings.Join(hosttools.DocumentFormatNames, " "))
+`, hosttools.DocumentFormatNames[0], defaultChunkSize, strings.Join(append(slices.Clone(hosttools.DocumentFormatNames),
+		"flightbox"), " "))
 }
 
 func printError(format string, arguments ...any) {
@@ -92,6 +110,8 @@ var (
 	moveFileAside       = hosttools.MoveFileAside
 	removeFile          = hosttools.RemoveFile
 	syncDirectoryOfFile = hosttools.SyncDirectoryOfFile
+	// The renaming of a flightbox file without --force
+	renameWithoutReplacement = hosttools.RenameWithoutReplacement
 )
 
 // parseChunkSize accepts digits only, from 1 to 1 GiB.
@@ -130,12 +150,16 @@ func parseCommandLine(commandLine []string) (*cliArguments, parsingOutcome) {
 			case "-m", "--metadata":
 				arguments.metadataPath, arguments.hasMetadataPath = value, true
 			case "--format":
+				if strings.EqualFold(value, "flightbox") {
+					arguments.format, arguments.isFlightboxFile = flightbox.FormatCBOR, true
+					break
+				}
 				format, ok := hosttools.ParseDocumentFormat(value)
 				if !ok {
-					printError("unknown format %s (json or cbor)", value)
+					printError("unknown format %s (json, cbor or flightbox)", value)
 					return nil, usageErrorFound
 				}
-				arguments.format = format
+				arguments.format, arguments.isFlightboxFile = format, false
 			default:
 				chunkSize, ok := parseChunkSize(value)
 				if !ok {
@@ -439,53 +463,170 @@ func checkOutputIsNotAnInput(arguments *cliArguments, outputPath string) bool {
 	return true
 }
 
-// run does everything after the parsing of the command line, and reports whether it succeeded.
-func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
-	limits := flightbox.DefaultEncryptorLimits()
-
-	// Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
-	// --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it
-	// would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force.
-	for _, path := range []string{cryptainerOutput.finalPath, payloadPath} {
+// checkOutputs refuses output paths that are input files, then, without --force, existing ones (as isTaken tells),
+// in the order given.
+func checkOutputs(arguments *cliArguments, paths []string, isTaken func(path string) bool) bool {
+	for _, path := range paths {
 		if !checkOutputIsNotAnInput(arguments, path) {
 			return false
 		}
 	}
 	if !arguments.isForced {
-		for _, path := range []string{cryptainerOutput.finalPath, payloadPath} {
-			if hosttools.FileExists(path) {
+		for _, path := range paths {
+			if isTaken(path) {
 				printError("%s already exists (use --force to overwrite it)", path)
 				return false
 			}
 		}
 	}
+	return true
+}
 
-	// Profile and metadata
+// loadProfileAndMetadata reads and loads the profile, then reads and decodes the metadata file if any.
+func loadProfileAndMetadata(arguments *cliArguments) (*flightbox.DeviceProfile, any, bool) {
+	limits := flightbox.DefaultEncryptorLimits()
 	profileBytes, err := hosttools.ReadFile(arguments.profilePath)
 	if err != nil {
 		printError("cannot read the profile %s", arguments.profilePath)
-		return false
+		return nil, nil, false
 	}
 	profile, err := flightbox.LoadDeviceProfile(profileBytes, limits)
 	if err != nil {
 		printStatusError("invalid device profile", err, true)
-		return false
+		return nil, nil, false
 	}
 	var metadata any
 	if arguments.hasMetadataPath {
 		metadataBytes, err := hosttools.ReadFile(arguments.metadataPath)
 		if err != nil {
 			printError("cannot read the metadata %s", arguments.metadataPath)
-			return false
+			return nil, nil, false
 		}
 		tree, err := encoding.DecodeWACBORSubprofileDocument(metadataBytes, limits.MaxCBORNestingDepth())
 		if err != nil {
 			printStatusError("invalid metadata", err, false)
-			return false
+			return nil, nil, false
 		}
 		metadata = encoding.ToNative(tree)
 	}
+	return profile, metadata, true
+}
+
+// run does everything after the parsing of the command line, and reports whether it succeeded.
+func run(arguments *cliArguments, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
+	// Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
+	// --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it
+	// would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force.
+	if !checkOutputs(arguments, []string{cryptainerOutput.finalPath, payloadPath}, hosttools.FileExists) {
+		return false
+	}
+	profile, metadata, ok := loadProfileAndMetadata(arguments)
+	if !ok {
+		return false
+	}
 	return encrypt(arguments, profile, metadata, cryptainerOutput, payloadOutput, payloadPath)
+}
+
+// pathIsTaken reports whether something is at path, a dangling symbolic link included.
+func pathIsTaken(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// newFlightboxFileOutput returns the output of the temporary file of a flightbox file, created at the first write
+// of the library, exclusively: with --force, a leftover temporary file is deleted first (a symbolic link itself,
+// not its target), and the new one gets the permission bits of the regular file it will replace (POSIX systems).
+func newFlightboxFileOutput(finalPath string, isForced bool) *hosttools.FlightboxFileOutput {
+	return hosttools.NewFlightboxFileOutput(finalPath+flightbox.TemporaryFileSuffix,
+		func(temporaryPath string) (*os.File, error) {
+			if !isForced {
+				return hosttools.OpenOutputFile(temporaryPath, false)
+			}
+			if pathIsTaken(temporaryPath) {
+				if err := os.Remove(temporaryPath); err != nil {
+					return nil, err
+				}
+			}
+			return hosttools.CreateFlightboxTemporaryFile(temporaryPath, finalPath)
+		})
+}
+
+// renameFlightboxFile renames the closed temporary file to the flightbox file, replacing it only with --force;
+// whether it succeeded, the error being reported.
+func renameFlightboxFile(temporaryPath, finalPath string, isForced bool) bool {
+	if !isForced {
+		err := renameWithoutReplacement(temporaryPath, finalPath)
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, fs.ErrExist):
+			printError("%s already exists (use --force to overwrite it)", finalPath)
+		default:
+			printError("cannot rename %s to %s", temporaryPath, finalPath)
+		}
+		return false
+	}
+	// Section 3.6, step 3, for a replaced regular file
+	if hosttools.FileIsReadOnly(finalPath) {
+		printError("cannot replace %s (read-only file)", finalPath)
+		return false
+	}
+	if replaceFile(temporaryPath, finalPath) != nil {
+		printError("cannot replace %s", finalPath)
+		return false
+	}
+	return true
+}
+
+// runFlightboxFile does everything after the parsing of the command line with --format flightbox, and reports
+// whether it succeeded, and whether the temporary file was renamed; if not, it is the caller's to delete.
+func runFlightboxFile(arguments *cliArguments, output *hosttools.FlightboxFileOutput,
+	finalPath string) (isSuccessful, isRenamed bool) {
+	if !checkOutputs(arguments, []string{finalPath, output.Path()}, pathIsTaken) {
+		return false, false
+	}
+	profile, metadata, ok := loadProfileAndMetadata(arguments)
+	if !ok {
+		return false, false
+	}
+	input := io.Reader(os.Stdin)
+	if arguments.inputPath != "-" {
+		file, err := os.Open(arguments.inputPath)
+		if err != nil {
+			printError("cannot open the input file %s", arguments.inputPath)
+			return false, false
+		}
+		defer file.Close()
+		input = file
+	}
+	options := flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR}
+	step, err := hosttools.EncryptToFlightboxFile(input, make([]byte, arguments.chunkSize),
+		func(destination *hosttools.FlightboxFileOutput) (*flightbox.Encryptor, error) {
+			return flightbox.NewFlightboxFileEncryptor(profile, metadata, destination, options)
+		}, output)
+	switch step {
+	case hosttools.NoFailedStep:
+	case hosttools.StepEncryptorCreation:
+		printStatusError("cryptainer creation failed", err, false)
+	case hosttools.StepSourceReading:
+		printError("cannot read the input file %s", arguments.inputPath)
+	case hosttools.StepPayloadEncryption:
+		printStatusError("payload encryption failed", err, false)
+	case hosttools.StepFinalization:
+		printStatusError("finalization failed", err, false)
+	default: // StepFlightboxFileClosing
+		printError("cannot write %s", output.Path())
+	}
+	if step != hosttools.NoFailedStep || !renameFlightboxFile(output.Path(), finalPath, arguments.isForced) {
+		return false, false
+	}
+	// The renaming is with the directory; the flightbox file is kept if it cannot be synchronized
+	if syncDirectoryOfFile(finalPath) != nil {
+		printError("cannot synchronize the directory of %s", finalPath)
+		return false, true
+	}
+	fmt.Println(finalPath)
+	return true, true
 }
 
 func main() {
@@ -507,6 +648,24 @@ func main() {
 	basename := arguments.inputPath
 	if arguments.hasOutputBasename {
 		basename = arguments.outputBasename
+	}
+	if arguments.isFlightboxFile {
+		flightboxFilePath, ok := hosttools.BuildFlightboxFilePath(basename)
+		if !ok {
+			printError("invalid output basename")
+			os.Exit(exitFailure)
+		}
+		output := newFlightboxFileOutput(flightboxFilePath, arguments.isForced)
+		isSuccessful, isRenamed := runFlightboxFile(arguments, output, flightboxFilePath)
+		// On failure, delete the temporary file if this run created it and did not rename it
+		if !isSuccessful {
+			output.Abandon()
+			if output.IsCreated() && !isRenamed {
+				_ = os.Remove(output.Path())
+			}
+			os.Exit(exitFailure)
+		}
+		return
 	}
 	cryptainerPath, ok := hosttools.BuildCryptainerPath(basename, arguments.format)
 	if !ok {

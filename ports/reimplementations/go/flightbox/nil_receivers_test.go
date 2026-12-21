@@ -33,7 +33,8 @@ func TestNilAndZeroValuesDoNotPanic(t *testing.T) {
 			!errors.Is(err, flightbox.ErrWrongState) {
 			t.Errorf("%s encryptor: FinalizeCryptainer: %v", name, err)
 		}
-		if encryptor.DocumentFormat() != flightbox.FormatExtendedJSON || encryptor.IsOffloaded() {
+		if encryptor.DocumentFormat() != flightbox.FormatExtendedJSON || encryptor.IsOffloaded() ||
+			encryptor.IsFlightboxFile() {
 			t.Errorf("%s encryptor: getters", name)
 		}
 		if err := encryptor.Close(); err != nil {

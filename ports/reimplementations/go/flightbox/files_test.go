@@ -5,8 +5,8 @@
 package flightbox_test
 
 // The file helpers (capability flightbox-encryptor-api, requirements "File helpers", "File helpers refuse to
-// overwrite" and "Basename helpers"): file names, the bytes of the streaming calls, existing files left unchanged,
-// and no file left behind by a failure.
+// overwrite" and "Basename helpers", and capability go-flightbox-encryptor, requirement "Go flightbox file helper"):
+// file names, the bytes of the streaming calls, existing files left unchanged, and no file left behind by a failure.
 
 import (
 	"bytes"
@@ -44,14 +44,24 @@ func TestBasenameHelpers(t *testing.T) {
 		{"Clip.crypt.crypt", flightbox.FormatCBOR, "Clip.crypt.crypt.cbor"},
 		{"Clip.payload", flightbox.FormatCBOR, "Clip.payload.crypt.cbor"},
 		{"日本.crypt", flightbox.FormatCBOR, "日本.crypt.cbor"},
+		{"Clip.FLIGHTBOX", flightbox.FormatCBOR, "Clip.crypt.cbor"},
 	} {
 		if got := flightbox.CryptainerFileName(fileName.basename, fileName.format); got != fileName.expected {
 			t.Errorf("%q %v: %q", fileName.basename, fileName.format, got)
 		}
 	}
 	if flightbox.NormalizeCryptainerBasename("Clip.crypt.crypt") != "Clip.crypt" ||
-		flightbox.NormalizeCryptainerBasename(".crypt") != "" {
+		flightbox.NormalizeCryptainerBasename(".crypt") != "" ||
+		flightbox.NormalizeCryptainerBasename(".flightbox") != "" {
 		t.Fatal("one suffix only")
+	}
+	// The flightbox file suffix is stripped too, in any case, and FlightboxFileName appends it
+	for basename, expected := range map[string]string{"Clip": "Clip.flightbox", "Clip.FlightBox": "Clip.flightbox",
+		"Clip.crypt.CBOR": "Clip.flightbox", "Clip.mp4": "Clip.mp4.flightbox",
+		"Clip.flightbox.flightbox": "Clip.flightbox.flightbox", "Clip.flightbox~": "Clip.flightbox~.flightbox"} {
+		if got := flightbox.FlightboxFileName(basename); got != expected {
+			t.Errorf("FlightboxFileName(%q): %q", basename, got)
+		}
 	}
 }
 
@@ -88,21 +98,22 @@ func TestEncryptToFilesWritesTheFilesOfTheStreamingCalls(t *testing.T) {
 	payload := bytes.Repeat([]byte("a recording "), 20000) // Beyond the size of the reads
 	metadata := map[string]any{"device_id": "fb-07"}
 	for _, variant := range []struct {
-		format    flightbox.DocumentFormat
-		offloaded bool
-		files     []string
+		format flightbox.DocumentFormat
+		layout flightbox.CryptainerLayout
+		files  []string
 	}{
-		{flightbox.FormatCBOR, true, []string{"clip.crypt.cbor", "clip.crypt.cbor.payload"}},
-		{flightbox.FormatExtendedJSON, false, []string{"clip.crypt.json"}},
+		{flightbox.FormatCBOR, flightbox.OffloadedLayout, []string{"clip.crypt.cbor", "clip.crypt.cbor.payload"}},
+		{flightbox.FormatExtendedJSON, flightbox.InlineLayout, []string{"clip.crypt.json"}},
 	} {
 		directory := t.TempDir()
 		files, err := flightbox.EncryptToFiles(profile, metadata, bytes.NewReader(payload), directory, "clip.CRYPT",
-			variant.offloaded, deterministicOptions(variant.format))
+			variant.layout, deterministicOptions(variant.format))
 		if err != nil {
 			t.Fatal(err)
 		}
+		offloaded := variant.layout == flightbox.OffloadedLayout
 		expectedPayloadFile := ""
-		if variant.offloaded {
+		if offloaded {
 			expectedPayloadFile = filepath.Join(directory, variant.files[1])
 		}
 		if files != (flightbox.EncryptedFiles{CryptainerFile: filepath.Join(directory, variant.files[0]),
@@ -115,7 +126,7 @@ func TestEncryptToFilesWritesTheFilesOfTheStreamingCalls(t *testing.T) {
 
 		var payloadCiphertext, cryptainer bytes.Buffer
 		var encryptor *flightbox.Encryptor
-		if variant.offloaded {
+		if offloaded {
 			encryptor, err = flightbox.NewOffloadedEncryptor(profile, metadata, &payloadCiphertext,
 				deterministicOptions(variant.format))
 		} else {
@@ -137,32 +148,67 @@ func TestEncryptToFilesWritesTheFilesOfTheStreamingCalls(t *testing.T) {
 		if !bytes.Equal(readTestFile(t, files.CryptainerFile), cryptainer.Bytes()) {
 			t.Fatalf("%v: cryptainer file", variant.format)
 		}
-		if variant.offloaded && !bytes.Equal(readTestFile(t, files.PayloadFile), payloadCiphertext.Bytes()) {
+		if offloaded && !bytes.Equal(readTestFile(t, files.PayloadFile), payloadCiphertext.Bytes()) {
 			t.Fatalf("%v: payload file", variant.format)
 		}
 	}
 }
 
-// Scenario "Existing cryptainer file", and an existing payload file: refused before anything is created, the existing
-// file unchanged.
+// The flightbox file layout: a single file, holding what NewFlightboxFileEncryptor writes for the same chunk calls
+// (reads of 64 KiB), in WA-CBOR whatever the valid document format given.
+func TestEncryptToFilesWritesAFlightboxFile(t *testing.T) {
+	profile := loadExampleProfile(t)
+	payload := bytes.Repeat([]byte("a recording "), 20000)
+	metadata := map[string]any{"device_id": "fb-07"}
+	for _, format := range []flightbox.DocumentFormat{flightbox.FormatCBOR, flightbox.FormatExtendedJSON} {
+		directory := t.TempDir()
+		files, err := flightbox.EncryptToFiles(profile, metadata, bytes.NewReader(payload), directory,
+			"clip.FLIGHTBOX", flightbox.FlightboxFileLayout, deterministicOptions(format))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files != (flightbox.EncryptedFiles{CryptainerFile: filepath.Join(directory, "clip.flightbox")}) {
+			t.Fatalf("%+v", files)
+		}
+		if names := listDirectory(t, directory); !slices.Equal(names, []string{"clip.flightbox"}) {
+			t.Fatalf("files %v", names)
+		}
+		expected := encryptFlightboxFileInPieces(t, profile, metadata, payload, 64*1024,
+			deterministicOptions(flightbox.FormatCBOR))
+		if !bytes.Equal(readTestFile(t, files.CryptainerFile), expected) {
+			t.Fatalf("%v: flightbox file", format)
+		}
+	}
+}
+
+// Scenario "Existing cryptainer file", and an existing payload, flightbox or temporary file: refused before anything
+// is created, the existing file unchanged.
 func TestEncryptToFilesRefusesExistingFiles(t *testing.T) {
 	profile := loadExampleProfile(t)
-	for _, existingName := range []string{"clip.crypt.cbor", "clip.crypt.cbor.payload"} {
+	for _, existing := range []struct {
+		name   string
+		layout flightbox.CryptainerLayout
+	}{
+		{"clip.crypt.cbor", flightbox.OffloadedLayout},
+		{"clip.crypt.cbor.payload", flightbox.OffloadedLayout},
+		{"clip.flightbox", flightbox.FlightboxFileLayout},
+		{"clip.flightbox~", flightbox.FlightboxFileLayout}, // A leftover temporary file
+	} {
 		directory := t.TempDir()
-		existingPath := filepath.Join(directory, existingName)
+		existingPath := filepath.Join(directory, existing.name)
 		if err := os.WriteFile(existingPath, []byte("previous"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, "clip", true,
-			flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
+		_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, "clip",
+			existing.layout, flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
 		if !errors.Is(err, fs.ErrExist) || !errors.Is(err, flightbox.ErrSinkWriteFailure) ||
-			!strings.Contains(err.Error(), existingName) {
-			t.Fatalf("%s: %v", existingName, err)
+			!strings.Contains(err.Error(), existing.name) {
+			t.Fatalf("%s: %v", existing.name, err)
 		}
 		if string(readTestFile(t, existingPath)) != "previous" {
-			t.Fatalf("%s changed", existingName)
+			t.Fatalf("%s changed", existing.name)
 		}
-		if names := listDirectory(t, directory); !slices.Equal(names, []string{existingName}) {
+		if names := listDirectory(t, directory); !slices.Equal(names, []string{existing.name}) {
 			t.Fatalf("files %v", names)
 		}
 	}
@@ -171,9 +217,47 @@ func TestEncryptToFilesRefusesExistingFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "clip.crypt.json.payload"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, "clip", false,
-		flightbox.EncryptorOptions{}); err != nil {
+	if _, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, "clip",
+		flightbox.InlineLayout, flightbox.EncryptorOptions{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// creatingReader gives its payload, and creates a file at path once a first read was given.
+type creatingReader struct {
+	payload io.Reader
+	path    string
+	created bool
+}
+
+func (reader *creatingReader) Read(p []byte) (int, error) {
+	if !reader.created {
+		reader.created = true
+		if err := os.WriteFile(reader.path, []byte("other"), 0o644); err != nil {
+			return 0, err
+		}
+	}
+	return reader.payload.Read(p)
+}
+
+// Scenario "Rename without replacement": a flightbox file created by another process during the recording is left
+// unchanged, and the temporary file deleted.
+func TestEncryptToFilesDoesNotReplaceAFlightboxFileCreatedMeanwhile(t *testing.T) {
+	profile := loadExampleProfile(t)
+	directory := t.TempDir()
+	finalPath := filepath.Join(directory, "clip.flightbox")
+	source := &creatingReader{payload: bytes.NewReader(bytes.Repeat([]byte("x"), 200000)), path: finalPath}
+	files, err := flightbox.EncryptToFiles(profile, nil, source, directory, "clip", flightbox.FlightboxFileLayout,
+		flightbox.EncryptorOptions{})
+	if !errors.Is(err, fs.ErrExist) || !errors.Is(err, flightbox.ErrSinkWriteFailure) ||
+		files != (flightbox.EncryptedFiles{}) {
+		t.Fatalf("%+v, %v", files, err)
+	}
+	if string(readTestFile(t, finalPath)) != "other" {
+		t.Fatal("the other file changed")
+	}
+	if names := listDirectory(t, directory); !slices.Equal(names, []string{"clip.flightbox"}) {
+		t.Fatalf("files %v", names)
 	}
 }
 
@@ -198,67 +282,82 @@ func TestEncryptToFilesLeavesNoFileOnFailure(t *testing.T) {
 	for _, failure := range []struct {
 		name     string
 		metadata any
-		source   io.Reader
+		source   func() io.Reader
 		options  flightbox.EncryptorOptions
 		check    func(error) bool
 	}{
-		{"refused metadata", []any{1}, strings.NewReader("payload"), flightbox.EncryptorOptions{},
+		{"refused metadata", []any{1}, func() io.Reader { return strings.NewReader("payload") },
+			flightbox.EncryptorOptions{},
 			func(err error) bool { return errors.Is(err, flightbox.ErrInvalidProfile) }},
-		{"failing source", nil, &failingReader{remaining: 200000}, flightbox.EncryptorOptions{},
-			func(err error) bool { return err == errReading }},
-		{"inline ciphertext too long", nil, strings.NewReader(strings.Repeat("x", 1000)),
+		{"failing source", nil, func() io.Reader { return &failingReader{remaining: 200000} },
+			flightbox.EncryptorOptions{}, func(err error) bool { return err == errReading }},
+		{"inline ciphertext too long", nil, func() io.Reader { return strings.NewReader(strings.Repeat("x", 1000)) },
 			flightbox.EncryptorOptions{MaxInlineCiphertextSize: 100},
 			func(err error) bool { return errors.Is(err, flightbox.ErrOutOfMemory) }},
 	} {
-		for _, offloaded := range []bool{false, true} {
-			if failure.options.MaxInlineCiphertextSize != 0 && offloaded {
+		for _, layout := range []flightbox.CryptainerLayout{flightbox.InlineLayout, flightbox.OffloadedLayout,
+			flightbox.FlightboxFileLayout} {
+			if failure.options.MaxInlineCiphertextSize != 0 && layout != flightbox.InlineLayout {
 				continue
 			}
 			directory := t.TempDir()
-			files, err := flightbox.EncryptToFiles(profile, failure.metadata, failure.source, directory, "clip",
-				offloaded, failure.options)
+			files, err := flightbox.EncryptToFiles(profile, failure.metadata, failure.source(), directory, "clip",
+				layout, failure.options)
 			if !failure.check(err) || files != (flightbox.EncryptedFiles{}) {
-				t.Errorf("%s, offloaded %v: %v", failure.name, offloaded, err)
+				t.Errorf("%s, layout %v: %v", failure.name, layout, err)
 			}
 			if names := listDirectory(t, directory); len(names) != 0 {
-				t.Errorf("%s, offloaded %v: files %v", failure.name, offloaded, names)
+				t.Errorf("%s, layout %v: files %v", failure.name, layout, names)
 			}
 		}
 	}
 
 	// A missing directory
-	directory := t.TempDir()
-	_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), filepath.Join(directory, "missing"),
-		"clip", true, flightbox.EncryptorOptions{})
-	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, flightbox.ErrSinkWriteFailure) {
-		t.Fatalf("missing directory: %v", err)
+	for _, layout := range []flightbox.CryptainerLayout{flightbox.OffloadedLayout, flightbox.FlightboxFileLayout} {
+		directory := t.TempDir()
+		_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"),
+			filepath.Join(directory, "missing"), "clip", layout, flightbox.EncryptorOptions{})
+		if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, flightbox.ErrSinkWriteFailure) {
+			t.Fatalf("missing directory, layout %v: %v", layout, err)
+		}
 	}
 }
 
 func TestEncryptToFilesRefusesInvalidArguments(t *testing.T) {
 	profile := loadExampleProfile(t)
 	directory := t.TempDir()
-	for _, basename := range []string{"", ".crypt", ".", "..", "..crypt.json", "dir/clip", "clip\x00",
-		string(os.PathSeparator) + "clip"} {
-		_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, basename, true,
-			flightbox.EncryptorOptions{})
-		var libraryError *flightbox.Error
-		if !errors.As(err, &libraryError) || libraryError.Kind != flightbox.ErrInvalidArgument ||
-			libraryError.Location != "basename" {
-			t.Errorf("basename %q: %v", basename, err)
+	for _, layout := range []flightbox.CryptainerLayout{flightbox.OffloadedLayout, flightbox.FlightboxFileLayout} {
+		for _, basename := range []string{"", ".crypt", ".flightbox", ".", "..", "..crypt.json", "dir/clip",
+			"clip\x00", string(os.PathSeparator) + "clip"} {
+			_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, basename,
+				layout, flightbox.EncryptorOptions{})
+			var libraryError *flightbox.Error
+			if !errors.As(err, &libraryError) || libraryError.Kind != flightbox.ErrInvalidArgument ||
+				libraryError.Location != "basename" {
+				t.Errorf("layout %v, basename %q: %v", layout, basename, err)
+			}
+		}
+		if _, err := flightbox.EncryptToFiles(profile, nil, nil, directory, "clip", layout,
+			flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
+			t.Errorf("nil source: %v", err)
+		}
+		if _, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader(""), directory, "clip", layout,
+			flightbox.EncryptorOptions{DocumentFormat: 2}); !errors.Is(err, flightbox.ErrInvalidArgument) {
+			t.Errorf("invalid format: %v", err)
+		}
+		if _, err := flightbox.EncryptToFiles(nil, nil, strings.NewReader(""), directory, "clip", layout,
+			flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
+			t.Errorf("nil profile: %v", err)
 		}
 	}
-	if _, err := flightbox.EncryptToFiles(profile, nil, nil, directory, "clip", true,
-		flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
-		t.Errorf("nil source: %v", err)
-	}
-	if _, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader(""), directory, "clip", true,
-		flightbox.EncryptorOptions{DocumentFormat: 2}); !errors.Is(err, flightbox.ErrInvalidArgument) {
-		t.Errorf("invalid format: %v", err)
-	}
-	if _, err := flightbox.EncryptToFiles(nil, nil, strings.NewReader(""), directory, "clip", true,
-		flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
-		t.Errorf("nil profile: %v", err)
+	for _, layout := range []flightbox.CryptainerLayout{-1, 3} {
+		if layout.Valid() {
+			t.Errorf("layout %v valid", layout)
+		}
+		if _, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader(""), directory, "clip", layout,
+			flightbox.EncryptorOptions{}); !errors.Is(err, flightbox.ErrInvalidArgument) {
+			t.Errorf("layout %v: %v", layout, err)
+		}
 	}
 	if names := listDirectory(t, directory); len(names) != 0 {
 		t.Fatalf("files %v", names)

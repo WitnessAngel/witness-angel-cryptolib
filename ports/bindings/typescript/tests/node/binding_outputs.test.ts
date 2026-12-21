@@ -5,10 +5,11 @@
 // Cryptainers made with platform randomness, written with a manifest.json into $WA_BINDING_OUTPUTS_DIR for
 // ports/bindings/tests/test_binding_outputs_decryption.py (specs "Decryption of TypeScript outputs", "Offloaded
 // encryption under Node.js", "Metadata tree in the cryptainer", "Piping a file through the stream", "Files written
-// in order"). Without the variable, the outputs go to a temporary directory, deleted afterwards.
+// in order", "File assembled by the caller", "Stream piped to a file", "Flightbox file created"). A flightbox file
+// has no payload file. Without the variable, the outputs go to a temporary directory, deleted afterwards.
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,9 +19,10 @@ import {
     DeviceProfile,
     encryptPayloadInOneCall,
     initFlightbox,
+    type CryptainerLayout,
     type EncryptorOptions,
 } from "#flightbox-test-build";
-import { encryptToFiles } from "#flightbox-test-build/node";
+import { encryptToFiles, flightboxFileName } from "#flightbox-test-build/node";
 import { createEncryptionStream } from "#flightbox-test-build/web-streams";
 import {
     ALL_PAYLOAD_ALGOS_PROFILE,
@@ -31,6 +33,7 @@ import {
     generatedPayload,
     goldenProfile,
     runEncryptor,
+    runFlightboxFileEncryptor,
     splitPayload,
 } from "../shared/helpers.ts";
 
@@ -74,7 +77,7 @@ async function record(
 async function writeEncryptorOutputs(
     name: string,
     profileName: string,
-    offloaded: boolean,
+    layout: CryptainerLayout,
     options: EncryptorOptions,
     metadataName: string | null,
     payload: Uint8Array,
@@ -82,6 +85,19 @@ async function writeEncryptorOutputs(
 ): Promise<void> {
     const profile = DeviceProfile.load(goldenProfile(profileName));
     const metadata = metadataName === null ? undefined : CryptainerMetadata.of(METADATA_TREES[metadataName]!());
+    if (layout === "flightboxFile") {
+        // The caller writes the head, the output of each chunk call, then the remaining file bytes, into one file
+        const { file, finished } = runFlightboxFileEncryptor(
+            CryptainerEncryptor.createFlightboxFile(profile, metadata, options), splitPayload(payload, chunkSize),
+        );
+        profile.close();
+        const flightboxFile = flightboxFileName(name);
+        expect(finished.cryptainerSuffix).toBe(".flightbox");
+        await writeFile(join(outputsDir, flightboxFile), file);
+        await record(name, profileName, flightboxFile, null, metadataName, payload);
+        return;
+    }
+    const offloaded = layout === "offloaded";
     const encryptor = offloaded
         ? CryptainerEncryptor.createOffloaded(profile, metadata, options)
         : CryptainerEncryptor.createInline(profile, metadata, options);
@@ -133,7 +149,7 @@ describe("outputs for the decryption by wacryptolib", () => {
                     await writeEncryptorOutputs(
                         `chunks_${profileName}_${documentFormat}_${ciphertextLocation}`,
                         profileName,
-                        ciphertextLocation === "offloaded",
+                        ciphertextLocation,
                         { documentFormat },
                         metadataName,
                         payload,
@@ -149,7 +165,7 @@ describe("outputs for the decryption by wacryptolib", () => {
             await writeEncryptorOutputs(
                 `one_mebibyte_${documentFormat}`,
                 SINGLE_LAYER_PROFILE,
-                true,
+                "offloaded",
                 { documentFormat },
                 null,
                 generatedPayload(1 << 20),
@@ -159,7 +175,20 @@ describe("outputs for the decryption by wacryptolib", () => {
     });
 
     it("include an empty payload", async () => {
-        await writeEncryptorOutputs("empty_payload", ALL_PAYLOAD_ALGOS_PROFILE, true, {}, null, new Uint8Array(0), 0);
+        await writeEncryptorOutputs("empty_payload", ALL_PAYLOAD_ALGOS_PROFILE, "offloaded", {}, null, new Uint8Array(0), 0);
+    });
+
+    it("include flightbox files assembled by the caller, for every golden profile (spec \"File assembled by the caller\")", async () => {
+        const payload = generatedPayload(70_001);
+        for (const profileName of PROFILE_NAMES) {
+            await writeEncryptorOutputs(
+                `flightbox_${profileName}`, profileName, "flightboxFile", {}, "ascii", payload, 4099,
+            );
+        }
+        await writeEncryptorOutputs(
+            "flightbox_empty_payload", ALL_PAYLOAD_ALGOS_PROFILE, "flightboxFile", { documentFormat: "cbor" }, null,
+            new Uint8Array(0), 0,
+        );
     });
 
     it("include a one-call cryptainer", async () => {
@@ -197,6 +226,43 @@ describe("outputs for the decryption by wacryptolib", () => {
         await record("web_stream", ALL_PAYLOAD_ALGOS_PROFILE, "web_stream.crypt.json", "web_stream.crypt.json.payload", null, payload);
     });
 
+    it("include a flightbox file piped through the Web Streams adapter into a file (spec \"Stream piped to a file\")", async () => {
+        const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
+        const payload = generatedPayload((3 << 20) + 5);
+        const { stream, result } = createEncryptionStream(
+            CryptainerEncryptor.createFlightboxFile(profile, CryptainerMetadata.of(METADATA_TREES["non_ascii"]!())),
+        );
+        profile.close();
+        const handle = await open(join(outputsDir, "web_stream_flightbox.flightbox"), "wx");
+        let offset = 0;
+        try {
+            await new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    if (offset >= payload.length) return controller.close();
+                    controller.enqueue(payload.slice(offset, offset + 100_000));
+                    offset += 100_000;
+                },
+            })
+                .pipeThrough(stream)
+                .pipeTo(new WritableStream({
+                    write: async (chunk) => {
+                        await handle.write(chunk);
+                    },
+                    // The adapter commits nothing: the consumer syncs the file at the end of the stream
+                    close: async () => {
+                        await handle.sync();
+                    },
+                }));
+        } finally {
+            await handle.close();
+        }
+        const finished = await result;
+        expect(finished.cryptainerSuffix).toBe(".flightbox");
+        await record(
+            "web_stream_flightbox", ALL_PAYLOAD_ALGOS_PROFILE, "web_stream_flightbox.flightbox", null, "non_ascii", payload,
+        );
+    });
+
     it("include files of the file helper", async () => {
         const profile = DeviceProfile.load(goldenProfile(ALL_PAYLOAD_ALGOS_PROFILE));
         const payload = generatedPayload(300_007);
@@ -205,7 +271,7 @@ describe("outputs for the decryption by wacryptolib", () => {
         await writeFile(inputPath, payload);
         const offloaded = await encryptToFiles({
             profile, inputPath, outputDirectory: outputsDir, basename: "File_Helper.CRYPT",
-            offloaded: true, options: { documentFormat: "cbor" }, readChunkSize: 65536,
+            layout: "offloaded", options: { documentFormat: "cbor" }, readChunkSize: 65536,
         });
         expect(offloaded.cryptainerPath).toBe(join(outputsDir, "File_Helper.crypt.cbor"));
         await record("file_helper_offloaded", ALL_PAYLOAD_ALGOS_PROFILE, "File_Helper.crypt.cbor", "File_Helper.crypt.cbor.payload", null, payload);
@@ -214,6 +280,13 @@ describe("outputs for the decryption by wacryptolib", () => {
             basename: "file_helper_inline", metadata: CryptainerMetadata.of(METADATA_TREES["ascii"]!()),
         });
         await record("file_helper_inline", ALL_PAYLOAD_ALGOS_PROFILE, "file_helper_inline.crypt.json", null, "ascii", payload);
+        const flightbox = await encryptToFiles({
+            profile, inputPath, outputDirectory: outputsDir, basename: "Clip.CRYPT", layout: "flightboxFile",
+            metadata: CryptainerMetadata.of(METADATA_TREES["ascii"]!()), readChunkSize: 65536,
+        });
+        expect(flightbox.cryptainerPath).toBe(join(outputsDir, "Clip.flightbox"));
+        expect(flightbox.payloadPath).toBeNull();
+        await record("file_helper_flightbox", ALL_PAYLOAD_ALGOS_PROFILE, "Clip.flightbox", null, "ascii", payload);
         profile.close();
         await rm(inputDir, { recursive: true, force: true });
     });

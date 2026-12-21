@@ -12,6 +12,7 @@ export {
     CryptainerEncryptor,
     DeviceProfile,
     encryptPayloadInOneCall,
+    type CryptainerLayout,
     type CryptainerSuffix,
     type FinishedCryptainer,
 } from "./api.js";
@@ -23,7 +24,7 @@ export {
     type FlightboxErrorKind,
     type FlightboxStatusName,
 } from "./errors.js";
-export { cryptainerFileName, normalizeCryptainerBasename } from "./file_names.js";
+export { cryptainerFileName, flightboxFileName, normalizeCryptainerBasename } from "./file_names.js";
 export { CryptainerMetadata, FlightboxUuid, type MetadataMap, type MetadataValue } from "./metadata.js";
 export {
     DEFAULT_ENCRYPTOR_LIMITS,
@@ -33,7 +34,9 @@ export {
     type EncryptorOptions,
 } from "./options.js";
 export {
+    FLIGHTBOX_FILE_SUFFIX,
     OFFLOADED_PAYLOAD_SUFFIX,
+    TEMPORARY_FILE_SUFFIX,
     initializeSync as initFlightboxSync,
     isInitialized as isFlightboxInitialized,
     isTerminated as isFlightboxTerminated,

@@ -26,10 +26,14 @@ export type DocumentFormat = "json" | "cbor";
 
 /**
  * The options of an encryptor; omitted fields take the defaults of the Rust library. The ciphertext location is
- * chosen by the creation call (`createInline` or `createOffloaded`), and the metadata is an argument of its own.
+ * chosen by the creation call (`createInline`, `createOffloaded` or `createFlightboxFile`), and the metadata is an
+ * argument of its own.
  */
 export interface EncryptorOptions {
-    /** The document format of the cryptainer (default `"json"`, Extended JSON). */
+    /**
+     * The document format of the cryptainer (default `"json"`, Extended JSON). A flightbox file is always WA-CBOR:
+     * `"cbor"` or nothing, `"json"` being refused.
+     */
     documentFormat?: DocumentFormat;
     /** The payload processing slice size in bytes, a positive multiple of 16 (default 4096). */
     payloadProcessingSliceSize?: number;
@@ -194,8 +198,12 @@ const RETIRED_OPTIONS: Readonly<Record<string, string>> = Object.freeze({
     metadataCbor: "the metadata is the argument after the profile, CryptainerMetadata.fromWaCbor(bytes)",
 });
 
-/** Check `options`, an optional object, reading each field once (a getter could give another value at a second reading). */
-export function checkOptions(options: unknown): CheckedOptions {
+/**
+ * Check `options`, an optional object, reading each field once (a getter could give another value at a second
+ * reading). `defaultDocumentFormat` is the document format when the field is omitted: `"json"`, the default of the
+ * Rust library, except for a flightbox file, whose documents are WA-CBOR.
+ */
+export function checkOptions(options: unknown, defaultDocumentFormat: DocumentFormat = "json"): CheckedOptions {
     if (options === undefined) {
         options = {};
     }
@@ -207,7 +215,9 @@ export function checkOptions(options: unknown): CheckedOptions {
             throw invalidArgument(`options.${field}`, `this option was removed: ${replacement}`);
         }
     }
-    const documentFormat = checkChoice(options["documentFormat"], "options.documentFormat", ["json", "cbor"], "json");
+    const documentFormat = checkChoice(
+        options["documentFormat"], "options.documentFormat", ["json", "cbor"], defaultDocumentFormat,
+    );
     const payloadProcessingSliceSize = checkInteger(
         options,
         "payloadProcessingSliceSize",

@@ -12,6 +12,7 @@
 
 import {
     create_deterministic_encryptor,
+    create_deterministic_flightbox_file_encryptor,
     deterministic_random_draws,
 } from "../wa_flightbox_wasm.js";
 import { CryptainerEncryptor, checkCreation, withMetadataBuilder, type DeviceProfile } from "../api.js";
@@ -60,7 +61,33 @@ export function createDeterministicEncryptor(
                 seed,
                 startTime,
             )));
-    return CryptainerEncryptor.fromHandle(handle, checked.documentFormat, offloaded);
+    return CryptainerEncryptor.fromHandle(handle, checked.documentFormat, offloaded ? "offloaded" : "inline");
+}
+
+/**
+ * A flightbox file encryptor over the same deterministic generator and clock as {@link createDeterministicEncryptor},
+ * as with the drivers' `--output-flightbox`. The other arguments are those of
+ * `CryptainerEncryptor.createFlightboxFile`; it draws the same random bytes as an offloaded WA-CBOR encryptor.
+ */
+export function createDeterministicFlightboxFileEncryptor(
+    profile: DeviceProfile,
+    metadata: CryptainerMetadata | undefined,
+    options: EncryptorOptions | undefined,
+    seed: bigint,
+    startTime: bigint = DEFAULT_START_TIME,
+): CryptainerEncryptor {
+    enterModule();
+    const { profileHandle, metadataBytes, options: checked } = checkCreation(profile, metadata, options, "flightboxFile");
+    const handle = withMetadataBuilder(metadataBytes, (builder) =>
+        callModule(() =>
+            create_deterministic_flightbox_file_encryptor(
+                profileHandle,
+                builder,
+                checked.payloadProcessingSliceSize,
+                seed,
+                startTime,
+            )));
+    return CryptainerEncryptor.fromHandle(handle, checked.documentFormat, "flightboxFile");
 }
 
 /** The random draws of at least 12 bytes that {@link createDeterministicEncryptor} makes for the same arguments. */

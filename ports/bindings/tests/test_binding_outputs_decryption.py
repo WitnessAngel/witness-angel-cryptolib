@@ -12,16 +12,20 @@ $WA_BINDING_OUTPUTS_DIR is a directory written by a binding's test run, holding 
 where:
 - profile_name is a profile of the interop suite (ports/reimplementations/c-language/tests/interop), whose keystore pool
   holds the private keys;
-- cryptainer is the path of the cryptainer file relative to the directory, named with its lowercase suffix;
-- payload_file, for an offloaded cryptainer, is its payload file, the cryptainer path followed by ".payload";
+- cryptainer is the path of the cryptainer file relative to the directory, named with its lowercase suffix, or of
+  a flightbox file, named with ".flightbox";
+- payload_file, for an offloaded cryptainer, is its payload file, the cryptainer path followed by ".payload" (null
+  for a flightbox file, which holds its payload ciphertext);
 - metadata_name, if any, is the key of the metadata sample of the interop suite's METADATA_SAMPLES that the
   cryptainer must hold;
 - payload_sha256 is the hex SHA-256 of the payload that the cryptainer must decrypt to.
 
 Each cryptainer must pass wacryptolib's strict validation (Python and JSON-Schema modes), carry the key ciphertext
 formats of its document format, hold the expected metadata, and decrypt to the expected payload with no report
-error. Without the variable, the manifest tests are skipped (unless WA_REQUIRE_ALL_STEPS=1); the check itself is
-then still tested on outputs of the Rust command-line tool, when its build is found.
+error. A flightbox file must also be read by wacryptolib with no finding, as a finished file of two documents (the
+head and the tail), whose tail is a WA-CBOR offloaded cryptainer. Without the variable, the manifest tests are
+skipped (unless WA_REQUIRE_ALL_STEPS=1); the check itself is then still tested on outputs of the Rust command-line
+tool, flightbox files included, when its build is found.
 
 The outputs of the Swift command-line tool (ports/bindings/swift/host_tools) named by $WA_SWIFT_ENCRYPT_FILE_CLI, if
 any, are checked likewise, and its help and usage errors compared with those of the Rust tool.
@@ -44,6 +48,8 @@ RUST_CLI_ENVIRONMENT_VARIABLE = "WA_RUST_ENCRYPT_FILE_CLI"
 SWIFT_CLI_ENVIRONMENT_VARIABLE = "WA_SWIFT_ENCRYPT_FILE_CLI"
 CLI_NAME = "wa_flightbox_encrypt_file_cli"
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
+FLIGHTBOX_FILE_SUFFIX = ".flightbox"
+FLIGHTBOX_CLI_IMPLEMENTATIONS = ("rust",)  # The command-line tools writing flightbox files, checked here
 
 if str(INTEROP_DIR) not in sys.path:
     sys.path.insert(0, str(INTEROP_DIR))
@@ -67,18 +73,25 @@ def _get_manifest_entries(outputs_dir: Path) -> list:
 def check_binding_output(outputs_dir: Path, entry: dict, work_dir: Path):
     """Every check of one output of the manifest; an AssertionError (or wacryptolib's error) when one fails."""
     from wacryptolib.cryptainer import (
+        CRYPTAINER_STATES,
         OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER,
         check_cryptainer_sanity,
         extract_metadata_from_cryptainer,
         load_cryptainer_from_filesystem,
+        read_flightbox_file,
     )
-    from wacryptolib.utilities import detect_document_format, load_from_document_bytes
+    from wacryptolib.utilities import detect_document_format, dump_to_json_bytes, load_from_document_bytes
 
     interop = _interop()
     cryptainer_path = outputs_dir / entry["cryptainer"]
-    document_format = detect_document_format(cryptainer_path.read_bytes())
-    assert cryptainer_path.name.endswith(CRYPTAINER_SUFFIXES[document_format]), (entry["name"], cryptainer_path.name)
     payload_file = entry.get("payload_file")
+    is_flightbox_file = cryptainer_path.name.endswith(FLIGHTBOX_FILE_SUFFIX)
+    if is_flightbox_file:
+        document_format = "cbor"
+        assert payload_file is None, entry["name"]
+    else:
+        document_format = detect_document_format(cryptainer_path.read_bytes())
+        assert cryptainer_path.name.endswith(CRYPTAINER_SUFFIXES[document_format]), (entry["name"], cryptainer_path.name)
     if payload_file is not None:
         assert outputs_dir / payload_file == cryptainer_path.with_name(cryptainer_path.name + ".payload"), entry["name"]
 
@@ -90,11 +103,24 @@ def check_binding_output(outputs_dir: Path, entry: dict, work_dir: Path):
     if payload_file is not None:
         shutil.copyfile(outputs_dir / payload_file, case_dir / (cryptainer_path.name + ".payload"))
 
-    raw_cryptainer = load_from_document_bytes(copied_cryptainer_path.read_bytes(), filename=copied_cryptainer_path.name)
-    assert (raw_cryptainer["payload_ciphertext_struct"] == OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER) == (
-        payload_file is not None
-    ), entry["name"]
-    check_cryptainer_sanity(interop.corpus.get_raw_extjson_tree(copied_cryptainer_path, raw_cryptainer), jsonschema_mode=True)
+    if is_flightbox_file:
+        content = read_flightbox_file(copied_cryptainer_path)
+        assert not content.findings, (entry["name"], content.findings)
+        assert content.document_count == 2, (entry["name"], content.document_count)
+        raw_cryptainer = content.cryptainer  # The tail
+        assert raw_cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED, entry["name"]
+        assert raw_cryptainer["payload_ciphertext_struct"] == OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, entry["name"]
+        check_cryptainer_sanity(json.loads(dump_to_json_bytes(raw_cryptainer)), jsonschema_mode=True)
+    else:
+        raw_cryptainer = load_from_document_bytes(
+            copied_cryptainer_path.read_bytes(), filename=copied_cryptainer_path.name
+        )
+        assert (raw_cryptainer["payload_ciphertext_struct"] == OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER) == (
+            payload_file is not None
+        ), entry["name"]
+        check_cryptainer_sanity(
+            interop.corpus.get_raw_extjson_tree(copied_cryptainer_path, raw_cryptainer), jsonschema_mode=True
+        )
     cryptainer = load_cryptainer_from_filesystem(copied_cryptainer_path)
     check_cryptainer_sanity(cryptainer)
     interop.check_key_ciphertext_formats(cryptainer, document_format)
@@ -160,7 +186,8 @@ CLI_PATH_GETTERS = {"rust": _get_rust_cli_path, "swift": _get_swift_cli_path}
 
 
 def _write_cli_outputs(outputs_dir: Path, implementation="rust") -> list:
-    """Outputs of a command-line tool, in each format, offloaded and bundled, with a manifest."""
+    """Outputs of a command-line tool, in each format, offloaded and bundled, and as a flightbox file for the tools
+    of FLIGHTBOX_CLI_IMPLEMENTATIONS, with a manifest."""
     from wacryptolib.utilities import dump_to_cbor_bytes
 
     interop = _interop()
@@ -194,6 +221,22 @@ def _write_cli_outputs(outputs_dir: Path, implementation="rust") -> list:
                     payload_sha256=hashlib.sha256(payload).hexdigest(),
                 )
             )
+    if implementation in FLIGHTBOX_CLI_IMPLEMENTATIONS:
+        basename = "%s_cli_flightbox" % implementation
+        command = [str(cli_path), "-p", str(profile_path), "-m", str(metadata_path), "--format", "flightbox"]
+        command += ["-o", str(outputs_dir / basename), str(input_path)]
+        process = subprocess.run(command, capture_output=True, timeout=600)
+        assert process.returncode == 0, process.stderr.decode(errors="replace")
+        entries.append(
+            dict(
+                name=basename,
+                profile_name=profile_name,
+                cryptainer=basename + FLIGHTBOX_FILE_SUFFIX,
+                payload_file=None,
+                metadata_name="ascii",
+                payload_sha256=hashlib.sha256(payload).hexdigest(),
+            )
+        )
     (outputs_dir / "manifest.json").write_text(json.dumps(dict(outputs=entries), indent=1), encoding="utf8")
     return entries
 

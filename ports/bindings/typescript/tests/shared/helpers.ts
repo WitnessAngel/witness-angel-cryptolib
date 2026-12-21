@@ -32,6 +32,8 @@ export interface GoldenCase {
     start_time: number;
     cryptainer_base64: string;
     payload_ciphertext_base64: string;
+    /** The expected flightbox file, in hex, for the flightbox file cases (also offloaded WA-CBOR cases); else null. */
+    flightbox_file_hex: string | null;
 }
 
 export const GOLDEN_CASES = goldenCases as GoldenCase[];
@@ -151,6 +153,58 @@ export function runEncryptor(encryptor: CryptainerEncryptor, chunks: readonly Ui
     } finally {
         encryptor.close();
     }
+}
+
+/** The 12 bytes of the label of every flightbox file: tag 55800, then tag "WACS" on the byte string "BOR". */
+export const FLIGHTBOX_FILE_LABEL = decodeHex("d9d9f8da5741435343424f52");
+
+export interface FlightboxFileRunResult {
+    /** The whole file: the head, the chunk outputs and the remaining file bytes, end to end. */
+    file: Uint8Array;
+    /** The label and the head, read before the first chunk call. */
+    head: Uint8Array;
+    chunkOutputs: Uint8Array[];
+    finished: FinishedCryptainer;
+}
+
+/** Feed `chunks` to a flightbox file `encryptor` and finalize it, closing it in any case. */
+export function runFlightboxFileEncryptor(encryptor: CryptainerEncryptor, chunks: readonly Uint8Array[]): FlightboxFileRunResult {
+    try {
+        const head = encryptor.flightboxFileHead;
+        if (head === null) throw new Error("not a flightbox file encryptor");
+        const chunkOutputs = chunks.map((chunk) => encryptor.encryptChunk(chunk));
+        const finished = encryptor.finalizeCryptainer();
+        if (finished.remainingFileBytes === null) throw new Error("no remaining file bytes");
+        return { file: concatenate([head, ...chunkOutputs, finished.remainingFileBytes]), head, chunkOutputs, finished };
+    } finally {
+        encryptor.close();
+    }
+}
+
+/**
+ * The content of the chunk item that `bytes` holds, or null if it is empty; fails unless it is exactly one CBOR
+ * byte string of definite length, in its shortest form, and not empty (design D3).
+ */
+export function chunkItemContent(bytes: Uint8Array): Uint8Array | null {
+    if (bytes.length === 0) return null;
+    const initialByte = bytes[0]!;
+    if (initialByte >> 5 !== 2) throw new Error(`a chunk item starts with ${initialByte}, not a byte string`);
+    const additionalInformation = initialByte & 0x1f;
+    let headerLength = 1;
+    let contentLength = additionalInformation;
+    if (additionalInformation >= 24) {
+        if (additionalInformation > 27) throw new Error(`a chunk item has the additional information ${additionalInformation}`);
+        headerLength = 1 + (1 << (additionalInformation - 24));
+        contentLength = 0;
+        for (let index = 1; index < headerLength; index++) contentLength = contentLength * 256 + bytes[index]!;
+        const shortestLimit = [24, 256, 65536, 2 ** 32][additionalInformation - 24]!;
+        if (contentLength < shortestLimit) throw new Error(`a chunk item header of ${headerLength} bytes for ${contentLength} bytes`);
+    }
+    if (contentLength === 0) throw new Error("an empty chunk item");
+    if (headerLength + contentLength !== bytes.length) {
+        throw new Error(`a chunk item of ${contentLength} bytes in an output of ${bytes.length} bytes`);
+    }
+    return bytes.subarray(headerLength);
 }
 
 /** The error thrown by `operation`, checked to be a FlightboxError of `kind` (and of `location`, if given). */

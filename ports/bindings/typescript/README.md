@@ -8,10 +8,10 @@ every runtime and engine, and its cryptainers are decrypted by wacryptolib.
 
 It has the feature set of the Rust library: steps 1 to 3 of the encryptor specification from a WA-CBOR device
 profile, all payload ciphers (`AES_CBC`, `AES_EAX`, `CHACHA20_POLY1305`) and asymmetric ciphers (`RSA_OAEP`,
-`ECIES_X25519`, `ML_KEM_768`), Shamir shared secrets, nested layers, inline or offloaded payloads fed by chunks of
-any size, and both document formats (Extended JSON and WA-CBOR), always compiled in. Like the Rust library, it
-refuses cryptoconfs with signatures. Device profiles are exported from a cryptoconf and a keystore pool by
-`scripts/flightbox/export_device_profile.py`
+`ECIES_X25519`, `ML_KEM_768`), Shamir shared secrets, nested layers, inline or offloaded payloads or flightbox files,
+fed by chunks of any size, and both document formats (Extended JSON and WA-CBOR), always compiled in. Like the
+Rust library, it refuses cryptoconfs with signatures. Device profiles are exported from a cryptoconf and a keystore
+pool by `scripts/flightbox/export_device_profile.py`
 (`docs/flightbox_specifications/flightbox_device_profile_specification.md`).
 
 The package has no runtime dependency. It is private and not published to a registry.
@@ -157,21 +157,25 @@ same text.
 default 4096); `profile.limits` gives them back. A cryptainer is started by
 `CryptainerEncryptor.createInline(profile, metadata?, options?)`, whose payload ciphertext goes into the cryptainer,
 or by `CryptainerEncryptor.createOffloaded(profile, metadata?, options?)`, whose payload ciphertext is returned
-chunk by chunk, for a `.payload` file. `metadata` is a `CryptainerMetadata` (see "Metadata"), and the options are:
+chunk by chunk, for a `.payload` file, or by `CryptainerEncryptor.createFlightboxFile(profile, metadata?, options?)`,
+whose output is a single `.flightbox` file (see "Flightbox files"). `metadata` is a `CryptainerMetadata` (see
+"Metadata"), and the options are:
 
 | Option | Values | Default |
 |---|---|---|
-| `documentFormat` | `"json"` (Extended JSON) or `"cbor"` (WA-CBOR), for the cryptainer and its key ciphertexts | `"json"` |
+| `documentFormat` | `"json"` (Extended JSON) or `"cbor"` (WA-CBOR), for the cryptainer and its key ciphertexts; only `"cbor"` for a flightbox file | `"json"`, `"cbor"` for a flightbox file |
 | `payloadProcessingSliceSize` | a multiple of 16, at least 16 | 4096 |
 
 The arguments are checked in that order: the profile, the metadata, then the options. The options
-`ciphertextLocation`, `metadata` and `metadataCbor` of earlier versions are refused with `INVALID_ARGUMENT`. The
-getters `documentFormat` and `isOffloaded` tell how an encryptor was created.
+`ciphertextLocation`, `metadata` and `metadataCbor` of earlier versions are refused with `INVALID_ARGUMENT`, as is
+`documentFormat: "json"` for a flightbox file. The getters `documentFormat`, `isOffloaded` (true for a flightbox file
+too) and `isFlightboxFile` tell how an encryptor was created.
 
 Each call returns what it produced: `encryptChunk(chunk)` returns the payload ciphertext of that chunk as a new
 `Uint8Array` (always empty for an inline cryptainer, and possibly empty for a small chunk, since a cipher holds back
 at most one block), and `finalizeCryptainer()` returns a `FinishedCryptainer`: the rest of the payload ciphertext
-(`remainingPayloadCiphertext`), the cryptainer `document`, its `documentFormat` and its `cryptainerSuffix`. A chunk
+(`remainingPayloadCiphertext`), the cryptainer `document`, its `documentFormat`, its `cryptainerSuffix`, and
+`remainingFileBytes`, `null` except for a flightbox file. A chunk
 may be any `Uint8Array`, including a view into a larger buffer or a Node.js `Buffer`, of any size including 0; the
 output does not depend on how the payload is split.
 
@@ -199,6 +203,55 @@ const payloadName = cryptainerName + OFFLOADED_PAYLOAD_SUFFIX; // "recording.cry
 `encryptPayloadInOneCall(profile, payload, metadata?, options?)` returns the document of an inline cryptainer in
 one call.
 
+### Flightbox files
+
+A flightbox file (`.flightbox`) holds a whole cryptainer, its payload ciphertext included, in a form that stays
+readable when the recording is interrupted: a 12-byte label, a head document with the wrapped keys (`STARTED`), one
+item per chunk call, and a tail document (`FINISHED`), the offloaded WA-CBOR cryptainer of the same encryption. Its
+documents are WA-CBOR only. `CryptainerEncryptor.createFlightboxFile` gives an encryptor whose bytes the caller writes
+in order into one file:
+
+1. `flightboxFileHead`, the label and the head, available at once and in every state (a new array on each read,
+   `null` for the other layouts); then the caller **commits** the file to its storage device (`FileHandle.sync()`),
+   before the first chunk call;
+2. the output of each `encryptChunk(chunk)` call: the bytes of at most one chunk item, possibly empty;
+3. `remainingFileBytes` of `finalizeCryptainer()`, the last chunk item and the tail (the `document` of the result
+   is the tail alone, and `remainingPayloadCiphertext` is empty); then the caller commits the file again.
+
+The module commits nothing: those two commit points are the caller's. Until the second commit, the file is written
+under its final name followed by `TEMPORARY_FILE_SUFFIX` (`"~"`), then renamed. `flightboxFileName(basename)` gives
+the final name (the basename normalized, then `FLIGHTBOX_FILE_SUFFIX`, `".flightbox"`). wacryptolib reads the file,
+finished or interrupted, with `read_flightbox_file` and `load_cryptainer_from_filesystem`.
+
+<!-- example: flightbox -->
+```ts
+import { open, readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { CryptainerEncryptor, DeviceProfile, TEMPORARY_FILE_SUFFIX, flightboxFileName } from "@witnessangel/flightbox-wasm";
+import { initFlightbox } from "@witnessangel/flightbox-wasm";
+await initFlightbox();
+const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
+const encryptor = CryptainerEncryptor.createFlightboxFile(profile); // WA-CBOR documents
+profile.close();
+
+const flightboxPath = join(outputDirectory, flightboxFileName("recording")); // ".../recording.flightbox"
+const file = await open(flightboxPath + TEMPORARY_FILE_SUFFIX, "wx");
+try {
+    await file.write(encryptor.flightboxFileHead!);
+    await file.sync(); // first commit: the wrapped keys are on the storage device
+    for (const chunk of chunks) {
+        await file.write(encryptor.encryptChunk(chunk)); // one chunk item, or nothing
+    }
+    const finished = encryptor.finalizeCryptainer();
+    await file.write(finished.remainingFileBytes!); // the last chunk item and the tail
+    await file.sync(); // second commit: the file is finished
+} finally {
+    encryptor.close();
+    await file.close();
+}
+await rename(flightboxPath + TEMPORARY_FILE_SUFFIX, flightboxPath); // replaces an existing file, unlike encryptToFiles
+```
+
 `FLIGHTBOX_VERSION` is the package's version, and `getBuildInformation()` describes the build: `implementation`
 (`"typescript"`), `version`, `nativeLibraryVersion` (the Rust library compiled into the module), `backend`,
 `documentFormats` and `testSupport` (true only in the test build).
@@ -214,7 +267,11 @@ closed are released and wiped by the garbage collector, at a time of its choosin
 `createEncryptionStream(encryptor)` turns an offloaded encryptor into a writable and readable pair, usable with
 `pipeThrough`, from payload chunks to payload ciphertext chunks, with a promise of the finalization result. It owns
 the encryptor: it closes it at the end, and when either side errors, is aborted or is cancelled, which also rejects
-the promise.
+the promise. Given a flightbox file encryptor, its readable side gives the bytes of the whole file in order: the head
+first, then the chunk items, then the remaining file bytes. **The adapter commits nothing** (browsers have no
+`fsync()`, except through the synchronous access handles of the origin private file system): a consumer that needs
+the file to survive a power loss commits it after the head and after the end of the stream, under a `~` name until
+then, as `encryptToFiles` does.
 
 <!-- example: streams -->
 ```ts
@@ -230,13 +287,24 @@ await source.pipeThrough(stream).pipeTo(destination); // payload ciphertext chun
 const { document, cryptainerSuffix } = await result; // the adapter has closed the encryptor
 ```
 
-`encryptToFiles` writes a cryptainer file, and its payload file when `offloaded` is true, as the Rust command-line
-tool does: the basename loses a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` in any letter case, and gets the
-lowercase suffix of the format (`normalizeCryptainerBasename` and `cryptainerFileName`, also exported by the main
-entry point, give these names); existing files are refused before anything is encrypted, and never overwritten; the
-payload file is written and synced before the cryptainer file is created; on any error, the files it created are
-deleted. The payload is `inputPath`, or `input`, an iterable or async iterable of chunks; `metadata` and `options`
-are those of the encryptor.
+`encryptToFiles` writes the files of the `layout` it is given, as the Rust command-line tool does: a cryptainer
+file for `"inline"` (the default), with its payload file for `"offloaded"`, or a single flightbox file for
+`"flightboxFile"`. The basename loses a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any
+letter case, and gets the lowercase suffix of the format (`normalizeCryptainerBasename`, `cryptainerFileName` and
+`flightboxFileName`, also exported by the main entry point, give these names); existing files are refused before
+anything is encrypted, and never overwritten; the payload file is written and synced before the cryptainer file is
+created; on any error, the files it created are deleted. The payload is `inputPath`, or `input`, an iterable or
+async iterable of chunks; `metadata` and `options` are those of the encryptor. The `offloaded` parameter of earlier
+versions is refused with `INVALID_ARGUMENT`.
+
+For a flightbox file, `encryptToFiles` refuses an existing `<basename>.flightbox` or `<basename>.flightbox~` before
+encrypting anything; after creating the encryptor, it creates `<basename>.flightbox~` exclusively, writes the head
+and syncs the file before reading the first chunk, writes the chunk items, then the remaining file bytes, and syncs
+the file again; it then renames it to `<basename>.flightbox` without replacing any file (a hard link to the final
+name, then the removal of the `~` name; where hard links are not available, a check that the final name is free,
+then a rename), and syncs the directory (except on Windows). A final file that appears during the recording is
+refused with `EEXIST`, and left unchanged. On any failure, its own file, under either name, is deleted. The result
+names the flightbox file as `cryptainerPath`, with a `null` `payloadPath`.
 
 <!-- example: files -->
 ```ts
@@ -251,7 +319,7 @@ try {
         inputPath,
         outputDirectory,
         basename: "recording.bin",
-        offloaded: true,
+        layout: "offloaded",
         options: { documentFormat: "cbor" },
     });
     console.log(files.cryptainerPath, files.payloadPath); // .../recording.bin.crypt.cbor and its .payload

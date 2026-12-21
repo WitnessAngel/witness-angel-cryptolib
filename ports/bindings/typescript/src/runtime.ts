@@ -13,7 +13,9 @@ import initializeGlue, {
     initSync as initializeGlueSync,
     WasmError,
     error_kind_status_names,
+    flightbox_file_suffix,
     offloaded_payload_suffix,
+    temporary_file_suffix,
     type InitInput,
 } from "./wa_flightbox_wasm.js";
 import { FLIGHTBOX_ERROR_KINDS } from "./error_kinds.js";
@@ -27,6 +29,15 @@ export type FlightboxSyncModuleSource = BufferSource | WebAssembly.Module;
 
 /** The suffix appended to the cryptainer file name for its offloaded payload file. */
 export const OFFLOADED_PAYLOAD_SUFFIX = ".payload";
+
+/** The suffix of a flightbox file name (`clip.flightbox`), in lowercase. */
+export const FLIGHTBOX_FILE_SUFFIX = ".flightbox";
+
+/**
+ * The suffix appended to the name of a flightbox file while it is written (`clip.flightbox~`): the file gets its
+ * final name once its tail is committed.
+ */
+export const TEMPORARY_FILE_SUFFIX = "~";
 
 let initialized = false;
 let initialization: Promise<void> | undefined;
@@ -47,9 +58,13 @@ function initializationFailure(cause: unknown): FlightboxError {
 function checkModuleConstants(): void {
     let statusNames: string[];
     let payloadSuffix: string;
+    let flightboxSuffix: string;
+    let temporarySuffix: string;
     try {
         statusNames = error_kind_status_names();
         payloadSuffix = offloaded_payload_suffix();
+        flightboxSuffix = flightbox_file_suffix();
+        temporarySuffix = temporary_file_suffix();
     } catch (error) {
         throw markTerminated(error);
     }
@@ -62,6 +77,11 @@ function checkModuleConstants(): void {
     if (payloadSuffix !== OFFLOADED_PAYLOAD_SUFFIX) {
         throw new FlightboxError("INTERNAL_ERROR", {
             detail: "the WebAssembly module and the TypeScript layer disagree on the payload file suffix",
+        });
+    }
+    if (flightboxSuffix !== FLIGHTBOX_FILE_SUFFIX || temporarySuffix !== TEMPORARY_FILE_SUFFIX) {
+        throw new FlightboxError("INTERNAL_ERROR", {
+            detail: "the WebAssembly module and the TypeScript layer disagree on the flightbox file suffixes",
         });
     }
 }

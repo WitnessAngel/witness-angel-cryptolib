@@ -69,10 +69,10 @@
 
 ## 7. TypeScript binding
 
-- [ ] 7.1 Add `createFlightboxFile` (with `flightboxFileHead`, chunk outputs and `remainingFileBytes`), `isFlightboxFile`, the constants, `flightboxFileName`, and `.flightbox` in `normalizeCryptainerBasename`. Verify with the TypeScript tests for the scenarios of the `typescript-flightbox-bindings` and `rust-flightbox-wasm` deltas, on Node.js 22 and 26, Deno, Bun and the three browsers.
-- [ ] 7.2 Add the flightbox layout to the Web Streams adapter, and document that it commits nothing. Verify with a test that pipes a stream into a file, which wacryptolib then loads with no finding.
-- [ ] 7.3 Add the flightbox layout to the Node.js helper (D8: `FileHandle.sync()`, a rename without replacement through `link` then `unlink`, with the documented fallback; deletion on failure). Verify with tests of `EEXIST` on the final and `~` files, and of a source failing midway.
-- [ ] 7.4 Replay the golden flightbox cases, and add flightbox outputs to the wacryptolib decryption check of `ports/bindings/tests/`. Document the commit points and the flightbox layout in the TypeScript README. Verify with `tox -e typescript_flightbox`.
+- [x] 7.1 Add `createFlightboxFile` (with `flightboxFileHead`, chunk outputs and `remainingFileBytes`), `isFlightboxFile`, the constants, `flightboxFileName`, and `.flightbox` in `normalizeCryptainerBasename`. Verify with the TypeScript tests for the scenarios of the `typescript-flightbox-bindings` and `rust-flightbox-wasm` deltas, on Node.js 22 and 26, Deno, Bun and the three browsers.
+- [x] 7.2 Add the flightbox layout to the Web Streams adapter, and document that it commits nothing. Verify with a test that pipes a stream into a file, which wacryptolib then loads with no finding.
+- [x] 7.3 Add the flightbox layout to the Node.js helper (D8: `FileHandle.sync()`, a rename without replacement through `link` then `unlink`, with the documented fallback; deletion on failure). Verify with tests of `EEXIST` on the final and `~` files, and of a source failing midway.
+- [x] 7.4 Replay the golden flightbox cases, and add flightbox outputs to the wacryptolib decryption check of `ports/bindings/tests/`. Document the commit points and the flightbox layout in the TypeScript README. Verify with `tox -e typescript_flightbox`.
 
 ## 8. Java binding
 

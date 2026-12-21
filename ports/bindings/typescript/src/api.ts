@@ -27,20 +27,34 @@ import {
     type EncryptorOptions,
     plainUint8Array,
 } from "./options.js";
-import { callModule, enterModule, releaseModuleObject } from "./runtime.js";
+import { FLIGHTBOX_FILE_SUFFIX, callModule, enterModule, releaseModuleObject } from "./runtime.js";
 
-/** The lowercase suffix of a cryptainer file name. */
-export type CryptainerSuffix = ".crypt.json" | ".crypt.cbor";
+/** The lowercase suffix of a cryptainer file name: that of its document format, or that of a flightbox file. */
+export type CryptainerSuffix = ".crypt.json" | ".crypt.cbor" | ".flightbox";
+
+/**
+ * Where the payload ciphertext of a cryptainer goes: inside the cryptainer (`"inline"`), into a payload file of its
+ * own (`"offloaded"`), or with the cryptainer documents into a single flightbox file (`"flightboxFile"`).
+ */
+export type CryptainerLayout = "inline" | "offloaded" | "flightboxFile";
 
 /** What finalization returns: plain data, owned by the caller. */
 export interface FinishedCryptainer {
-    /** The payload ciphertext the encryptor still held back, to append to the payload file (offloaded only). */
+    /**
+     * The payload ciphertext the encryptor still held back, to append to the payload file (offloaded only); empty
+     * for an inline cryptainer, and for a flightbox file, whose last ciphertext is in `remainingFileBytes`.
+     */
     remainingPayloadCiphertext: Uint8Array;
-    /** The cryptainer document, serialized in its document format. */
+    /**
+     * For a flightbox file, its last bytes: the last chunk, if any, then the tail. The caller appends them to the
+     * file, then commits the file to its storage device. `null` for the other layouts.
+     */
+    remainingFileBytes: Uint8Array | null;
+    /** The cryptainer document, serialized in its document format; for a flightbox file, its tail. */
     document: Uint8Array;
     /** The document format of the cryptainer. */
     documentFormat: DocumentFormat;
-    /** The lowercase suffix of the cryptainer file name for that format. */
+    /** The lowercase suffix of the cryptainer file name: that of the format, or `.flightbox` for a flightbox file. */
     cryptainerSuffix: CryptainerSuffix;
 }
 
@@ -125,13 +139,24 @@ export interface CheckedCreation {
 
 /**
  * @internal Check the arguments of a creation call, in their order: the profile, the metadata (`undefined` or a
- * {@link CryptainerMetadata}), then the options, each read once.
+ * {@link CryptainerMetadata}), then the options, each read once. A flightbox file takes WA-CBOR as the default
+ * document format, and refuses Extended JSON.
  */
-export function checkCreation(profile: DeviceProfile, metadata: unknown, options: unknown): CheckedCreation {
+export function checkCreation(
+    profile: DeviceProfile,
+    metadata: unknown,
+    options: unknown,
+    layout: CryptainerLayout = "inline",
+): CheckedCreation {
     enterModule();
     const profileHandle = DeviceProfile.handleOf(profile);
     const metadataBytes = metadata === undefined ? undefined : CryptainerMetadata.bytesOf(metadata);
-    return { profileHandle, metadataBytes, options: checkOptions(options) };
+    const isFlightboxFile = layout === "flightboxFile";
+    const checkedOptions = checkOptions(options, isFlightboxFile ? "cbor" : "json");
+    if (isFlightboxFile && checkedOptions.documentFormat !== "cbor") {
+        throw invalidArgument("options.documentFormat", 'the documents of a flightbox file are WA-CBOR: "cbor" or nothing is expected');
+    }
+    return { profileHandle, metadataBytes, options: checkedOptions };
 }
 
 /**
@@ -141,12 +166,19 @@ export function checkCreation(profile: DeviceProfile, metadata: unknown, options
 export class CryptainerEncryptor {
     #handle: WasmEncryptor | undefined;
     readonly #documentFormat: DocumentFormat;
-    readonly #offloaded: boolean;
+    readonly #layout: CryptainerLayout;
+    readonly #flightboxFileHead: Uint8Array | null;
 
-    private constructor(handle: WasmEncryptor, documentFormat: DocumentFormat, offloaded: boolean) {
+    private constructor(
+        handle: WasmEncryptor,
+        documentFormat: DocumentFormat,
+        layout: CryptainerLayout,
+        flightboxFileHead: Uint8Array | null,
+    ) {
         this.#handle = handle;
         this.#documentFormat = documentFormat;
-        this.#offloaded = offloaded;
+        this.#layout = layout;
+        this.#flightboxFileHead = flightboxFileHead;
     }
 
     /**
@@ -155,7 +187,7 @@ export class CryptainerEncryptor {
      * defaults.
      */
     static createInline(profile: DeviceProfile, metadata?: CryptainerMetadata, options?: EncryptorOptions): CryptainerEncryptor {
-        return CryptainerEncryptor.createChecked(checkCreation(profile, metadata, options), false);
+        return CryptainerEncryptor.createChecked(checkCreation(profile, metadata, options, "inline"), "inline");
     }
 
     /**
@@ -163,28 +195,67 @@ export class CryptainerEncryptor {
      * (`remainingPayloadCiphertext`), for a payload file of its own.
      */
     static createOffloaded(profile: DeviceProfile, metadata?: CryptainerMetadata, options?: EncryptorOptions): CryptainerEncryptor {
-        return CryptainerEncryptor.createChecked(checkCreation(profile, metadata, options), true);
+        return CryptainerEncryptor.createChecked(checkCreation(profile, metadata, options, "offloaded"), "offloaded");
     }
 
     /**
-     * @internal An encryptor from arguments already checked: the helpers that also act on the format or the
-     * location (file names, the payload file) create it from their own reading of the options, never from a second
-     * one.
+     * Create an encryptor whose outputs are the bytes of a flightbox file (format specification
+     * `docs/specifications/flightbox_file_format.md`), in WA-CBOR: `options.documentFormat` may be omitted or
+     * `"cbor"`, `"json"` being the invalid-argument error. The caller writes the file, in this order, and commits it
+     * at two points (section 11.2 of that specification); the module commits nothing:
+     *
+     * 1. {@link CryptainerEncryptor.flightboxFileHead}, the label and the head, **then commits the file** to its
+     *    storage device (`FileHandle.sync()`, `fsync()`), before the first chunk call: the head holds the wrapped keys;
+     * 2. the bytes returned by each chunk call, one chunk at most, as they come (no commit needed);
+     * 3. the `remainingFileBytes` of the finalization, the last chunk and the tail, **then commits the file** again.
+     *
+     * A file of the caller is written under its final name followed by `TEMPORARY_FILE_SUFFIX` (`~`), and renamed
+     * once the second commit is done. The `encryptToFiles` helper of the `./node` entry point does all of this.
      */
-    static createChecked(creation: CheckedCreation, offloaded: boolean): CryptainerEncryptor {
+    static createFlightboxFile(profile: DeviceProfile, metadata?: CryptainerMetadata, options?: EncryptorOptions): CryptainerEncryptor {
+        return CryptainerEncryptor.createChecked(checkCreation(profile, metadata, options, "flightboxFile"), "flightboxFile");
+    }
+
+    /**
+     * @internal An encryptor from arguments already checked, for `layout` (that given to {@link checkCreation}):
+     * the helpers that also act on the format or the location (file names, the payload file) create it from their
+     * own reading of the options, never from a second one.
+     */
+    static createChecked(creation: CheckedCreation, layout: CryptainerLayout): CryptainerEncryptor {
         enterModule();
         const { profileHandle, metadataBytes, options } = creation;
         const handle = withMetadataBuilder(metadataBytes, (builder) =>
             callModule(() =>
-                WasmEncryptor.create(
-                    profileHandle, builder, options.documentFormat, options.payloadProcessingSliceSize, offloaded,
-                )));
-        return new CryptainerEncryptor(handle, options.documentFormat, offloaded);
+                layout === "flightboxFile"
+                    ? WasmEncryptor.create_flightbox_file(profileHandle, builder, options.payloadProcessingSliceSize)
+                    : WasmEncryptor.create(
+                        profileHandle,
+                        builder,
+                        options.documentFormat,
+                        options.payloadProcessingSliceSize,
+                        layout === "offloaded",
+                    )));
+        return CryptainerEncryptor.fromHandle(handle, options.documentFormat, layout);
     }
 
-    /** @internal An encryptor over a module object created elsewhere (the test build's deterministic one). */
-    static fromHandle(handle: WasmEncryptor, documentFormat: DocumentFormat, offloaded: boolean): CryptainerEncryptor {
-        return new CryptainerEncryptor(handle, documentFormat, offloaded);
+    /**
+     * @internal An encryptor over a module object created for `layout` (here, or by the test build's deterministic
+     * creation), which it owns: released if the head of a flightbox file cannot be copied out.
+     */
+    static fromHandle(handle: WasmEncryptor, documentFormat: DocumentFormat, layout: CryptainerLayout): CryptainerEncryptor {
+        let flightboxFileHead: Uint8Array | null = null;
+        if (layout === "flightboxFile") {
+            try {
+                flightboxFileHead = callModule(() => handle.flightbox_file_head());
+            } catch (error) {
+                releaseModuleObject(() => {
+                    handle.close();
+                    handle.free();
+                });
+                throw error;
+            }
+        }
+        return new CryptainerEncryptor(handle, documentFormat, layout, flightboxFileHead);
     }
 
     /** @internal The module object, the wrong-state error once closed. */
@@ -195,19 +266,37 @@ export class CryptainerEncryptor {
         return encryptor.#handle;
     }
 
-    /** The document format of the cryptainer, in every state of the encryptor. */
+    /** The document format of the cryptainer, in every state of the encryptor (WA-CBOR for a flightbox file). */
     get documentFormat(): DocumentFormat {
         return this.#documentFormat;
     }
 
-    /** Whether the payload ciphertext is offloaded rather than inline, in every state of the encryptor. */
+    /**
+     * Whether the payload ciphertext is out of the cryptainer document rather than inline, in every state of the
+     * encryptor: true for a flightbox file too, whose documents carry the offloaded marker.
+     */
     get isOffloaded(): boolean {
-        return this.#offloaded;
+        return this.#layout !== "inline";
+    }
+
+    /** Whether the encryptor writes a flightbox file ({@link CryptainerEncryptor.createFlightboxFile}), in every state. */
+    get isFlightboxFile(): boolean {
+        return this.#layout === "flightboxFile";
+    }
+
+    /**
+     * For a flightbox file, its first bytes, the label and the head, as a new array: the caller writes them, then
+     * commits the file to its storage device, before the first chunk call. Available in every state of the
+     * encryptor; `null` for the other layouts.
+     */
+    get flightboxFileHead(): Uint8Array | null {
+        return this.#flightboxFileHead === null ? null : this.#flightboxFileHead.slice();
     }
 
     /**
      * Encrypt the next chunk of the payload, of any length, read during the call only. Returns the payload
-     * ciphertext produced, possibly empty (always empty inline). A chunk that is not a `Uint8Array` is the
+     * ciphertext produced, possibly empty (always empty inline); for a flightbox file, the bytes of the file it
+     * produced: one chunk holding that ciphertext, or nothing. A chunk that is not a `Uint8Array` is the
      * invalid-argument error; any error leaves the encryptor failed.
      */
     encryptChunk(chunk: Uint8Array): Uint8Array {
@@ -224,19 +313,29 @@ export class CryptainerEncryptor {
         return callModule(() => handle.encrypt_chunk(plainChunk));
     }
 
-    /** Finalize the cryptainer, at most once. */
+    /**
+     * Finalize the cryptainer, at most once. For a flightbox file, the caller appends `remainingFileBytes` to the
+     * file, then commits it to its storage device.
+     */
     finalizeCryptainer(): FinishedCryptainer {
         enterModule();
         const handle = CryptainerEncryptor.handleOf(this);
+        const isFlightboxFile = this.#layout === "flightboxFile";
         const finished = callModule(() => handle.finalize_cryptainer());
         try {
             return callModule(() => {
                 const documentFormat = finished.document_format as DocumentFormat;
+                // For a flightbox file, the module gives the remaining file bytes where it gives the remaining
+                // payload ciphertext of an offloaded cryptainer
+                const remainingBytes = finished.remaining_payload_ciphertext();
                 return {
-                    remainingPayloadCiphertext: finished.remaining_payload_ciphertext(),
+                    remainingPayloadCiphertext: isFlightboxFile ? new Uint8Array(0) : remainingBytes,
+                    remainingFileBytes: isFlightboxFile ? remainingBytes : null,
                     document: finished.cryptainer(),
                     documentFormat,
-                    cryptainerSuffix: cryptainer_suffix(documentFormat) as CryptainerSuffix,
+                    cryptainerSuffix: isFlightboxFile
+                        ? FLIGHTBOX_FILE_SUFFIX
+                        : cryptainer_suffix(documentFormat) as CryptainerSuffix,
                 };
             });
         } finally {
@@ -289,7 +388,7 @@ export function encryptPayloadInOneCall(
     enterModule();
     const creation = checkCreation(profile, metadata, options);
     const plainPayload = plainUint8Array(payload, "payload", "the payload");
-    const encryptor = CryptainerEncryptor.createChecked(creation, false);
+    const encryptor = CryptainerEncryptor.createChecked(creation, "inline");
     try {
         encryptor.encryptChunk(plainPayload);
         return encryptor.finalizeCryptainer().document;

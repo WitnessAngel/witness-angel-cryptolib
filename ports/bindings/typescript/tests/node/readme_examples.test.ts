@@ -7,7 +7,7 @@
 // package instead of the test build; the last test checks that both texts are the same. The browser and Worker
 // samples of the README are copied from tests/browser_pages/vite_sample/main.js and tests/browser/flightbox_worker.ts.
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,8 @@ import {
     FlightboxError,
     FlightboxUuid,
     OFFLOADED_PAYLOAD_SUFFIX,
+    TEMPORARY_FILE_SUFFIX,
+    flightboxFileName,
     initFlightbox,
     type MetadataValue,
 } from "#flightbox-test-build";
@@ -70,6 +72,36 @@ describe("the README samples", () => {
         expect(finished.document.length).toBeGreaterThan(0);
     });
 
+    it("flightbox", async () => {
+        const chunks = splitPayload(generatedPayload(100_000), 30_000);
+        const outputDirectory = await mkdtemp(join(directory, "flightbox-"));
+        // example:begin flightbox
+        await initFlightbox();
+        const profile = DeviceProfile.load(new Uint8Array(await readFile(profilePath)));
+        const encryptor = CryptainerEncryptor.createFlightboxFile(profile); // WA-CBOR documents
+        profile.close();
+
+        const flightboxPath = join(outputDirectory, flightboxFileName("recording")); // ".../recording.flightbox"
+        const file = await open(flightboxPath + TEMPORARY_FILE_SUFFIX, "wx");
+        try {
+            await file.write(encryptor.flightboxFileHead!);
+            await file.sync(); // first commit: the wrapped keys are on the storage device
+            for (const chunk of chunks) {
+                await file.write(encryptor.encryptChunk(chunk)); // one chunk item, or nothing
+            }
+            const finished = encryptor.finalizeCryptainer();
+            await file.write(finished.remainingFileBytes!); // the last chunk item and the tail
+            await file.sync(); // second commit: the file is finished
+        } finally {
+            encryptor.close();
+            await file.close();
+        }
+        await rename(flightboxPath + TEMPORARY_FILE_SUFFIX, flightboxPath); // replaces an existing file, unlike encryptToFiles
+        // example:end
+        expect(flightboxPath).toBe(join(outputDirectory, "recording.flightbox"));
+        expect((await readFile(flightboxPath)).length).toBeGreaterThan(100_000);
+    });
+
     it("files", async () => {
         const outputDirectory = directory;
         // example:begin files
@@ -81,7 +113,7 @@ describe("the README samples", () => {
                 inputPath,
                 outputDirectory,
                 basename: "recording.bin",
-                offloaded: true,
+                layout: "offloaded",
                 options: { documentFormat: "cbor" },
             });
             console.log(files.cryptainerPath, files.payloadPath); // .../recording.bin.crypt.cbor and its .payload
@@ -164,7 +196,7 @@ describe("the README samples", () => {
             const indent = match[1]!.length;
             regions.set(match[2]!, match[3]!.split("\n").map((line) => line.slice(indent)).join("\n").trimEnd());
         }
-        expect([...regions.keys()]).toEqual(["chunked", "files", "streams", "metadata", "errors"]);
+        expect([...regions.keys()]).toEqual(["chunked", "flightbox", "files", "streams", "metadata", "errors"]);
         for (const [name, region] of regions) {
             const block = new RegExp(`<!-- example: ${name} -->\\n\`\`\`ts\\n([\\s\\S]*?)\\n\`\`\``).exec(readme);
             expect(block, `README block ${name}`).not.toBeNull();

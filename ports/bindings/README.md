@@ -20,11 +20,14 @@ The encryptor specification describes each binding in its subsection "Bindings o
 Every binding follows these rules, so that they can be compared and tested in the same way:
 
 - **One vocabulary.** The bindings name each operation as the C, Rust and Go libraries do, in the casing of their
-  language: `createInline` and `createOffloaded` (Swift: `init(inline:)` and `init(offloaded:)`), the metadata as a
-  `CryptainerMetadata` argument right after the profile, `encryptChunk` (Swift: `encrypt(chunk:)`),
-  `finalizeCryptainer()`, which gives a finished cryptainer with its `document`, `documentFormat` and
-  `cryptainerSuffix`, `encryptPayloadInOneCall`, the limits `EncryptorLimits`, the file helpers `encryptToFiles`,
-  `normalizeCryptainerBasename` and `cryptainerFileName`, and the version and build information. The table of
+  language: `createInline`, `createOffloaded` and `createFlightboxFile` (Swift: `init(inline:)`,
+  `init(offloaded:)` and `init(flightboxFile:)`), the metadata as a `CryptainerMetadata` argument right after the
+  profile, `encryptChunk` (Swift: `encrypt(chunk:)`), `finalizeCryptainer()`, which gives a finished cryptainer with
+  its `document`, `documentFormat` and `cryptainerSuffix`, the getters `isOffloaded` and `isFlightboxFile`,
+  `encryptPayloadInOneCall`, the limits `EncryptorLimits`, the file helpers `encryptToFiles` (with a
+  `CryptainerLayout`: inline, offloaded or flightbox file), `normalizeCryptainerBasename`, `cryptainerFileName` and
+  `flightboxFileName`, the suffix constants `FLIGHTBOX_FILE_SUFFIX` (`.flightbox`) and `TEMPORARY_FILE_SUFFIX` (`~`)
+  (Swift: `flightboxFileSuffix` and `temporaryFileSuffix`), and the version and build information. The table of
   section 10.7 of the encryptor specification ("Encryptor API across languages") names them in every language.
 - **Payload ciphertext is delivered in the idiom of each binding**, always synchronously:
   - TypeScript returns it: each chunk call returns the payload ciphertext it produced, as a new `Uint8Array`, and
@@ -35,6 +38,22 @@ Every binding follows these rules, so that they can be compared and tested in th
 
   An inline encryptor delivers none, its payload ciphertext being in the document. The bindings hold no file or
   stream of the caller beyond the destination given at creation, apart from the file helpers built on these calls.
+- **A flightbox file** (`docs/specifications/flightbox_file_format.md`) is delivered in the same idiom, as whole
+  file bytes: the label and the head at creation, at most one chunk item per chunk call, and the last chunk item with
+  the tail at finalization. Its two commits to the storage device, after the head and after the tail (section 11 of
+  the format specification), are made by the language layer, since the native layers write to memory only:
+  - TypeScript cannot commit for the caller: `flightboxFileHead` and `remainingFileBytes` give the bytes, and the
+    caller commits after writing each of them (`FileHandle.sync()` in Node.js); the Web Streams adapter commits
+    nothing, browsers having no file sync outside OPFS synchronous access handles;
+  - Java writes the head to the `FlightboxFileOutput` given to `createFlightboxFile`, then calls its `commit()`,
+    before returning the encryptor, and does the same with the tail at finalization; the ready-made outputs
+    `FlightboxFileOutput.of(FileChannel)` and `FlightboxFileOutput.of(FileOutputStream)` commit with `force(true)`;
+  - Swift writes to the `FileHandle` given to `init(flightboxFile:)` and synchronizes it (`synchronize()`), or calls
+    the write and commit closures given instead, at the same two points.
+
+  The file helpers write the file under its temporary name `<name>.flightbox~`, created exclusively, and rename it
+  without replacing an existing file once the tail is committed (section 11.3 of the format specification).
+  The documents of a flightbox file are WA-CBOR.
 - **Randomness comes from the operating system or the platform**, through the binding's random source (for
   instance `crypto.getRandomValues` in JavaScript); callers cannot supply their own randomness (no caller-supplied
   source, design Open Question 9). A deterministic generator exists only in a test build, behind
@@ -61,15 +80,22 @@ Every binding follows these rules, so that they can be compared and tested in th
 | Path | Purpose |
 |---|---|
 | `golden_parity_cases/generate_golden_parity_cases.py` | Generates `cases.json` by running the native Rust test driver (`wa_flightbox_test_driver encrypt-cryptainer --seed ...`, `WA_RUST_TEST_DRIVER`) on device profiles built with the interop suite's helpers |
-| `golden_parity_cases/cases.json` | The golden cases, a JSON list: `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format` (`"json"` or `"cbor"`), `offloaded`, `seed`, `start_time`, `cryptainer_base64`, `payload_ciphertext_base64`, and optional fields a binding may ignore |
+| `golden_parity_cases/cases.json` | The golden cases, a JSON list: `name`, `profile_cbor_base64`, `payload_base64`, `chunk_sizes`, `metadata_cbor_base64` (or `null`), `document_format` (`"json"` or `"cbor"`), `offloaded`, `seed`, `start_time`, `cryptainer_base64`, `payload_ciphertext_base64`, `flightbox_file_hex` (the whole flightbox file, in hex, or `null`), and optional fields a binding may ignore |
 | `golden_parity_cases/test_golden_parity_cases_fresh.py` | Regenerates the cases into a temporary directory and compares them with `cases.json`, case by case |
-| `tests/test_binding_outputs_decryption.py` | Decrypts with wacryptolib, under strict validation, the cryptainers that a binding wrote with platform randomness into `WA_BINDING_OUTPUTS_DIR`, as listed by its `manifest.json` (cryptainer file, optional payload file, SHA-256 of the payload), and those of the Rust and Swift command-line tools, whose messages it compares |
+| `tests/test_binding_outputs_decryption.py` | Decrypts with wacryptolib, under strict validation, the cryptainers that a binding wrote with platform randomness into `WA_BINDING_OUTPUTS_DIR`, as listed by its `manifest.json` (cryptainer file, optional payload file, SHA-256 of the payload; a `.flightbox` file has no payload file, and is read with no finding), and those of the Rust and Swift command-line tools, whose messages it compares |
 | `scripts/compare_locked_crate_versions.py` | Compares the versions of the crates common to `ports/reimplementations/rust/Cargo.lock` and a given lockfile, naming each difference |
 
 The golden cases cover every payload cipher (`AES_CBC`, `AES_EAX`, `CHACHA20_POLY1305`), every asymmetric cipher
 (`RSA_OAEP`, `ECIES_X25519`, `ML_KEM_768`), Shamir shared secrets and nested symmetric layers, in both document
 formats, inline and offloaded, with and without metadata. Each case lists the chunk sizes to replay it with (0, the
 whole payload in one call, then 1, 16, 17 and 4099 bytes), all of which give the same bytes.
+
+21 of the cases are flightbox files, seven for each of the profiles `cbor_key_ciphertexts_01_single_layer_cbor`,
+`synthetic_nested_symmetric_layers` and `synthetic_all_payload_algos`: chunk sizes of 1, 15, 16, 17 and 4099 bytes,
+metadata with chunks of 17 bytes, and an empty payload. Since a flightbox file holds one chunk item per chunk call,
+each of these cases has a single chunk size, and `flightbox_file_hex` holds the whole file; its `cryptainer_base64`
+and `payload_ciphertext_base64` are those of the equivalent offloaded WA-CBOR cryptainer, the tail and the content of
+the chunks.
 
 To regenerate them, from the repository root, after building the Rust host tools
 (`cargo build -p wa_flightbox_host_tools` in `ports/reimplementations/rust`), with wacryptolib importable:
@@ -145,6 +171,12 @@ modules, each block stating why it is sound (tests may use `unsafe`).
 - **Outputs.** Each chunk call returns the payload ciphertext it produced, and finalization the rest of the payload
   ciphertext and then the cryptainer document. Through the C ABI the bytes are lent until the next call on the
   encryptor (chunk calls) or its release (finalization). Through JNI they are new `byte[]`, or `null` when empty.
+- **Flightbox files.** `wa_ffi_encryptor_create_flightbox_file` (JNI: `createFlightboxFileEncryptor`, with
+  `flightboxFileHead`) creates the encryptor over an in-memory destination whose commit does nothing, and returns the
+  label and the head, lent until finalization or release through the C ABI. Chunk calls return whole chunk items,
+  and finalization the last chunk item and the tail, the tail being also the cryptainer document. The document format
+  passed must be WA-CBOR. The header `include/wa_flightbox_ffi.h` states the two commit points left to the language
+  layer.
 - **Inputs.** Direct `ByteBuffer`s and Swift bytes are read in place. Java arrays are copied in windows of at most
   64 KiB into a scratch buffer of the encryptor, wiped before the call returns. A read-only heap `ByteBuffer` is
   copied into a window array of the wrapper, zero-filled after use.

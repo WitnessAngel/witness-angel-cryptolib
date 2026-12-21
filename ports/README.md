@@ -23,6 +23,18 @@ A port is of one of two kinds:
 | Java and Kotlin | binding (JNI) | [`bindings/java/`](bindings/java/README.md) | §10.5 |
 | Swift | binding (C ABI) | [`bindings/swift/`](bindings/swift/README.md) | §10.5 |
 
+Every port but MicroPython writes three layouts: an inline cryptainer, an offloaded cryptainer with its payload file,
+and a single flightbox file (`<name>.flightbox`), whose format is in
+[`docs/specifications/flightbox_file_format.md`](../docs/specifications/flightbox_file_format.md). A flightbox file is
+a CBOR sequence holding a label, the unfinished cryptainer (head), the payload ciphertext in chunks, and the finished
+cryptainer (tail), so that a file cut by a power loss is still read, as an unfinished cryptainer with the payload
+ciphertext of its whole chunks. Its documents are WA-CBOR. A writer commits the file to the storage device twice,
+after the head and after the tail; the C, Rust and Go libraries commit through their destination, the Java and Swift
+bindings through the output given to them, and the TypeScript binding leaves both commits to its caller (see the
+[bindings README](bindings/README.md)). The file helpers and command-line tools write it under the temporary name
+`<name>.flightbox~`, renamed once finished. `reimplementations/c-language/tests/interop/test_flightbox_file_interop.py`
+checks that every build writes the same flightbox files.
+
 The bindings also share these directories:
 
 - [`bindings/native_rust_ffi/`](bindings/native_rust_ffi/) holds the native layer of the Java and Swift bindings: one

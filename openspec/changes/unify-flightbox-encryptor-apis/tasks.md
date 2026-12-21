@@ -23,7 +23,7 @@
 
 ## 3. Bindings' internal layers over Rust
 
-- [ ] 3.1 Update the WebAssembly glue (`ports/bindings/typescript/rust/`) and `wa_flightbox_ffi` (`ports/bindings/native_rust_ffi/`) to the renamed Rust API, and rename their finalizing entry points:
+- [x] 3.1 Update the WebAssembly glue (`ports/bindings/typescript/rust/`) and `wa_flightbox_ffi` (`ports/bindings/native_rust_ffi/`) to the renamed Rust API, and rename their finalizing entry points:
   - the C ABI function `wa_ffi_encryptor_finish` becomes `wa_ffi_encryptor_finalize_cryptainer` (`c_abi.rs`);
   - the JNI native `finishEncryptor` becomes `finalizeCryptainer` (`jni_edge.rs`, `NATIVE_BRIDGE_METHODS`, and the package-private `NativeBridge` of the Java layer, which must change in the same commit);
   - the WASM handle method `finalize` becomes `finalizeCryptainer` (`wa_flightbox_wasm/src/encryptor.rs`), with its TypeScript call in `api.ts`.
@@ -33,6 +33,8 @@
   - the header freshness check, the header declaring no `wa_ffi_encryptor_finish`;
   - the golden-case replay tests of the three bindings.
 - [x] 3.2 Rename the build information key `library` to `implementation` in `wa_flightbox_ffi`'s build information, and add `native_library_version`. Verified by the updated `the_build_information_is_a_json_object_of_the_enabled_features` test.
+
+  _Task 3.1, 2026-12-21: `cargo test` passed in both workspaces (`wa_flightbox_ffi`: 26 tests, and the c-abi, jni and test-support suites of `tox -e java_flightbox`; `wa_flightbox_wasm`: 14 native tests, and the wasm-bindgen-test suites of 2026-12-20); `wa_flightbox_ffi.h` is fresh and declares `wa_ffi_encryptor_finalize_cryptainer`, no `wa_ffi_encryptor_finish`; the golden-case replays pass in TypeScript (Vitest, Node.js 26 and 22, Chromium, Firefox, WebKit), Java (`GoldenCaseReplayTest`, desktop and both emulators) and Swift (`swift test` in WSL). The WebAssembly handle's method is `finalize_cryptainer`, in the snake_case of the module's other methods, rather than `finalizeCryptainer`; only `api.ts` calls it (design.md, implementation decisions)._
 
 ## 4. C library
 

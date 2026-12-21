@@ -1123,6 +1123,11 @@ static void record_nested_all_layer_kinds(uint64_t seed, recording_destination_t
                 wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload + plan.offsets[index], plan.lengths[index]);
         }
         *finalization_status_out = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
+        if (*finalization_status_out != WA_STATUS_OK) {
+            /* A failed encryptor, its finalization included, refuses every later call, writing nothing */
+            WA_CHECK_STATUS(wa_cryptainer_encryptor_encrypt_chunk(encryptor, payload, 16u), WA_STATUS_WRONG_STATE);
+            WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_WRONG_STATE);
+        }
     } else {
         WA_CHECK(encryptor == NULL);
     }

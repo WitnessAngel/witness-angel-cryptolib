@@ -93,8 +93,8 @@
 - [x] 10.1 Update `ports/README.md` and `ports/bindings/README.md`: the flightbox layout of every port, and the output convention with its commit points. Verify that the bindings README names the commit points of TypeScript, Java and Swift, and promises no API that does not exist.
 - [x] 10.2 Add the CHANGELOG entry. Verify that it names the new calls of each language, the CLI options and the interop checks.
 - [ ] 10.3 Compare the documents of group 1 with the implementations: each deviation found during groups 2 to 9 is either fixed in the code, or written into the documents with the maintainer's agreement. Verify with the diff of `docs/` since the review of 1.5, reviewed by the maintainer.
-- [ ] 10.4 Run every tox environment of the ports (`rust_flightbox`, `go_flightbox`, `typescript_flightbox`, `java_flightbox`, `swift_flightbox`; `c_flightbox` in CI), the main Python suite, and the interop suite against every build. Verify that all pass, and list in the pull request description those that could not run on this machine.
-- [ ] 10.5 Run `openspec validate generalize-flightbox-file-format --strict`, and list each scenario of the deltas with the test that covers it. Verify that the list is in the pull request description, and that no scenario lacks a test.
+- [x] 10.4 Run every tox environment of the ports (`rust_flightbox`, `go_flightbox`, `typescript_flightbox`, `java_flightbox`, `swift_flightbox`; `c_flightbox` in CI), the main Python suite, and the interop suite against every build. Verify that all pass, and list in the pull request description those that could not run on this machine.
+- [x] 10.5 Run `openspec validate generalize-flightbox-file-format --strict`, and list each scenario of the deltas with the test that covers it. Verify that the list is in the pull request description, and that no scenario lacks a test.
 
 ## Workflow follow-up
 

@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.text.Normalizer;
 import java.util.Locale;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
@@ -24,6 +25,8 @@ import org.jspecify.annotations.Nullable;
  * for a flightbox file:
  *
  * <ul>
+ *   <li>the basename is converted to Unicode NFC (CLI specification section 2.5), so that a name has the same bytes
+ *       whatever the system which typed it; the directory is used as given;
  *   <li>a trailing {@code .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or {@code .flightbox} suffix of the
  *       basename, in any letter case, is stripped, and the lowercase suffix of the layout and format is appended,
  *       followed by {@code .payload} for the payload file;
@@ -68,7 +71,9 @@ public final class CryptainerFiles {
     /**
      * The cryptainer file name of a basename: the normalized basename ({@link #normalizeCryptainerBasename}) followed
      * by the cryptainer suffix of the format. {@code Clip} and {@code Clip.CRYPT.JSON} both give {@code
-     * Clip.crypt.cbor} in WA-CBOR.
+     * Clip.crypt.cbor} in WA-CBOR. The basename is converted to Unicode NFC before its suffix is handled: "e" followed
+     * by U+0301 becomes U+00E9 (NFC, not NFKC: compatibility characters such as U+FB01 are kept). A basename holding
+     * an unpaired surrogate is used as given.
      *
      * @param basename the basename, without directory
      * @param format the document format
@@ -83,7 +88,8 @@ public final class CryptainerFiles {
     /**
      * The flightbox file name of a basename: the normalized basename ({@link #normalizeCryptainerBasename}) followed
      * by {@link CryptainerEncryptor#FLIGHTBOX_FILE_SUFFIX}. {@code Clip}, {@code Clip.crypt.cbor} and {@code
-     * Clip.FlightBox} all give {@code Clip.flightbox}.
+     * Clip.FlightBox} all give {@code Clip.flightbox}. The basename is converted to Unicode NFC, as by {@link
+     * #cryptainerFileName}.
      *
      * @param basename the basename, without directory
      * @return the file name
@@ -98,7 +104,7 @@ public final class CryptainerFiles {
         if (basename.indexOf('/') >= 0 || basename.indexOf(File.separatorChar) >= 0) {
             throw new IllegalArgumentException("the basename " + basename + " holds a path separator");
         }
-        String stem = normalizeCryptainerBasename(basename);
+        String stem = normalizeCryptainerBasename(nfcName(basename));
         if (stem.isEmpty()) {
             throw new IllegalArgumentException("the basename " + basename + " is empty once its suffix is stripped");
         }
@@ -211,6 +217,24 @@ public final class CryptainerFiles {
                 }
             }
         }
+    }
+
+    /** The Unicode NFC form of a name, or the name as given when it holds an unpaired surrogate. */
+    static String nfcName(String name) {
+        if (Normalizer.isNormalized(name, Normalizer.Form.NFC)) {
+            return name;
+        }
+        for (int index = 0; index < name.length(); ++index) {
+            char character = name.charAt(index);
+            if (Character.isHighSurrogate(character)
+                    && index + 1 < name.length()
+                    && Character.isLowSurrogate(name.charAt(index + 1))) {
+                ++index;
+            } else if (Character.isSurrogate(character)) {
+                return name; // An unpaired surrogate: not valid Unicode, used as given
+            }
+        }
+        return Normalizer.normalize(name, Normalizer.Form.NFC);
     }
 
     /** {@link #encryptToFiles} in the flightbox file layout, writing {@code flightboxFile}. */

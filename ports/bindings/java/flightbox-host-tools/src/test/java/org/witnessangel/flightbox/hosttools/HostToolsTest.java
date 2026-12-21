@@ -7,6 +7,7 @@ package org.witnessangel.flightbox.hosttools;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import java.io.File;
 import org.junit.Test;
 import org.witnessangel.flightbox.DocumentFormat;
 
@@ -33,6 +34,45 @@ public class HostToolsTest {
             }
         }
         assertEquals("clip.crypt.cbor.payload", HostTools.buildPayloadPath("clip.crypt.cbor"));
+    }
+
+    /** "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD). */
+    private static final String NFC_CAFE = "Caf\u00e9";
+
+    private static final String NFD_CAFE = "Cafe\u0301";
+
+    @Test
+    public void namesAreConvertedToNfc() {
+        String[][] cases = {
+            {NFD_CAFE, NFC_CAFE},
+            {NFC_CAFE, NFC_CAFE},
+            {"recording.bin", "recording.bin"},
+            {"", ""},
+            {"\u1112\u1161\u11ab", "\ud55c"}, // Hangul conjoining jamo
+            {"Tie\u0302\u0301ng Vie\u0323\u0302t", "Ti\u1ebfng Vi\u1ec7t"}, // Stacked marks of Vietnamese
+            {"\ufb01le\u00b2", "\ufb01le\u00b2"}, // NFC, not NFKC
+            {NFD_CAFE + "\ud800", NFD_CAFE + "\ud800"}, // Unpaired surrogate: kept as given
+        };
+        for (String[] pair : cases) {
+            assertEquals(pair[0], pair[1], HostTools.nfcName(pair[0]));
+        }
+    }
+
+    @Test
+    public void onlyTheLastPathComponentIsConvertedToNfc() {
+        String nfdDirectory = "Re\u0301p";
+        assertEquals(NFC_CAFE, HostTools.pathWithNfcName(NFD_CAFE));
+        assertEquals(nfdDirectory + "/" + NFC_CAFE, HostTools.pathWithNfcName(nfdDirectory + "/" + NFD_CAFE));
+        assertEquals("/abs/" + nfdDirectory + "/x", HostTools.pathWithNfcName("/abs/" + nfdDirectory + "/x"));
+        assertEquals(nfdDirectory + "/", HostTools.pathWithNfcName(nfdDirectory + "/"));
+        String expectedBackslashedPath = File.separatorChar == '\\'
+                ? nfdDirectory + "\\" + NFC_CAFE
+                : "R\u00e9p\\" + NFC_CAFE; // A backslash is part of a name outside Windows
+        assertEquals(expectedBackslashedPath, HostTools.pathWithNfcName(nfdDirectory + "\\" + NFD_CAFE));
+        // Normalized first, then the cryptainer suffix is stripped in any letter case
+        assertEquals(
+                NFC_CAFE + ".crypt.cbor",
+                HostTools.buildCryptainerPath(HostTools.pathWithNfcName(NFD_CAFE + ".CRYPT"), DocumentFormat.CBOR));
     }
 
     @Test

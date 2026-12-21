@@ -19,6 +19,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.text.Normalizer;
 import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -167,6 +168,51 @@ public class CryptainerFilesTest {
             }
             return count;
         }
+    }
+
+    /** "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD). */
+    private static final String NFC_CAFE = "Caf\u00e9";
+
+    private static final String NFD_CAFE = "Cafe\u0301";
+
+    @Test
+    public void cryptainerFileNamesAreInNfc() {
+        assertEquals(NFC_CAFE + ".crypt.cbor", CryptainerFiles.cryptainerFileName(NFD_CAFE + ".CRYPT", DocumentFormat.CBOR));
+        assertEquals(NFC_CAFE + ".crypt.json", CryptainerFiles.cryptainerFileName(NFC_CAFE, DocumentFormat.EXTENDED_JSON));
+        assertEquals("\ud55c.crypt.cbor", CryptainerFiles.cryptainerFileName("\u1112\u1161\u11ab", DocumentFormat.CBOR));
+        assertEquals("Ti\u1ebfng Vi\u1ec7t", CryptainerFiles.nfcName("Tie\u0302\u0301ng Vie\u0323\u0302t"));
+        assertEquals("\ufb01le\u00b2", CryptainerFiles.nfcName("\ufb01le\u00b2")); // NFC, not NFKC
+        assertEquals("\ud83d\ude00" + NFC_CAFE, CryptainerFiles.nfcName("\ud83d\ude00" + NFD_CAFE)); // A surrogate pair
+        // An unpaired surrogate: used as given, never partially normalized
+        assertEquals(NFD_CAFE + "\ud800", CryptainerFiles.nfcName(NFD_CAFE + "\ud800"));
+        assertEquals("\udc00" + NFD_CAFE, CryptainerFiles.nfcName("\udc00" + NFD_CAFE));
+    }
+
+    /** Scenario "Java helper called with an NFD basename": the directory, in NFD too, is used as given. */
+    @Test
+    public void filesGetNfcNamesInTheGivenDirectory() throws Exception {
+        File nfdDirectory = new File(directory, "Re\u0301pertoire");
+        assertTrue(nfdDirectory.mkdir());
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            EncryptedFiles files = CryptainerFiles.encryptToFiles(
+                    profile,
+                    null,
+                    TestEnvironment.options(DocumentFormat.EXTENDED_JSON),
+                    new ByteArrayInputStream(TestData.generatedPayload(1000)),
+                    nfdDirectory,
+                    NFD_CAFE,
+                    CryptainerLayout.INLINE);
+            File cryptainerFile = files.getCryptainerFile();
+            assertEquals(new File(nfdDirectory, NFC_CAFE + ".crypt.json"), cryptainerFile);
+            String[] names = nfdDirectory.list();
+            if (names.length == 1 && System.getProperty("os.name", "").startsWith("Mac")) {
+                // The JVM of macOS creates files under decomposed names (NFD), whatever the names it is given
+                names[0] = Normalizer.normalize(names[0], Normalizer.Form.NFC);
+            }
+            assertArrayEquals(new String[] {NFC_CAFE + ".crypt.json"}, names);
+            assertTrue(cryptainerFile.delete());
+        }
+        assertTrue(nfdDirectory.delete());
     }
 
     /** Scenario "Files written in order" of the Java spec, the outputs being decrypted by wacryptolib. */

@@ -89,6 +89,7 @@ WASI_UNSUPPORTED_TESTS = {
 # of the process, so the characters outside that code page reach the tools as "?"
 JAVA_ON_WINDOWS_UNSUPPORTED_TESTS = {
     "test_non_ascii_paths": "the java launcher turns the arguments outside the ANSI code page into '?' on Windows",
+    "test_output_names_in_nfc": "the java launcher turns U+0301, outside the ANSI code page, into '?' on Windows",
 }
 
 

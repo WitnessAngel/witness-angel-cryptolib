@@ -5,6 +5,7 @@
 package org.witnessangel.flightbox.hosttools;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.CodeSource;
+import java.text.Normalizer;
 import org.jspecify.annotations.Nullable;
 import org.witnessangel.flightbox.CryptainerEncryptor;
 import org.witnessangel.flightbox.DocumentFormat;
@@ -142,6 +144,40 @@ final class HostTools {
             return null;
         }
         return stem;
+    }
+
+    /**
+     * The Unicode Normalization Form C of a name (CLI specification section 2.5): "e" followed by U+0301 becomes
+     * U+00E9, so that a name has the same bytes whatever the system which typed it. NFC, not NFKC: compatibility
+     * characters such as U+FB01 are kept. A name holding an unpaired surrogate is returned as given.
+     */
+    static String nfcName(String name) {
+        if (Normalizer.isNormalized(name, Normalizer.Form.NFC)) {
+            return name;
+        }
+        for (int index = 0; index < name.length(); ++index) {
+            char character = name.charAt(index);
+            if (Character.isHighSurrogate(character)
+                    && index + 1 < name.length()
+                    && Character.isLowSurrogate(name.charAt(index + 1))) {
+                ++index;
+            } else if (Character.isSurrogate(character)) {
+                return name; // An unpaired surrogate: not valid Unicode, used as given
+            }
+        }
+        return Normalizer.normalize(name, Normalizer.Form.NFC);
+    }
+
+    /**
+     * {@code path} with its last component (after the last {@code /}, or {@code /} or {@code \} on Windows) converted
+     * by {@link #nfcName}: the directory part designates existing directories, so it is kept as given.
+     */
+    static String pathWithNfcName(String path) {
+        int nameStart = path.lastIndexOf('/') + 1;
+        if (File.separatorChar == '\\') {
+            nameStart = Math.max(nameStart, path.lastIndexOf('\\') + 1);
+        }
+        return path.substring(0, nameStart) + nfcName(path.substring(nameStart));
     }
 
     /** The path of the offloaded payload file of a cryptainer file. */

@@ -1079,7 +1079,9 @@ public final class FlightboxEncryptFileCli {
             HostTools.STDERR.flush();
             return HostTools.EXIT_USAGE_ERROR;
         }
-        String basename = arguments.outputBasename != null ? arguments.outputBasename : arguments.inputPath;
+        // The name of the outputs in Unicode NFC, before the suffix handling; directories and inputs are used as given
+        String basename = HostTools.pathWithNfcName(
+                arguments.outputBasename != null ? arguments.outputBasename : arguments.inputPath);
         if (arguments.isFlightboxFile) {
             String flightboxFilePath = HostTools.buildFlightboxFilePath(basename);
             if (flightboxFilePath == null) {

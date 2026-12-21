@@ -168,6 +168,14 @@ private static byte[] readFile(File file) throws IOException {
 }
 ```
 
+This example names the files from the basename as given. `CryptainerFiles.encryptToFiles` (and
+`CryptainerFiles.cryptainerFileName`) apply the naming rules of the specification instead: the basename is converted
+to Unicode NFC (CLI specification section 2.5, so that "é" has the same bytes whatever the system that typed it),
+then a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` in any letter case is replaced by the suffix of the format;
+the directory is used as given. The JVM of macOS still creates files under decomposed (NFD) names, whatever the
+names it is given. `wa_flightbox_encrypt_file_cli` of `flightbox-host-tools` converts the last component of its
+output basename to NFC as well.
+
 ## Kotlin example
 
 The Kotlin API is the Java one: no Kotlin artifact exists. Nullness comes from the JSpecify annotations, profiles and

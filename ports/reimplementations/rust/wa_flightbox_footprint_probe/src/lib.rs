@@ -4,7 +4,7 @@
 
 //! Bare-metal build check and code size probe of the flightbox encryptor: a static library for targets without an
 //! operating system, whose single entry point loads a device profile and runs the whole encryptor API with the
-//! RustCrypto backend. Building it proves that the core crate and its default backend need nothing from `std`;
+//! RustCrypto backend, flightbox files included. Building it proves that the core crate and its default backend need nothing from `std`;
 //! linking it with `--gc-sections` from its entry point gives the flash footprint of an encryptor, the Rust
 //! runtime pieces it needs included (see `build_and_test_all_backends.sh`).
 //!
@@ -24,8 +24,9 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wa_flightbox::{
-    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind, OutputSink,
-    PlatformHooks, RandomFailure, Result, SinkError, decode_document_from_cbor, encrypt_payload_in_one_call,
+    CommittingSink, CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind,
+    OutputSink, PlatformHooks, RandomFailure, Result, SinkError, decode_document_from_cbor,
+    encrypt_payload_in_one_call,
 };
 use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
 
@@ -113,6 +114,14 @@ impl OutputSink for ProbeSink {
     }
 }
 
+/// A flightbox file destination: a firmware flushes its storage here.
+impl CommittingSink for ProbeSink {
+    fn commit(&mut self) -> core::result::Result<(), SinkError> {
+        self.checksum = self.checksum.rotate_left(1);
+        Ok(())
+    }
+}
+
 fn run(profile: &[u8], metadata: &[u8], payload: &[u8], use_cbor: bool) -> Result<u32> {
     let limits = EncryptorLimits::default();
     let device_profile = DeviceProfile::load_from_cbor(profile, &limits)?;
@@ -155,11 +164,26 @@ fn run(profile: &[u8], metadata: &[u8], payload: &[u8], use_cbor: bool) -> Resul
         payload,
         &mut cryptainer_sink,
     )?;
-    Ok(payload_sink.checksum ^ cryptainer_sink.checksum)
+
+    // Flightbox file, fed in two chunks, in WA-CBOR only
+    let mut flightbox_file_sink = ProbeSink { checksum: 0 };
+    if use_cbor {
+        let mut encryptor = CryptainerEncryptor::<RustCryptoBackend, _>::create_flightbox_file(
+            &device_profile,
+            metadata.as_ref(),
+            &options,
+            &mut hooks,
+            &mut flightbox_file_sink,
+        )?;
+        encryptor.encrypt_chunk(first_chunk)?;
+        encryptor.encrypt_chunk(second_chunk)?;
+        encryptor.finalize_cryptainer()?;
+    }
+    Ok(payload_sink.checksum ^ cryptainer_sink.checksum ^ flightbox_file_sink.checksum)
 }
 
 /// Load the device profile and create two cryptainers of the payload, offloaded then inline, in WA-CBOR when
-/// `use_cbor` is not 0, else in Extended JSON. Returns a checksum of the outputs, or 0xffffff00 plus the position
+/// `use_cbor` is not 0, else in Extended JSON, then a flightbox file of it with WA-CBOR. Returns a checksum of the outputs, or 0xffffff00 plus the position
 /// of the error kind in `ErrorKind::ALL`.
 ///
 /// # Safety

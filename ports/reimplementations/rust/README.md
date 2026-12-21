@@ -99,9 +99,30 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
   `create_offloaded()` streams it to a sink. `encrypt_payload_in_one_call()` does everything for a small payload.
   The names are those of every flightbox implementation (the cross-language API table of the encryptor
   specification, section 10): `encrypt_chunk`, `finalize_cryptainer`, and `write_to` on the finished cryptainer.
-- **Getters**: `document_format()` and `is_offloaded()` on an encryptor, in any state; `document_format()`,
-  `cryptainer_suffix()` (`.crypt.json` or `.crypt.cbor`) and the tree `cryptainer()` on a finished cryptainer;
-  `limits()` on a profile. `OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
+- **Flightbox files**: `create_flightbox_file()` writes the whole recording as one `.flightbox` file
+  (`docs/specifications/flightbox_file_format.md`), a CBOR sequence of a label, a head (the cryptainer in its
+  `STARTED` state), chunks of payload ciphertext and a tail (the `FINISHED` cryptainer), which wacryptolib reads
+  back up to its last complete document if the device stops before the end. Its documents are WA-CBOR:
+  `DocumentFormat::BuildDefault` or `Cbor`; `ExtendedJson` gives `ErrorKind::InvalidArgument`, and a build without
+  `wa-cbor` gives `ErrorKind::UnsupportedFeature`, before any random draw. A profile and metadata whose tail would
+  exceed 16 MiB give `ErrorKind::InvalidProfile` before anything is written. The draws are those of
+  `create_offloaded()` in WA-CBOR: the tail is the `.crypt.cbor` file of the same draws, and the chunks hold its
+  `.payload` file. `write_to()` on the finished cryptainer writes the tail again.
+- **The committing sink**: the destination of a flightbox file is a `CommittingSink`, an `OutputSink` with a
+  `commit()` that the encryptor calls exactly twice: once the label and the head are written, before the creation
+  returns, and once the tail is written, at finalization. A firmware makes the bytes durable there (`f_sync()` of
+  FatFs, `fsync()`); a commit error stops the operation (`ErrorKind::SinkWriteFailure`). `Vec<u8>` commits nothing,
+  and `&mut S` commits through `S`. Naming the file is up to the layer that owns it: `FLIGHTBOX_FILE_SUFFIX` is
+  `.flightbox`, and `TEMPORARY_FILE_SUFFIX`, `~`, names the file while it is written (the host CLI renames
+  `<name>.flightbox~` to `<name>.flightbox` once finished).
+- **Tiny chunks** cost space in a flightbox file: each `encrypt_chunk()` call writes at most one chunk item, whose
+  header takes 1 byte below 24 bytes of ciphertext, 2 below 256, 3 below 64 KiB and 5 beyond, and a reader goes
+  through items one by one. An AES_CBC layer holds back the bytes of an incomplete block, so a call of fewer than
+  16 bytes may write nothing. Chunks of a few KiB keep the overhead under 0.1 %.
+- **Getters**: `document_format()`, `is_offloaded()` (true for a flightbox file too) and `is_flightbox_file()` on
+  an encryptor, in any state; `document_format()`, `cryptainer_suffix()` (`.crypt.json`, `.crypt.cbor` or
+  `.flightbox`) and the tree `cryptainer()` on a finished cryptainer; `limits()` on a profile.
+  `OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
 - **Version and build information**: `wa_flightbox::VERSION`, and `build_information::<B>()`, whose fields
   (`implementation` `"rust"`, `version`, `backend`, `document_formats`, `test_support`) are the keys of the build
   information of the other implementations; the `build-info` subcommand of the test driver prints them.
@@ -190,18 +211,22 @@ Limits are run-time values, in `EncryptorLimits` (given when a profile is loaded
 ### Measured footprint
 
 Code size of `wa_flightbox_footprint_probe`: a function loading a profile, decoding metadata and creating an
-offloaded then an inline cryptainer with the RustCrypto backend, linked alone with `--gc-sections` (rustc 1.96.1,
+offloaded then an inline cryptainer, then a flightbox file in CBOR builds, with the RustCrypto backend, linked alone with `--gc-sections` (rustc 1.96.1,
 release profile of the workspace: `opt-level = "s"`, LTO, one codegen unit, `panic = "abort"`). It is what a
 firmware using the whole API adds, allocator support and compiler builtins included:
 
 | Build | Cortex-M33 (`thumbv8m.main-none-eabihf`) | Cortex-M4 (`thumbv7em-none-eabihf`) |
 |---|---|---|
-| CBOR-only | 130,340 B | 130,282 B |
-| JSON-only | 132,264 B | 132,036 B |
+| CBOR-only | 137,272 B | 137,206 B |
+| JSON-only | 138,672 B | 138,440 B |
 
-Of the CBOR-only Cortex-M33 figure: SHA-2 34.0 KB (26 KB of which is the SHA-512 compression function, used by
-RSA-OAEP), the library itself 33.8 KB, big integers for RSA 24.5 KB, backend glue 7.1 KB, ML-KEM 5.5 KB, X25519
-4.7 KB, AES 2.6 KB, `alloc`, `core` and compiler builtins 6.6 KB.
+Of the CBOR-only Cortex-M33 figure, by demangled symbol name: the library itself 41.1 KB, SHA-2 34.0 KB (26 KB of
+which is the SHA-512 compression function, used by RSA-OAEP), big integers for RSA 24.5 KB, backend glue 9.4 KB,
+ML-KEM 5.0 KB, X25519 2.9 KB, AES 2.6 KB, and 16.1 KB of `alloc`, `core`, compiler builtins and smaller crates.
+
+Flightbox files add 2,124 B to the CBOR-only figure and 1,620 B to the JSON-only one (Cortex-M33, measured the same
+way against the build before them): the framing of the payload pipeline is compiled in every build, the head and
+tail writing in CBOR builds only.
 
 These figures are not comparable with the table of the C README, which gives totals of static archives before
 the linker's garbage collection: a Rust static library carries the whole standard `core` and `alloc`, so only a

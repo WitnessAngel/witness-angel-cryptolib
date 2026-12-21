@@ -4,7 +4,8 @@
 
 # libFuzzer targets of the flightbox encryptor, run with cargo-fuzz on a nightly toolchain (Linux):
 #   cargo +nightly fuzz run wacbor_subprofile_decoder <corpus dir> <seed dir> -- -max_total_time=60
-# Seeds come from ports/reimplementations/c-language/tests/fuzz/generate_fuzz_seed_corpora.py, as for the C targets.
+# Seeds come from ports/reimplementations/c-language/tests/fuzz/generate_fuzz_seed_corpora.py, as for the C targets
+# (flightbox_file_chunks, a Rust-only target, gets a few seeds from build_and_test_all_backends.sh).
 # This package is its own workspace: libfuzzer-sys only builds for fuzzing.
 
 [package]
@@ -21,6 +22,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 wa_flightbox = { path = "../wa_flightbox" }
+wa_flightbox_backend_conformance = { path = "../wa_flightbox_backend_conformance" }
 wa_flightbox_backend_rustcrypto = { path = "../wa_flightbox_backend_rustcrypto" }
 
 [[bin]]
@@ -33,6 +35,13 @@ bench = false
 [[bin]]
 name = "device_profile_loader"
 path = "fuzz_targets/device_profile_loader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flightbox_file_chunks"
+path = "fuzz_targets/flightbox_file_chunks.rs"
 test = false
 doc = false
 bench = false

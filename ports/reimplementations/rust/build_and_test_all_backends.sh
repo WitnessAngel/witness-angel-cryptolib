@@ -252,7 +252,12 @@ if cargo +nightly fuzz --version >/dev/null 2>&1; then
     (cd "$REPOSITORY_DIR" && PYTHONPATH="$REPOSITORY_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
         "$PYTHON" "$REPOSITORY_DIR/ports/reimplementations/c-language/tests/fuzz/generate_fuzz_seed_corpora.py" \
         "$FUZZ_DIR/fuzz_seeds")
-    for target in wacbor_subprofile_decoder device_profile_loader; do
+    # Seeds of the flightbox file target: layer combination, slice size and metadata, hook seed, 16-bit chunk lengths
+    mkdir -p "$FUZZ_DIR/fuzz_seeds/flightbox_file_chunks"
+    printf '\000\000\001\020\000\001\000\000\000' >"$FUZZ_DIR/fuzz_seeds/flightbox_file_chunks/cbc_small_chunks"
+    printf '\006\007\002\377\017\021\000\003\000' >"$FUZZ_DIR/fuzz_seeds/flightbox_file_chunks/three_layers"
+    printf '\007\005\003' >"$FUZZ_DIR/fuzz_seeds/flightbox_file_chunks/no_chunk"
+    for target in wacbor_subprofile_decoder device_profile_loader flightbox_file_chunks; do
         corpus_dir="$FUZZ_DIR/fuzz_corpus/$target"
         artifact_dir="$FUZZ_DIR/fuzz_artifacts/$target/"
         mkdir -p "$corpus_dir" "$artifact_dir"

@@ -3,17 +3,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Checks of the portable primitives of the core crate (CMAC, EAX, the symmetric streams, HKDF, HPKE, RSA-OAEP,
-//! key wrapping) over a given backend: they are written once in the core crate, and must give the same results
-//! whatever the backend under them. Vectors are published ones (SP 800-38B, RFC 5869, RFC 9180) or come from
+//! key wrapping, and the flightbox file writer over them) over a given backend: they are written once in the core
+//! crate, and must give the same results whatever the backend under them. Vectors are published ones (SP 800-38B, RFC 5869, RFC 9180) or come from
 //! wacryptolib and pycryptodome with injected randomness. Like the conformance checks, these panic on the first
 //! difference.
 
+use core::cell::RefCell;
+
 use wa_flightbox::crypto_backend::CryptoBackend;
-use wa_flightbox::{DocumentFormat, ErrorKind, Value, internals};
+use wa_flightbox::{
+    CommittingSink, CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, ErrorKind,
+    FLIGHTBOX_FILE_SUFFIX, OutputSink, SinkError, Value, internals,
+};
 
 use crate::test_support::{
-    DeterministicHooks, ReplayedRandomHooks, encode_hex, hex_array_field, hex_field, integer_field, items, text_field,
-    vectors,
+    DeterministicHooks, ReplayedRandomHooks, device_profile_sample, encode_hex, hex_array_field, hex_field,
+    integer_field, items, text_field, vectors,
 };
 
 fn assert_bytes_eq(actual: &[u8], expected: &[u8], what: &str) {
@@ -45,6 +50,7 @@ pub fn check_all<B: CryptoBackend>() {
     check_hpke_base_mode_seal::<B>();
     check_rsa_oaep::<B>();
     check_key_struct_wrapping::<B>();
+    check_flightbox_file_writer::<B>();
 }
 
 /// AES-256 CMAC: the examples of SP 800-38B D.3, the message being fed whole and in pieces of 1, 15, 16 and 17
@@ -415,4 +421,146 @@ pub fn check_key_struct_wrapping<B: CryptoBackend>() {
         }
     }
     assert!(internals::is_asymmetric_cipher_algo("RSA_OAEP") && !internals::is_asymmetric_cipher_algo("AES_CBC"));
+}
+
+/// The destination of a flightbox file: its bytes, and where the commits happened.
+#[derive(Default)]
+struct FlightboxFileRecording {
+    bytes: Vec<u8>,
+    commit_positions: Vec<usize>,
+}
+
+/// A destination over a shared recording, read between the calls of the encryptor.
+struct FlightboxFileDestination<'a>(&'a RefCell<FlightboxFileRecording>);
+
+impl OutputSink for FlightboxFileDestination<'_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+        self.0.borrow_mut().bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+impl CommittingSink for FlightboxFileDestination<'_> {
+    fn commit(&mut self) -> Result<(), SinkError> {
+        let mut recording = self.0.borrow_mut();
+        let position = recording.bytes.len();
+        recording.commit_positions.push(position);
+        Ok(())
+    }
+}
+
+/// The content of the chunk item that `item` is exactly, its header being in its shortest form.
+fn flightbox_chunk_content(item: &[u8]) -> &[u8] {
+    let (initial_byte, rest) = item.split_first().expect("a chunk item");
+    assert_eq!(initial_byte >> 5, 2, "a chunk item is a byte string");
+    let (length, header_rest_length, minimum_length) = match initial_byte & 0x1F {
+        additional_information @ 0..=23 => (usize::from(additional_information), 0, 1),
+        24 => (usize::from(rest[0]), 1, 24),
+        25 => (usize::from(u16::from_be_bytes([rest[0], rest[1]])), 2, 0x100),
+        26 => (
+            u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize,
+            4,
+            0x1_0000,
+        ),
+        other => panic!("chunk header with the additional information {other}"),
+    };
+    assert!(
+        length >= minimum_length,
+        "the header of a {length}-byte chunk is in its shortest form"
+    );
+    let content = &rest[header_rest_length..];
+    assert_eq!(content.len(), length, "one chunk item per call");
+    content
+}
+
+/// The flightbox file writer (`docs/specifications/flightbox_file_format.md`, section 11.1) over the backend: with
+/// the three payload cipher algorithms and uneven chunks, the file is the label, a head committed by the creation,
+/// at most one shortest chunk item per chunk call and at finalization, and a tail committed by the finalization; the
+/// tail is the offloaded WA-CBOR cryptainer of the same random draws, and the chunks hold its payload ciphertext.
+/// Skipped in builds without WA-CBOR, where the creation is refused.
+pub fn check_flightbox_file_writer<B: CryptoBackend>() {
+    if !DocumentFormat::Cbor.is_enabled() {
+        return;
+    }
+    let limits = EncryptorLimits::default();
+    let profile = DeviceProfile::load_from_cbor(&device_profile_sample("nested_all_layer_kinds"), &limits)
+        .expect("the nested_all_layer_kinds sample loads");
+    let options = EncryptorOptions {
+        document_format: DocumentFormat::Cbor,
+        payload_processing_slice_size: 32,
+    };
+    let payload: Vec<u8> = (0..1000u32).map(|index| (index * 7 + 3) as u8).collect();
+    let chunks = [
+        &payload[..1],
+        &payload[1..1],
+        &payload[1..17],
+        &payload[17..300],
+        &payload[300..],
+    ];
+
+    let mut payload_ciphertext = Vec::new();
+    let mut offloaded_cryptainer = Vec::new();
+    let mut hooks = DeterministicHooks::new(11);
+    let mut encryptor =
+        CryptainerEncryptor::<B, _>::create_offloaded(&profile, None, &options, &mut hooks, &mut payload_ciphertext)
+            .expect("offloaded creation");
+    for chunk in chunks {
+        encryptor.encrypt_chunk(chunk).expect("offloaded chunk");
+    }
+    encryptor
+        .finalize_cryptainer()
+        .expect("offloaded finalization")
+        .write_to(&mut offloaded_cryptainer)
+        .expect("offloaded cryptainer writing");
+
+    let recording = RefCell::new(FlightboxFileRecording::default());
+    let mut hooks = DeterministicHooks::new(11);
+    let mut encryptor = CryptainerEncryptor::<B, _>::create_flightbox_file(
+        &profile,
+        None,
+        &options,
+        &mut hooks,
+        FlightboxFileDestination(&recording),
+    )
+    .expect("flightbox file creation");
+    let head_end = recording.borrow().bytes.len();
+    assert_eq!(
+        recording.borrow().commit_positions,
+        [head_end],
+        "the head is committed by the creation"
+    );
+    let mut call_ends = Vec::new();
+    for chunk in chunks {
+        encryptor.encrypt_chunk(chunk).expect("flightbox file chunk");
+        call_ends.push(recording.borrow().bytes.len());
+    }
+    let finished = encryptor.finalize_cryptainer().expect("flightbox file finalization");
+    assert_eq!(finished.cryptainer_suffix(), FLIGHTBOX_FILE_SUFFIX);
+    let recording = recording.into_inner();
+    let file = recording.bytes.as_slice();
+    assert_eq!(
+        recording.commit_positions,
+        [head_end, file.len()],
+        "the tail is committed by the finalization"
+    );
+
+    assert_bytes_eq(
+        &file[..12],
+        &[0xD9, 0xD9, 0xF8, 0xDA, 0x57, 0x41, 0x43, 0x53, 0x43, 0x42, 0x4F, 0x52],
+        "flightbox file label",
+    );
+    let tail_start = file.len().checked_sub(offloaded_cryptainer.len()).expect("a tail");
+    assert_bytes_eq(&file[tail_start..], &offloaded_cryptainer, "flightbox file tail");
+    // STARTED becomes FINISHED, and the payload_macs of the AES_EAX and CHACHA20_POLY1305 layers get their tag
+    assert_eq!(offloaded_cryptainer.len(), head_end - 12 + 1 + 2 * 21, "tail size");
+    let mut chunk_contents = Vec::new();
+    let mut start = head_end;
+    call_ends.push(tail_start);
+    for end in call_ends {
+        if end > start {
+            chunk_contents.extend_from_slice(flightbox_chunk_content(&file[start..end]));
+        }
+        start = end;
+    }
+    assert_bytes_eq(&chunk_contents, &payload_ciphertext, "flightbox file chunks");
 }

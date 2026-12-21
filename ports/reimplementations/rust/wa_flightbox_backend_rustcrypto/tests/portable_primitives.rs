@@ -43,6 +43,11 @@ fn key_struct_wrapping() {
 }
 
 #[test]
+fn flightbox_file_writer() {
+    checks::check_flightbox_file_writer::<RustCryptoBackend>();
+}
+
+#[test]
 fn whole_suite() {
     checks::check_all::<RustCryptoBackend>();
 }

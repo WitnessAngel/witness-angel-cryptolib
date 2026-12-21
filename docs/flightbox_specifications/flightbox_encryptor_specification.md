@@ -683,9 +683,11 @@ cryptainer's root one (§6.3). Every public key MUST satisfy the constraints of 
 ### 5.4 Cryptainer metadata
 
 `cryptainer_metadata` is copied into the cryptainer and into every key struct (§6.5), so it is
-serialized with the cryptainer file format and with `F`. wacryptolib accepts any dict of §2 types (and
-checks nothing else in Extended JSON mode); for portability, encryptors SHOULD restrict metadata to what
-both formats and every reader handle:
+serialized with the cryptainer file format and with `F`. wacryptolib accepts, whatever the formats
+actually used, any dict of §2 types that both formats carry faithfully: text map keys, at most 63 nesting
+levels (WA-CBOR's 64, minus the level of the holding map), no Extended JSON keyword map, and only Unicode
+scalar values in text (`check_cryptainer_metadata_sanity()`, see below); for portability, encryptors SHOULD
+restrict metadata further, to what every reader handles:
 
 - maps with text keys, arrays, text strings, booleans, null, bytes and UUIDs;
 - integers within the signed 64-bit range (larger ones become bignums in WA-CBOR);
@@ -1106,6 +1108,9 @@ the stream is interrupted before finalization.
   before streaming starts, it deletes the payload file and savegame it created; implementations SHOULD
   likewise delete the partial files they created on any failure, unless they deliberately keep the
   savegame for recovery.
+- A final cryptainer file name MUST NOT end with `~`: it would be taken for the savegame of another
+  cryptainer, and its payload file would be the one of the cryptainer named without this suffix.
+  wacryptolib's streaming pipeline refuses such names with a `ValueError`, before creating any file.
 - **Flightbox file output** (third layout, §9.2): the cryptainer and its ciphertext are streamed into a
   single append-only file, `<basename>.flightbox~`, renamed to `<basename>.flightbox` after finalization.
   The `STARTED` cryptainer (the head) is written and committed to the storage device before the first
@@ -1706,7 +1711,7 @@ Notes:
 | Algo | Public key | Constraints | Ciphertext sizes | Checked by |
 |---|---|---|---|---|
 | `RSA_OAEP` | RSA public key `(n, e)`; PEM `SubjectPublicKeyInfo` in CPython | modulus **≥ 2048 bits**; `n` odd and ≥ 3, `e` odd, `3 ≤ e < n`, `gcd(n, e) = 1` (generated keys use `e = 65537`; an even `e` matches no private key, so what it encrypts could never be decrypted) | each chunk is exactly `k` bytes, `k` = modulus byte length (256 for RSA-2048); plaintext chunks ≤ 60 bytes, well under the OAEP-SHA-512 limit of `k − 130` bytes (126 for RSA-2048) | `_check_asymmetric_key_length_bits()` at encryption; public numbers on key import (pycryptodome `construct()`, fallback `_check_rsa_public_numbers()`), and all of them, `e` odd included, before encrypting (`_check_rsa_encryption_key()`) |
-| `ECIES_X25519` | X25519 public key, 32 raw bytes (RFC 7748); PEM `SubjectPublicKeyInfo` with OID 1.3.101.110 and no parameters in CPython | must be on **Curve25519** (an Ed25519 or NIST-curve key is rejected); **low-order points rejected**: u ∈ {0, 1, the two order-8 points, p−1}, including their non-canonical encodings (u + p, u + 2p); non-canonical u is reduced mod p; the sealing also fails if the X25519 shared secret is all zeros | `kem_ciphertext`: 32 bytes; `ciphertext`: plaintext length + 16 | `_check_x25519_key()` at encryption; import functions and HPKE layer of both backends |
+| `ECIES_X25519` | X25519 public key, 32 raw bytes (RFC 7748); PEM `SubjectPublicKeyInfo` with OID 1.3.101.110 and no parameters in CPython | must be on **Curve25519** (an Ed25519 or NIST-curve key is rejected); **low-order points rejected**: u ∈ {0, 1, the two order-8 points, p−1}, including their non-canonical encoding u + p (u + 2p is not a distinct 32-byte encoding, since RFC 7748 masks bit 255); when importing a key, wacryptolib clears bit 255 and reduces u ≥ p mod p, but encryptors working on raw keys (device profiles, the C, Rust, Go and MicroPython ones) MUST reject non-canonical keys (bit 255 set, or u ≥ p), as the device profile specification §5 requires; keys exported by wacryptolib are always canonical; the sealing also fails if the X25519 shared secret is all zeros | `kem_ciphertext`: 32 bytes; `ciphertext`: plaintext length + 16 | `_check_x25519_key()` at encryption; import functions and HPKE layer of both backends |
 | `ML_KEM_768` | ML-KEM public (encapsulation) key, PEM `SubjectPublicKeyInfo` | parameter set **exactly ML-KEM-768** (FIPS 203): ML-KEM-512 and ML-KEM-1024 keys are rejected; if a private key is given, its public part is used | encapsulation key: 1184 bytes; `kem_ciphertext`: 1088 bytes; `ciphertext`: plaintext length + 16 | `check_pq_key_algo()` at import and encryption; pycryptodome only (no fallback) |
 
 The key generation rules of `keygen.py` for trustees match these bounds: RSA keys of 2048

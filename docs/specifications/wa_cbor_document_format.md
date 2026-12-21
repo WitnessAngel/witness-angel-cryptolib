@@ -126,7 +126,8 @@ Readers MUST reject the whole document, without returning a partial result, when
 - tag 37 over anything but a byte string of exactly 16 bytes;
 - tag 0 over anything but a text string matching the RFC 3339 `date-time` production, with an offset, with at most
   three fraction digits, and with an offset whose hours are at most 23 (the letters `T` and `Z` may be lowercase,
-  as RFC 3339 allows; the offset `-00:00` means UTC);
+  as RFC 3339 allows; the offset `-00:00` means UTC), and naming an existing date and time: seconds are at most 59
+  (the RFC 3339 leap second `:60` is rejected), and the day must exist in its month (no February 30);
 - tag 2 or 3 over anything but a byte string;
 - tag 4 over anything but an array of exactly two items, whose exponent is an integer of major type 0 or 1, and
   whose mantissa is an integer of major type 0 or 1, or a bignum;

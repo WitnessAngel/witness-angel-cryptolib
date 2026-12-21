@@ -1310,7 +1310,14 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   the UTF-8 bytes of `str.encode()` strictly, since MicroPython's `str` doesn't ensure it; integrators MUST
   use it rather than a bare `FlightBox`, after which `FlightboxUtilitiesImpl.dump_to_json_bytes()` refuses
   ill-formed metadata in key structs only, after some random draws, and nothing checks the cryptoconf;
-- key ciphertexts in Extended JSON only (`F = json`, no `dump_to_cbor_bytes`);
+- key ciphertexts in Extended JSON only (`F = json`, no `dump_to_cbor_bytes`); floats, which MicroPython's
+  `json.dumps()` may write with too few digits, are refused (`UnsupportedFeatureError`) in the metadata of
+  key structs, so integrators SHOULD keep floats out of the `cryptainer_metadata` of this port;
+- integers of arbitrary precision required (firmware built with `MICROPY_LONGINT_IMPL_MPZ`, the default
+  of most ports): RSA and X25519 arithmetic would silently wrap on 64-bit integers, so importing the
+  `cryptainer` package raises `ImportError` on other firmwares; RSA-OAEP takes SHA-512 explicitly, and the
+  vendored `pkcs1` resolves its SHA-1 default lazily, so that firmwares without `hashlib.sha1` (no TLS)
+  can import it;
 - Extended JSON which is **not byte-exact** (accepted deviation from the SHOULD of §2 and from §2.1):
   MicroPython's `json.dumps()` can neither sort keys nor escape non-ASCII characters, so that on
   MicroPython object keys come in the order of the dicts, and non-ASCII characters are written as raw

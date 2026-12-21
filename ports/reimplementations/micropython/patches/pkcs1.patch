@@ -51,3 +51,61 @@
      if isinstance(data, basestring):
          print('length', len(data))
          print(textwrap.fill(''.join(['%s ' % x.encode('hex') for x in data]), 72))
+--- a/pkcs1/mgf.py
++++ b/pkcs1/mgf.py
+@@ -2,7 +2,7 @@
+ 
+ from .primitives import integer_ceil, i2osp
+ 
+-def mgf1(mgf_seed, mask_len, hash_class=hashlib.sha1):
++def mgf1(mgf_seed, mask_len, hash_class=None):
+     '''
+        Mask Generation Function v1 from the PKCS#1 v2.0 standard.
+ 
+@@ -12,6 +12,8 @@
+ 
+        Return value: a pseudo-random mask, as a byte string
+        '''
++    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
++        hash_class = hashlib.sha1
+     h_len = hash_class().digest_size
+     if mask_len > 0x10000:
+         raise ValueError('mask too long')
+--- a/pkcs1/rsaes_oaep.py
++++ b/pkcs1/rsaes_oaep.py
+@@ -5,7 +5,7 @@
+ from . import mgf
+ from .defaults import default_crypto_random
+ 
+-def encrypt(public_key, message, label=b'', hash_class=hashlib.sha1,
++def encrypt(public_key, message, label=b'', hash_class=None,
+         mgf=mgf.mgf1, seed=None, rnd=default_crypto_random):
+     '''Encrypt a byte message using a RSA public key and the OAEP wrapping
+        algorithm,
+@@ -26,6 +26,8 @@
+        the encrypted string of the same length as the public key
+     '''
+ 
++    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
++        hash_class = hashlib.sha1
+     hash = hash_class()
+     h_len = hash.digest_size
+     k = public_key.byte_size
+@@ -48,7 +50,7 @@
+     output = primitives.i2osp(c, k)
+     return output
+ 
+-def decrypt(private_key, message, label=b'', hash_class=hashlib.sha1,
++def decrypt(private_key, message, label=b'', hash_class=None,
+         mgf=mgf.mgf1):
+     '''Decrypt a byte message using a RSA private key and the OAEP wrapping algorithm,
+ 
+@@ -63,6 +65,8 @@
+        Return value:
+        the string before encryption (decrypted)
+     '''
++    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
++        hash_class = hashlib.sha1
+     hash = hash_class()
+     h_len = hash.digest_size
+     k = private_key.byte_size

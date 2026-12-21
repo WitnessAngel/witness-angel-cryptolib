@@ -207,6 +207,25 @@ def _perform_chunked_encryption_via_rsa_oaep(plaintext: bytes, key_dict: dict) -
     return dict(ciphertext_chunks=ciphertext_chunks)
 
 
+def _contains_float(data) -> bool:
+    """Return True if a data tree holds a float, as a value at any depth (iteratively, without recursion)."""
+    pending_items = [data]
+    seen_container_ids = set()  # Cyclic data, which the JSON encoder refuses anyway, must not loop forever here
+    while pending_items:
+        item = pending_items.pop()
+        if isinstance(item, float):
+            return True
+        if isinstance(item, (dict, list, tuple)):
+            if id(item) in seen_container_ids:
+                continue
+            seen_container_ids.add(id(item))
+        if isinstance(item, dict):
+            pending_items.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending_items.extend(item)
+    return False
+
+
 class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
     """
     THIS CLASS IS PRIVATE API
@@ -235,6 +254,10 @@ class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
         raise InvalidInputError(msg)  # A RuntimeError subclass
 
     def dump_to_json_bytes(self, data):
+        # Last resort for the floats that ValidatingFlightBox would have refused: relaxed Extended JSON passes them to
+        # json.dumps(), whose repr() loses digits on MicroPython 1.22, so they would differ from the cleartext metadata
+        if _contains_float(data):
+            raise UnsupportedFeatureError("Floats are not supported in cryptainer metadata (in a key struct)")
         json_bytes = dump_to_json_bytes(data)
         # Last resort for the strings that ValidatingFlightBox would have refused, e.g. with a bare FlightBox: the
         # key struct holding them is then refused before any output, if only after some random draws

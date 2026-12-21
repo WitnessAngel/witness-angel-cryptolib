@@ -613,3 +613,50 @@ def test_micropython_utilities_reject_unsupported_algos_without_assertions(port,
         flightbox.generate_cryptainer_base_and_secrets(cryptoconf)
     with pytest.raises(port.InvalidInputError, match="Unsupported key cipher algo 'ML_KEM_768'"):
         flightbox.generate_cryptainer_base_and_secrets(_cryptoconf([_asymmetric_layer("ML_KEM_768")]))
+
+
+def test_micropython_bare_flightbox_refuses_float_metadata(port, trustee_keys):
+    # MPY3-4: the bare core wrote floats through relaxed Extended JSON, whose repr() loses digits on MicroPython 1.22
+    _keystore_pool, public_key_parameters = trustee_keys
+    utilities = _build_flightbox(port, _keystore_data(public_key_parameters))._fbu
+    flightbox = port.FlightBox(utilities)
+    for cryptainer_metadata in ({"y": 0.1}, {"a": [1, {"b": (2, 1e300)}]}):
+        with pytest.raises(port.UnsupportedFeatureError, match="Floats are not supported"):
+            flightbox.generate_cryptainer_base_and_secrets(_cryptoconf(), cryptainer_metadata=cryptainer_metadata)
+    with pytest.raises(port.UnsupportedFeatureError, match="Floats are not supported"):
+        utilities.dump_to_json_bytes({"key_bytes": b"abc", "cryptainer_metadata": {"y": float("nan")}})
+    cyclic_list = [1]
+    cyclic_list.append(cyclic_list)
+    assert not port._contains_float(cyclic_list)  # Terminates
+    assert utilities.dump_to_json_bytes({"y": [1, True, None, "z"]})  # Other values are still accepted
+
+
+def test_micropython_port_requires_arbitrary_precision_integers():
+    # MPY2-4: on firmwares with 64-bit integers at most, bignum arithmetic would silently wrap
+    port_package = _load_module_from_path(
+        "_port_cryptainer_package_init", MICROPYTHON_DIR / "src" / "cryptainer" / "__init__.py"
+    )
+    assert port_package._has_arbitrary_precision_integers()
+
+    class _WrappingInt(int):  # Like MICROPY_LONGINT_IMPL_LONGLONG, without overflow checks
+        def _wrap(self, value):
+            return _WrappingInt(((value + (1 << 63)) % (1 << 64)) - (1 << 63))
+
+        def __lshift__(self, other):
+            return self._wrap(int(self) << int(other))
+
+        def __rshift__(self, other):
+            return self._wrap(int(self) >> int(other))
+
+        def __mul__(self, other):
+            return self._wrap(int(self) * int(other))
+
+        def __sub__(self, other):
+            return self._wrap(int(self) - int(other))
+
+    class _OverflowingInt(int):  # Like builds raising on overflow
+        def __lshift__(self, other):
+            raise OverflowError("small int overflow")
+
+    assert not port_package._has_arbitrary_precision_integers(one=_WrappingInt(1))
+    assert not port_package._has_arbitrary_precision_integers(one=_OverflowingInt(1))

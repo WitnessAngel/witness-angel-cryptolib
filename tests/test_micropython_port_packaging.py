@@ -123,6 +123,35 @@ def test_micropython_vendoring_patches_are_applied():
                        cwd=REPOSITORY_DIR, check=True)
 
 
+# Run by CPython: imports the vendored pkcs1 with a hashlib lacking sha1, like MicroPython firmwares without TLS
+PKCS1_WITHOUT_SHA1_SOURCE = r'''
+import hashlib, sys, types
+fake_hashlib = types.ModuleType("hashlib")
+fake_hashlib.sha512 = hashlib.sha512
+sys.modules["hashlib"] = fake_hashlib
+sys.path.insert(0, sys.argv[1])
+import pkcs1
+from pkcs1 import mgf, rsaes_oaep
+assert rsaes_oaep.encrypt.__defaults__[1] is None and rsaes_oaep.decrypt.__defaults__[1] is None
+seed = b"seed"
+expected = b"".join(hashlib.sha512(seed + i.to_bytes(4, "big")).digest() for i in range(2))[:100]
+assert mgf.mgf1(seed, 100, hash_class=fake_hashlib.sha512) == expected
+print("OK")
+'''
+
+
+def test_micropython_vendored_pkcs1_imports_without_sha1(tmp_path):
+    # MPY3-3: default arguments evaluated at import needed hashlib.sha1, which firmwares without TLS lack
+    script_path = tmp_path / "pkcs1_without_sha1.py"
+    script_path.write_text(PKCS1_WITHOUT_SHA1_SOURCE, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-I", str(script_path), str(MICROPYTHON_DIR / "lib")],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
+
+
 # SMOKE RUN OF THE PORT
 
 

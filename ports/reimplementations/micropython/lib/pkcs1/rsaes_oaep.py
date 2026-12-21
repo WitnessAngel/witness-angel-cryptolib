@@ -5,7 +5,7 @@ from . import exceptions
 from . import mgf
 from .defaults import default_crypto_random
 
-def encrypt(public_key, message, label=b'', hash_class=hashlib.sha1,
+def encrypt(public_key, message, label=b'', hash_class=None,
         mgf=mgf.mgf1, seed=None, rnd=default_crypto_random):
     '''Encrypt a byte message using a RSA public key and the OAEP wrapping
        algorithm,
@@ -26,6 +26,8 @@ def encrypt(public_key, message, label=b'', hash_class=hashlib.sha1,
        the encrypted string of the same length as the public key
     '''
 
+    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
+        hash_class = hashlib.sha1
     hash = hash_class()
     h_len = hash.digest_size
     k = public_key.byte_size
@@ -48,7 +50,7 @@ def encrypt(public_key, message, label=b'', hash_class=hashlib.sha1,
     output = primitives.i2osp(c, k)
     return output
 
-def decrypt(private_key, message, label=b'', hash_class=hashlib.sha1,
+def decrypt(private_key, message, label=b'', hash_class=None,
         mgf=mgf.mgf1):
     '''Decrypt a byte message using a RSA private key and the OAEP wrapping algorithm,
 
@@ -63,6 +65,8 @@ def decrypt(private_key, message, label=b'', hash_class=hashlib.sha1,
        Return value:
        the string before encryption (decrypted)
     '''
+    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
+        hash_class = hashlib.sha1
     hash = hash_class()
     h_len = hash.digest_size
     k = private_key.byte_size

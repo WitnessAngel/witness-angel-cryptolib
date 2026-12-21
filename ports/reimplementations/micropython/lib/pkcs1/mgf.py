@@ -2,7 +2,7 @@ import hashlib
 
 from .primitives import integer_ceil, i2osp
 
-def mgf1(mgf_seed, mask_len, hash_class=hashlib.sha1):
+def mgf1(mgf_seed, mask_len, hash_class=None):
     '''
        Mask Generation Function v1 from the PKCS#1 v2.0 standard.
 
@@ -12,6 +12,8 @@ def mgf1(mgf_seed, mask_len, hash_class=hashlib.sha1):
 
        Return value: a pseudo-random mask, as a byte string
        '''
+    if hash_class is None:  # Resolved lazily: firmwares without TLS lack hashlib.sha1
+        hash_class = hashlib.sha1
     h_len = hash_class().digest_size
     if mask_len > 0x10000:
         raise ValueError('mask too long')

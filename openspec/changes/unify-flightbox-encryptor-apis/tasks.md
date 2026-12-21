@@ -140,8 +140,17 @@
 
 ## 11. Integration checks
 
-- [ ] 11.1 Run `check_retired_api_names.py` on all trees, the interop suite against the C (both backends), Rust (both backends, and the `wasm32-wasip1` build), Go and Java host tools, `ports/bindings/tests/test_binding_outputs_decryption.py` with fresh outputs from every binding, and `PYTHONPATH=src python -m pytest ports/bindings/golden_parity_cases`. Verified by all passing with `ports/bindings/golden_parity_cases/cases.json` and `ports/reimplementations/rust/test_vectors/` unchanged (`git diff --exit-code` on both).
-- [ ] 11.2 Run `openspec validate unify-flightbox-encryptor-apis --strict`. Verified by it passing.
+- [x] 11.1 Run `check_retired_api_names.py` on all trees, the interop suite against the C (both backends), Rust (both backends, and the `wasm32-wasip1` build), Go and Java host tools, `ports/bindings/tests/test_binding_outputs_decryption.py` with fresh outputs from every binding, and `PYTHONPATH=src python -m pytest ports/bindings/golden_parity_cases`. Verified by all passing with `ports/bindings/golden_parity_cases/cases.json` and `ports/reimplementations/rust/test_vectors/` unchanged (`git diff --exit-code` on both).
+- [x] 11.2 Run `openspec validate unify-flightbox-encryptor-apis --strict`. Verified by it passing.
+
+  _Task 11.1, 2026-12-21, at commit a5fae65 (the Go tree unchanged since its run of 2026-12-20):_
+  - _`check_retired_api_names.py` on all trees: c 9 files, rust 42, go 5, typescript 13, java 20, swift 7, ffi 1, no retired name;_
+  - _the interop suite against the C host tools, Mbed TLS and wolfCrypt (WSL): 1238 passed, 18 skipped; Rust, RustCrypto and wolfCrypt (`tox -e rust_flightbox`, `WA_REQUIRE_ALL_STEPS=1`): 2170 passed, 44 skipped; the `wasm32-wasip1` build of the Rust tools (Windows, Node.js 26): 614 passed, 34 skipped; Go (WSL, 2026-12-20): 616 passed, 32 skipped; Java (`tox -e java_flightbox`): 1022 passed, 237 skipped; and the Swift host tools: 252 passed, 396 skipped;_
+  - _`test_binding_outputs_decryption.py` with fresh outputs: TypeScript (Windows, `test_binding_outputs_are_decrypted` passed), Java (JVM outputs of the tox run, 4 passed each time, and the four emulator directories of 2026-12-20), Swift (26 passed); on Windows, `test_swift_cli_messages_are_those_of_the_rust_cli` fails for its argument `b"input-\xff.bin"`, which Windows cannot pass to a process, a test unchanged by this change;_
+  - _`PYTHONPATH=src python -m pytest ports/bindings/golden_parity_cases` with the Rust test driver: 3 passed;_
+  - _`git diff --exit-code` against `dev` on `ports/bindings/golden_parity_cases/cases.json` and `ports/reimplementations/rust/test_vectors/`: no difference._
+
+  _Task 11.2, 2026-12-21: `openspec validate unify-flightbox-encryptor-apis --strict` passes ("Change is valid"), after the last edits of the artifacts. It adds two INFO notes: archiving would refuse the MODIFIED requirements of the `java-flightbox-bindings` and `swift-flightbox-bindings` deltas until `add-java-swift-flightbox-bindings` is archived and creates those specs (design.md, overlap with that change)._
 
 ## Workflow follow-up
 

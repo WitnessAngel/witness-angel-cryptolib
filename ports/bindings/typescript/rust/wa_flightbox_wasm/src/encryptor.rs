@@ -7,6 +7,7 @@
 //! behaviour is unit-tested on the host; [`WasmEncryptor`] adds the `Uint8Array` copies.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -14,7 +15,7 @@ use core::cell::RefCell;
 
 use js_sys::Uint8Array;
 use wa_flightbox::{
-    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorOptions, ErrorKind, OFFLOADED_PAYLOAD_SUFFIX,
+    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorOptions, Error, ErrorKind, OFFLOADED_PAYLOAD_SUFFIX,
     OutputSink, PlatformHooks, SinkError, Value,
 };
 use wa_flightbox_backend_rustcrypto::RustCryptoBackend;
@@ -229,6 +230,18 @@ pub struct EncryptorCore {
     pub(crate) trap_on_next_chunk: bool,
 }
 
+/// A creation error of the library, for the TypeScript layer: the only creation errors with a location are those of
+/// the metadata, located from its root (`sensors[2]`), which the TypeScript layer names `metadata.sensors[2]` as it
+/// does for the faults it finds itself.
+fn creation_error(error: Error) -> WasmError {
+    if error.location().is_empty() {
+        WasmError::from(error)
+    } else {
+        let location = format!("metadata.{}", error.location());
+        WasmError::from(Error::with_location(error.kind(), location))
+    }
+}
+
 impl EncryptorCore {
     /// Step 1, with all the randomness drawn from `hooks`, which are not kept. The profile is not kept either: the
     /// library copies what it needs of it.
@@ -244,12 +257,14 @@ impl EncryptorCore {
         let encryptor = if offloaded {
             let queue = PayloadCiphertextQueue::default();
             let encryptor =
-                CryptainerEncryptor::<Backend, _>::create_offloaded(profile, metadata, options, hooks, queue.clone())?;
+                CryptainerEncryptor::<Backend, _>::create_offloaded(profile, metadata, options, hooks, queue.clone())
+                    .map_err(creation_error)?;
             OpenEncryptor::Offloaded(encryptor, queue)
         } else {
-            OpenEncryptor::Inline(CryptainerEncryptor::<Backend>::create_inline(
-                profile, metadata, options, hooks,
-            )?)
+            OpenEncryptor::Inline(
+                CryptainerEncryptor::<Backend>::create_inline(profile, metadata, options, hooks)
+                    .map_err(creation_error)?,
+            )
         };
         Ok(Self {
             state: EncryptorState::Open(Box::new(encryptor)),

@@ -2,29 +2,30 @@
 // SPDX-FileCopyrightText: Copyright Prolifik SARL
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Location of a fault inside a device profile, for error reports: map keys joined with dots, array indices in
-//! brackets, as in `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo`.
+//! Location of a fault inside a device profile or the cryptainer metadata, for error reports: map keys joined with
+//! dots, array indices in brackets, as in `cryptoconf.payload_cipher_layers[0].key_cipher_layers[1].key_cipher_algo`.
+//! As in the C and Go libraries, a location is printable ASCII without spaces: in a key, the bytes other than
+//! printable ASCII characters, and the space, '.', '[', ']' and backslash characters, are written as `\xNN` (two
+//! uppercase hexadecimal digits), so that a location holds no control character and cannot be mistaken for another
+//! path. The keys of the profile grammar are written as they are.
 //!
 //! Validation functions push a component before descending and pop it when the subtree is valid: when one fails,
 //! the path is left pointing at the fault.
-//!
-//! Map keys come from the profile, whatever it holds: as in the C and Go libraries, each byte of a key other than
-//! printable ASCII, and the space, `.`, `[`, `]` and backslash characters, is written as `\xNN` (two uppercase
-//! hexadecimal digits), so that a location is printable ASCII without spaces (no control character reaching a
-//! terminal) and cannot be mistaken for another path. The keys of the profile grammar are written as they are.
 
 use alloc::string::String;
 use core::fmt::Write;
 
 use crate::error::{Error, ErrorKind};
 
-/// The result of a validation step: on failure, the location path given to the step points at the fault.
-pub(crate) type Located<T> = core::result::Result<T, ErrorKind>;
+const UPPERCASE_HEXADECIMAL_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// Whether a byte of a map key is written as is in a location.
 fn is_plain_location_key_byte(byte: u8) -> bool {
-    byte > 0x20 && byte < 0x7F && !matches!(byte, b'.' | b'[' | b']' | b'\\')
+    byte > 0x20 && byte < 0x7F && byte != b'.' && byte != b'[' && byte != b']' && byte != b'\\'
 }
+
+/// The result of a validation step: on failure, the location path given to the step points at the fault.
+pub(crate) type Located<T> = core::result::Result<T, ErrorKind>;
 
 #[derive(Default)]
 pub(crate) struct ErrorLocationPath {
@@ -36,26 +37,21 @@ impl ErrorLocationPath {
         Self::default()
     }
 
-    /// Append a map key, escaped as said above, and return the previous length of the path, for [`Self::pop`].
+    /// Append a map key, and return the previous length of the path, for [`Self::pop`].
     pub(crate) fn push_key(&mut self, key: &str) -> usize {
-        const UPPERCASE_HEXADECIMAL_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
         let previous_length = self.text.len();
         if previous_length > 0 {
             self.text.push('.');
         }
-        for byte in key.bytes() {
+        for &byte in key.as_bytes() {
             if is_plain_location_key_byte(byte) {
                 self.text.push(char::from(byte));
             } else {
                 self.text.push_str("\\x");
-                for nibble in [byte >> 4, byte & 0x0F] {
-                    // A nibble indexes the 16 digits
-                    let digit = UPPERCASE_HEXADECIMAL_DIGITS
-                        .get(usize::from(nibble))
-                        .copied()
-                        .unwrap_or(b'?');
-                    self.text.push(char::from(digit));
-                }
+                self.text
+                    .push(char::from(UPPERCASE_HEXADECIMAL_DIGITS[usize::from(byte >> 4)]));
+                self.text
+                    .push(char::from(UPPERCASE_HEXADECIMAL_DIGITS[usize::from(byte & 0x0F)]));
             }
         }
         previous_length
@@ -107,11 +103,11 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_escaped_as_in_the_c_library() {
+    fn keys_are_escaped_as_in_c_and_go() {
         let mut path = ErrorLocationPath::new();
-        path.push_key("cryptoconf");
-        path.push_key("a.b[0]\\ c");
-        assert_eq!(path.text, r"cryptoconf.a\x2Eb\x5B0\x5D\x5C\x20c");
+        path.push_key("plain_Key-1");
+        path.push_key("a.b[c]\\ d\u{e9}\n");
+        assert_eq!(path.text, "plain_Key-1.a\\x2Eb\\x5Bc\\x5D\\x5C\\x20d\\xC3\\xA9\\x0A");
         let mut path = ErrorLocationPath::new();
         path.push_key("\u{1b}[31m\u{7f}\u{0}");
         path.push_key("cl\u{e9}\u{2028}");

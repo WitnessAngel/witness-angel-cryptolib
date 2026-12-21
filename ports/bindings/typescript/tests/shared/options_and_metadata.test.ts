@@ -263,10 +263,16 @@ describe("metadata as JavaScript values", () => {
             return tree;
         }
         runEncryptor(create(nested(7), { maxCborNestingDepth: 8 }), []);
-        // Built under the largest depth, the metadata meets the limit of the profile at creation
-        expectFlightboxError(() => create(nested(8), { maxCborNestingDepth: 8 }), "NESTING_TOO_DEEP");
+        // Built under the largest depth, the metadata meets the limit of the profile at creation, which locates the
+        // first map beyond it
+        const deeperPath = (levels: number) => ["metadata", ...Array<string>(levels).fill("deeper")].join(".");
+        expectFlightboxError(
+            () => create(nested(8), { maxCborNestingDepth: 8 }),
+            "NESTING_TOO_DEEP",
+            deeperPath(7),
+        );
         runEncryptor(create(nested(63)), []);
-        expectFlightboxError(() => create(nested(64)), "NESTING_TOO_DEEP");
+        expectFlightboxError(() => create(nested(64)), "NESTING_TOO_DEEP", deeperPath(63));
     });
 
     it("applies the rules of the Rust library to both forms, when built", () => {

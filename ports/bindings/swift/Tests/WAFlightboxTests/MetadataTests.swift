@@ -146,7 +146,9 @@ extension WAFlightboxTests {
                 limits: EncryptorLimits(maxKeyCipherNestingDepth: 8, maxCborNestingDepth: 16, maxRsaModulusBits: 4096)
             )
             _ = try CryptainerEncryptor(inline: limitedProfile, metadata: CryptainerMetadata(Self.nestedMaps(depth: 15)))
-            #expect(throws: FlightboxError(status: .nestingTooDeep)) {
+            // Located from the metadata root: the innermost map, 15 levels down
+            let location = Array(repeating: "k", count: 15).joined(separator: ".")
+            #expect(throws: FlightboxError(status: .nestingTooDeep, location: location)) {
                 try CryptainerEncryptor(inline: limitedProfile, metadata: CryptainerMetadata(Self.nestedMaps(depth: 16)))
             }
         }

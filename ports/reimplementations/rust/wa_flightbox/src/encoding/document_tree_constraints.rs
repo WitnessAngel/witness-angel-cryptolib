@@ -5,8 +5,9 @@
 //! Constraints that a value tree must satisfy to be a WA-CBOR document readable in both formats: a bounded
 //! nesting depth, and no map that Extended JSON would read back as another type.
 
+use crate::core::error_location_path::{ErrorLocationPath, Located};
 use crate::encoding::value_tree::Value;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{ErrorKind, Result};
 
 /// The keys of the single-key maps that Extended JSON reserves.
 const EXTENDED_JSON_KEYWORDS: [&str; 8] = [
@@ -25,25 +26,30 @@ pub(crate) fn is_extended_json_keyword(key: &str) -> bool {
     EXTENDED_JSON_KEYWORDS.contains(&key)
 }
 
-fn check_node(node: &Value, depth: usize, maximum_depth: usize) -> Result<()> {
+/// On failure, the path names the faulty node: the callers return at once, without popping their components.
+fn check_node(node: &Value, depth: usize, maximum_depth: usize, path: &mut ErrorLocationPath) -> Located<()> {
     match node {
         Value::Array(items) => {
             if depth >= maximum_depth {
-                return Err(Error::new(ErrorKind::NestingTooDeep));
+                return Err(ErrorKind::NestingTooDeep);
             }
-            for item in items {
-                check_node(item, depth.saturating_add(1), maximum_depth)?;
+            for (index, item) in items.iter().enumerate() {
+                let previous_length = path.push_index(index);
+                check_node(item, depth.saturating_add(1), maximum_depth, path)?;
+                path.pop(previous_length);
             }
         }
         Value::Map(map) => {
             if depth >= maximum_depth {
-                return Err(Error::new(ErrorKind::NestingTooDeep));
+                return Err(ErrorKind::NestingTooDeep);
             }
             if map.len() == 1 && map.iter().any(|(key, _)| is_extended_json_keyword(key)) {
-                return Err(Error::new(ErrorKind::InvalidProfile));
+                return Err(ErrorKind::InvalidProfile);
             }
-            for (_, value) in map.iter() {
-                check_node(value, depth.saturating_add(1), maximum_depth)?;
+            for (key, value) in map.iter() {
+                let previous_length = path.push_key(key);
+                check_node(value, depth.saturating_add(1), maximum_depth, path)?;
+                path.pop(previous_length);
             }
         }
         _ => {}
@@ -53,9 +59,11 @@ fn check_node(node: &Value, depth: usize, maximum_depth: usize) -> Result<()> {
 
 /// Check `tree`: `ErrorKind::NestingTooDeep` when arrays and maps are nested more than `maximum_depth` levels (a
 /// tree that is one flat map has depth 1), `ErrorKind::InvalidProfile` for a single-key map whose key is an
-/// Extended JSON keyword.
+/// Extended JSON keyword. The error's location names the faulty node relative to the root of `tree`
+/// (`sensors[2].name`), as in the C and Go libraries; the root itself has no location.
 pub(crate) fn check_document_tree_constraints(tree: &Value, maximum_depth: usize) -> Result<()> {
-    check_node(tree, 0, maximum_depth)
+    let mut path = ErrorLocationPath::new();
+    check_node(tree, 0, maximum_depth, &mut path).map_err(|kind| path.into_error(kind))
 }
 
 #[cfg(test)]
@@ -83,6 +91,28 @@ mod tests {
         let map = Value::Map(Map::from_entries([("k", nested_arrays(2))]).unwrap());
         assert!(check_document_tree_constraints(&map, 3).is_ok());
         assert!(check_document_tree_constraints(&map, 2).is_err());
+    }
+
+    #[test]
+    fn the_faulty_node_is_located_from_the_root() {
+        let keyword_map = Value::Map(Map::from_entries([("$uuid", "0123")]).unwrap());
+        let sensors = Value::Array(vec![Value::Integer(1), Value::Integer(2), keyword_map.clone()]);
+        let tree = Value::Map(Map::from_entries([("a", Value::Integer(0)), ("sensors", sensors)]).unwrap());
+        let error = check_document_tree_constraints(&tree, 64).unwrap_err();
+        assert_eq!(
+            (error.kind(), error.location()),
+            (ErrorKind::InvalidProfile, "sensors[2]")
+        );
+        // The root has no location
+        let error = check_document_tree_constraints(&keyword_map, 64).unwrap_err();
+        assert_eq!((error.kind(), error.location()), (ErrorKind::InvalidProfile, ""));
+        // Too deep: the first node beyond the limit
+        let deep = Value::Map(Map::from_entries([("k y", nested_arrays(3))]).unwrap());
+        let error = check_document_tree_constraints(&deep, 3).unwrap_err();
+        assert_eq!(
+            (error.kind(), error.location()),
+            (ErrorKind::NestingTooDeep, "k\\x20y[0][0]")
+        );
     }
 
     #[test]

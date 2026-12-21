@@ -177,9 +177,9 @@ impl From<Status> for BindingError {
 
 impl core::fmt::Display for BindingError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{} [{}]", self.status.description(), self.status.name())?;
+        write!(formatter, "{}: {}", self.status.name(), self.status.description())?;
         if !self.location.is_empty() {
-            write!(formatter, " at {}", self.location)?;
+            write!(formatter, " (at {})", self.location)?;
         }
         Ok(())
     }
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(BindingError::new(Status::Ok).status(), Status::InternalError);
         assert_eq!(
             BindingError::from(Error::with_location(ErrorKind::MissingPublicKey, "a.b".into())).to_string(),
-            "no public key entry matches a key cipher layer [WA_STATUS_MISSING_PUBLIC_KEY] at a.b"
+            "WA_STATUS_MISSING_PUBLIC_KEY: no public key entry matches a key cipher layer (at a.b)"
         );
     }
 }

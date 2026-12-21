@@ -2,11 +2,11 @@
 Development
 =============
 
-* `CryptainerEncryptionPipeline.finalize_cryptainer()` is the new name of `CryptainerEncryptionPipeline.finalize()`,
-  shared by every flightbox encryptor; `finalize()` remains as a deprecated alias, which emits a `DeprecationWarning`
-  and will be removed in a later release. `encrypt_payload_and_stream_cryptainer_to_filesystem()` and the sensors'
-  recorders call `finalize_cryptainer()`, so that subclasses of the pipeline overriding `finalize()` (such as a
-  `cryptainer_encryption_stream_class` given to `CryptainerStorage`) must override `finalize_cryptainer()` instead.
+* **BREAKING**: `CryptainerEncryptionPipeline.finalize()` is renamed `finalize_cryptainer()`, the name shared by every
+  flightbox encryptor, without a deprecation period: `finalize()` now raises a `RuntimeError` naming its replacement,
+  and a subclass of the pipeline defining `finalize()` (such as a `cryptainer_encryption_stream_class` given to
+  `CryptainerStorage`) raises a `TypeError` when defined, since `encrypt_payload_and_stream_cryptainer_to_filesystem()`
+  and the sensors' recorders only call `finalize_cryptainer()`; such subclasses must override `finalize_cryptainer()`.
   `PayloadEncryptionPipeline` and the encryption nodes keep their `finalize()`, since they make no cryptainer
 * **BREAKING** (unpublished flightbox trees): the flightbox encryptors and bindings name each operation alike, in the
   casing of their language (OpenSpec change `unify-flightbox-encryptor-apis`, and the table of section 10.7 of

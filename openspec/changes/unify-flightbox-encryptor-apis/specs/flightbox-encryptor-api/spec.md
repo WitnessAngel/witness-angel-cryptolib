@@ -227,12 +227,16 @@ The shared bindings documentation SHALL describe this convention, and SHALL prom
 - **WHEN** `ports/bindings/README.md` is read
 - **THEN** it states how each binding delivers payload ciphertext, and does not mention an `async` Swift API
 
-### Requirement: CPython finalize_cryptainer with a deprecated finalize
-CPython's `CryptainerEncryptionPipeline` SHALL provide `finalize_cryptainer()`. Its `finalize()` SHALL remain as an alias that does the same and emits a `DeprecationWarning`. Lower-level classes that produce no cryptainer, such as `PayloadEncryptionPipeline`, keep their `finalize()`.
+### Requirement: CPython finalize_cryptainer replacing finalize
+CPython's `CryptainerEncryptionPipeline` SHALL provide `finalize_cryptainer()`. Its `finalize()` SHALL raise an error naming `finalize_cryptainer()`, without a deprecation period, and a subclass defining `finalize()` SHALL be refused when the class is defined. Lower-level classes that produce no cryptainer, such as `PayloadEncryptionPipeline`, keep their `finalize()`.
 
-#### Scenario: Deprecated finalize
+#### Scenario: Removed finalize
 - **WHEN** a program calls `finalize()` on a `CryptainerEncryptionPipeline`
-- **THEN** the cryptainer is finalized exactly as with `finalize_cryptainer()`, and a `DeprecationWarning` is emitted
+- **THEN** a `RuntimeError` naming `finalize_cryptainer()` is raised, and the pipeline is left as it was, still able to encrypt chunks and be finalized
+
+#### Scenario: Subclass overriding finalize
+- **WHEN** a program defines a subclass of `CryptainerEncryptionPipeline` that defines `finalize()`
+- **THEN** a `TypeError` naming `finalize_cryptainer()` is raised at class definition, since the library only calls `finalize_cryptainer()`
 
 ### Requirement: Cross-language API table
 The encryptor specification SHALL hold a table that names each operation of this capability in each covered implementation.

@@ -3,7 +3,7 @@
 The six encryptors produce byte-identical cryptainers and share error categories, golden cases and interop suites, but their public APIs were designed one change at a time (inventory: `___REPORT_FEATURES_AND_PUBLIC_API.md`, sections 3 to 5). Three facts shape the approach:
 
 - The three bindings wrap the Rust library through two internal layers, the WASM glue (`ports/bindings/typescript/rust/`) and `wa_flightbox_ffi` (`ports/bindings/native_rust_ffi/`). Renaming in Rust therefore ripples into both layers. Their own boundaries change only for the finalizing entry point, which is renamed at every level (D1): the C ABI function `wa_ffi_encryptor_finish`, the package-private JNI native, and the method of the WASM handle.
-- Nothing outside CPython is published, so the renames are made without aliases. CPython is published on PyPI, so its rename goes through a deprecation.
+- Nothing outside CPython is published, so the renames are made without aliases. CPython is published on PyPI, but its rename is made without a deprecation period too (decided on 2026-12-21): `finalize()` raises an error naming its replacement.
 - `add-java-swift-flightbox-bindings` is still open (46 of 60 tasks) and edits the same Java and Swift files.
 
 ## Goals / Non-Goals
@@ -114,10 +114,12 @@ Go promotes the file logic of `internal/hosttools` (temporary file, sync, rename
 
 C and Rust keep their file code in their host tools. Their libraries target devices without a portable file API (spec non-goal).
 
-### D9. CPython deprecation
-`CryptainerEncryptionPipeline.finalize_cryptainer()` holds the current body of `finalize()`, which calls it after `warnings.warn(..., DeprecationWarning, stacklevel=2)`. Its internal callers (`sensor.py`) switch to `finalize_cryptainer()`, so that the library itself never warns.
+### D9. CPython rename without deprecation
+`CryptainerEncryptionPipeline.finalize_cryptainer()` holds the former body of `finalize()`. `finalize()` stays only to raise a `RuntimeError` naming `finalize_cryptainer()`, leaving the pipeline untouched, and `__init_subclass__` raises a `TypeError` for a subclass defining `finalize()`, whose override the library would otherwise silently skip. Its internal callers (`sensor.py`, `_shortcuts.py`) call `finalize_cryptainer()`.
 
-The test configuration turns `DeprecationWarning` from wacryptolib into errors, except in the single test of the alias. The removal of `finalize()` is left to a later release, noted in the CHANGELOG. `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` produce no cryptainer, only payload ciphertext and integrity tags, so `finalize_cryptainer` would misname them. They keep their name, and `_encryption_pipeline.py` keeps calling `PayloadEncryptionPipeline.finalize()`.
+A deprecation period was first implemented (an alias emitting a `DeprecationWarning`), then dropped on 2026-12-21 at the maintainer's request: an error now is clearer than a warning that the default filters hide.
+
+The CHANGELOG marks the rename as breaking. `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` produce no cryptainer, only payload ciphertext and integrity tags, so `finalize_cryptainer` would misname them. They keep their name, and `_encryption_pipeline.py` keeps calling `PayloadEncryptionPipeline.finalize()`.
 
 ### D10. Existing specs keep their wording
 The main specs of C, Rust, TypeScript and the WASM glue, and `rust-flightbox-ffi`, describe behaviour ("a chunk after finalization") without naming the call, and their wording already matches `finalize_cryptainer`, so they get no delta. Only the requirements that name identifiers are modified: Go's "Error reporting", and the Java and Swift requirements that require `finish`. The Java and Swift deltas target main specs that `add-java-swift-flightbox-bindings` creates when archived, which is why this change is archived after it.
@@ -132,7 +134,7 @@ The main specs of C, Rust, TypeScript and the WASM glue, and `rust-flightbox-ffi
     None of these tasks adds, removes or renames a Java or Swift public declaration, nor a symbol of `wa_flightbox_ffi`, so this change does not wait for them. Agreed order: this change is implemented now, on its own branch from `dev`; the two open changes finish their remaining tasks against the renamed API (their CI jobs and the iPhone run then exercise the new names, which needs no edit of their task lists); they are archived first, which creates `openspec/specs/java-flightbox-bindings/` and `openspec/specs/swift-flightbox-bindings/`; this change is archived after them, its MODIFIED deltas targeting those specs. `add-swift-flightbox-cli` task 5.4 asks that the Swift renames include its host tool in `ports/bindings/swift/host_tools/`, which task 8.1 does.
 - [A missed rename leaves one language on an old name] → A check script lists the public declarations of each tree (C headers, `pub` items, exported Go identifiers, the TypeScript `.d.ts`, Java public members, Swift `public` declarations) and fails on a bare `finalize` or `finish`, `wa_ffi_encryptor_finish`, `ciphertextLocation`, `encryptInOneCall`, `FlightboxLimits` and the other retired names. The check runs in each tree's build-and-test script.
 - [Breaking changes for unknown early adopters of the unpublished trees] → Accepted. One CHANGELOG entry lists every rename, old name to new name.
-- [CPython users see deprecation warnings] → Only callers of `finalize()` see them, once per call site (the default filter), with the replacement named in the message.
+- [CPython callers of `finalize()` break on upgrade] → The error names `finalize_cryptainer()`, and subclasses overriding `finalize()` fail at import rather than being silently skipped.
 - [Metadata conversion in TypeScript moves from creation to `CryptainerMetadata.of`] → Locations keep the `metadata.` prefix, and the existing metadata tests are kept with the new entry point.
 - [The Rust trait constant breaks out-of-tree backends] → None exist. Documented in the Rust README.
 
@@ -143,7 +145,7 @@ The main specs of C, Rust, TypeScript and the WASM glue, and `rust-flightbox-ffi
 3. C library, tools and tests.
 4. Go library, `cmd/` and tests.
 5. TypeScript, Java and Swift layers, their tests and golden-case replays.
-6. CPython (`finalize_cryptainer()` and the deprecated `finalize()`).
+6. CPython (`finalize_cryptainer()`, and a `finalize()` that raises).
 7. Docs (specification section 10 and the API table, the READMEs, the CHANGELOG) and the retired-name check.
 
 Each step ends with that tree's tests and the interop suite where the tree takes part. Rollback is a revert of the step's commits; no data, file or wire format changes.
@@ -182,4 +184,4 @@ Choices made while applying the tasks, where the decisions above left room; each
   - `FlightboxLibrary` is a caseless enum with `version` (`"0.1.0"`, kept by hand like Java's) and `buildInformation`, read once from the native library; a field missing from the native JSON reads as empty or false instead of trapping, the JSON being a constant of the build.
   - Error texts have no `: <detail>` part: the Swift layer rethrows the errors of the caller's closures, file handles and sources unchanged instead of wrapping them.
   - `DeviceProfile.close()` is idempotent and leaves `limits` readable; a close during a creation releases the native profile when that creation ends.
-- **CPython.** The deprecation warning is turned into an error by a `filterwarnings` entry of the pytest configuration that matches its message, so that `pytest.warns` in the alias test still sees it; matching on the module instead would also catch the deprecation warnings of third-party libraries called from wacryptolib. A subclass that overrides `finalize()` is no longer called by `CryptainerStorage` and the sensors, which call `finalize_cryptainer()`: such subclasses must override `finalize_cryptainer()`, which the CHANGELOG says.
+- **CPython.** The deprecation period of the first implementation (an alias with a `DeprecationWarning`, made an error in tests by a `filterwarnings` entry) was replaced on 2026-12-21 by an immediate error, see D9; the `filterwarnings` entry was removed with it. A subclass that overrides `finalize()` is refused when defined, since `CryptainerStorage` and the sensors only call `finalize_cryptainer()`; the CHANGELOG says so.

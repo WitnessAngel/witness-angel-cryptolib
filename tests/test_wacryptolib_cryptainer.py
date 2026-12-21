@@ -860,39 +860,42 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filenam
     assert output_data_stream2.closed  # Autoclosed in __del__()
 
 
-def test_cryptainer_encryption_pipeline_deprecated_finalize_alias(tmp_path):
+def test_cryptainer_encryption_pipeline_removed_finalize(tmp_path):
     payload = b"recorded" * 50
-    cryptainers = {}
-    for method_name in ("finalize_cryptainer", "finalize"):
-        cryptainer_filepath = tmp_path.joinpath(method_name + ".crypt.json")
-        pipeline = CryptainerEncryptionPipeline(
-            cryptainer_filepath=cryptainer_filepath,
-            cryptoconf=SIMPLE_CRYPTOCONF,
-            cryptainer_metadata={"recorder": "front"},
-            signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
-        )
-        pipeline.encrypt_chunk(payload[:7])
-        pipeline.encrypt_chunk(payload[7:])
-        if method_name == "finalize":
-            with pytest.warns(DeprecationWarning, match=r"finalize\(\) is deprecated, call finalize_cryptainer\(\)") as records:
-                pipeline.finalize()
-            assert len(records) == 1
-            assert records[0].filename == __file__  # Attributed to the caller
-        else:
-            pipeline.finalize_cryptainer()
-        assert pipeline._output_data_stream.closed
-        with pytest.raises(EncryptionError, match="already finalized"):
-            pipeline.finalize_cryptainer()
-        cryptainers[method_name] = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    cryptainer_filepath = tmp_path.joinpath("cryptainer.crypt.json")
+    pipeline = CryptainerEncryptionPipeline(keystore_pool=DUMMY_KEYSTORE_POOL,
+        cryptainer_filepath=cryptainer_filepath,
+        cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_metadata={"recorder": "front"},
+        signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
+    )
+    pipeline.encrypt_chunk(payload[:7])
 
-    # The same cryptainer, apart from its random keys, IVs and uids
-    def _skeleton(cryptainer):
-        return {key: value for key, value in cryptainer.items() if key in ("cryptainer_format", "cryptainer_metadata")}
+    # The old name fails, naming its replacement, and leaves the pipeline usable
+    with pytest.raises(RuntimeError, match=r"finalize\(\) was renamed, call finalize_cryptainer\(\)"):
+        pipeline.finalize()
+    assert not pipeline._output_data_stream.closed
 
-    assert _skeleton(cryptainers["finalize"]) == _skeleton(cryptainers["finalize_cryptainer"])
-    for cryptainer in cryptainers.values():
-        result_payload, _operation_report = decrypt_payload_from_cryptainer(cryptainer=cryptainer)
-        assert result_payload == payload
+    pipeline.encrypt_chunk(payload[7:])
+    pipeline.finalize_cryptainer()
+    assert pipeline._output_data_stream.closed
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    result_payload, _operation_report = decrypt_payload_from_cryptainer(
+        cryptainer=cryptainer, keystore_pool=DUMMY_KEYSTORE_POOL
+    )
+    assert result_payload == payload
+
+    # A subclass overriding the old name would never be called by the library, so it is refused when defined
+    with pytest.raises(TypeError, match=r"OldStylePipeline overrides finalize\(\), .* override finalize_cryptainer\(\)"):
+
+        class OldStylePipeline(CryptainerEncryptionPipeline):
+            def finalize(self):
+                pass
+
+    class NewStylePipeline(CryptainerEncryptionPipeline):
+        def finalize_cryptainer(self):
+            return super().finalize_cryptainer()
+
 
 def _create_streamed_cryptainer_with_savegame(cryptainer_filepath):
     """Returns the paths and contents of an existing offloaded cryptainer, and of an unrelated leftover savegame"""

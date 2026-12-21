@@ -121,10 +121,12 @@
 
 ## 9. CPython
 
-- [x] 9.1 Add `finalize_cryptainer()` to `CryptainerEncryptionPipeline`, holding the current body. Keep `finalize()` as an alias that emits a `DeprecationWarning` naming `finalize_cryptainer()`. Switch its callers (`_shortcuts.py:70`, `sensor.py:479` and `:514`) and the tests to `finalize_cryptainer()`. Leave `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` unchanged (design D9). Verified by a test of the alias (same cryptainer, one warning), and the full pytest suite passing with wacryptolib's `DeprecationWarning`s turned into errors.
-- [x] 9.2 Add a CHANGELOG entry: the CPython deprecation, and the list of renames of the C, Rust, Go, TypeScript, Java and Swift APIs, old name to new name. Verified by review against the spec's scenarios.
+- [x] 9.1 Add `finalize_cryptainer()` to `CryptainerEncryptionPipeline`, holding the current body. Make `finalize()` raise an error naming `finalize_cryptainer()`, without a deprecation period, and refuse subclasses defining `finalize()`. Switch its callers (`_shortcuts.py:70`, `sensor.py:479` and `:514`) and the tests to `finalize_cryptainer()`. Leave `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` unchanged (design D9). Verified by a test of the error (the pipeline still finalizes afterwards, the cryptainer decrypts, an overriding subclass is refused), and the full pytest suite passing.
+- [x] 9.2 Add a CHANGELOG entry: the CPython rename, and the list of renames of the C, Rust, Go, TypeScript, Java and Swift APIs, old name to new name. Verified by review against the spec's scenarios.
 
   _2026-12-20, commit 2db55df: `test_cryptainer_encryption_pipeline_deprecated_finalize_alias` checks one `DeprecationWarning`, raised at the caller's line, and the same cryptainer skeleton as `finalize_cryptainer()`, both decrypting; the full pytest suite passed (1688 passed, 4 skipped) with the deprecation turned into an error by a `filterwarnings` entry of `pyproject.toml`. The CHANGELOG entry (commit 689e954) lists the renames of every implementation, checked against the spec's scenarios and the Java and Swift reports._
+
+  _2026-12-21: the deprecation period is dropped (design D9). `finalize()` raises a `RuntimeError` naming `finalize_cryptainer()`, and a subclass defining `finalize()` raises a `TypeError` when defined; the `filterwarnings` entry of `pyproject.toml` is removed. `test_cryptainer_encryption_pipeline_removed_finalize` checks the error, that the pipeline then still encrypts, finalizes and decrypts, and that an overriding subclass is refused; the full pytest suite passed (1688 passed, 4 skipped), and the CHANGELOG entry now marks the rename as breaking._
 
 ## 10. Specification and shared documentation
 

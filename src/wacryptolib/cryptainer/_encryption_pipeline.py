@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright Prolifik SARL
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-import warnings
 from contextlib import suppress
 import os
 from pathlib import Path
@@ -26,7 +25,7 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
 
     No file is created nor modified if the inputs are rejected, or if the cryptainer can't be built.
 
-    A failure of `encrypt_chunk()` or `finalize()` puts the pipeline in a failed state, where every further call
+    A failure of `encrypt_chunk()` or `finalize_cryptainer()` puts the pipeline in a failed state, where every further call
     raises an EncryptionError, so that no finished cryptainer gets written over a partial payload. The payload file
     is then closed, and deleted; unless an initial cryptainer was dumped, in which case both are kept as they would
     be after a crash of the process, for a potential recovery of the data already recorded.
@@ -195,13 +194,19 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         self._is_finalized = True
 
     def finalize(self):
-        """Deprecated alias of :meth:`finalize_cryptainer`, the name shared by the flightbox implementations."""
-        warnings.warn(
-            "CryptainerEncryptionPipeline.finalize() is deprecated, call finalize_cryptainer() instead",
-            DeprecationWarning,
-            stacklevel=2,
+        """Removed: renamed to :meth:`finalize_cryptainer`, the name shared by the flightbox implementations.
+        Kept only to raise an error naming the replacement, and leaves the pipeline untouched."""
+        raise RuntimeError(
+            "CryptainerEncryptionPipeline.finalize() was renamed, call finalize_cryptainer() instead"
         )
-        return self.finalize_cryptainer()
+
+    def __init_subclass__(cls, **kwargs):
+        # The library only calls finalize_cryptainer(), so an override of finalize() would silently never run
+        super().__init_subclass__(**kwargs)
+        if "finalize" in vars(cls):
+            raise TypeError(
+                "%s overrides finalize(), which was renamed: override finalize_cryptainer() instead" % cls.__qualname__
+            )
 
     def abort(self):
         """Give up an encryption which can't be completed (e.g. its payload source is broken), as if a chunk

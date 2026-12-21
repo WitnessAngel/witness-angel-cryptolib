@@ -90,6 +90,8 @@ WASI_UNSUPPORTED_TESTS = {
 JAVA_ON_WINDOWS_UNSUPPORTED_TESTS = {
     "test_non_ascii_paths": "the java launcher turns the arguments outside the ANSI code page into '?' on Windows",
     "test_output_names_in_nfc": "the java launcher turns U+0301, outside the ANSI code page, into '?' on Windows",
+    "test_output_names_identical_across_ports": "the java launcher turns combining marks and conjoining jamo, outside "
+    "the ANSI code page, into '?' on Windows",
 }
 
 

@@ -30,8 +30,14 @@ INPUT_FILENAME = "input.bin"
 # "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD)
 NFC_CAFE = "Caf\u00e9"
 NFD_CAFE = "Cafe\u0301"
-# Implementations whose host tools give their outputs NFC names (CLI specification section 2.5)
-NFC_NAMING_IMPLEMENTATIONS = {"c", "go", "java", "rust", "swift"}
+# Output basenames in NFD, and their NFC forms, which every tool and wacryptolib give to their outputs (CLI
+# specification section 2.5): Latin, Vietnamese (two marks on a letter, in canonical order) and Hangul (conjoining
+# jamo, composed into syllables by the algorithm of Unicode rather than by tables)
+NFD_OUTPUT_BASENAMES = {
+    "latin": (NFD_CAFE, NFC_CAFE),
+    "vietnamese": ("Tie\u0302\u0301ng Vie\u0323\u0302t", "Ti\u1ebfng Vi\u1ec7t"),
+    "hangul": ("\u1112\u1161\u11ab\u1100\u116e\u11a8\u110b\u1165", "\ud55c\uad6d\uc5b4"),
+}
 
 
 def _get_valid_profile_bytes():
@@ -56,6 +62,32 @@ def _prepare(work_dir, input_bytes=b"first recording " * 100):
 
 def _list_files(work_dir):
     return sorted(path.name for path in work_dir.iterdir())
+
+
+def _list_created_files(c_build, work_dir):
+    """The names of the files of a directory, as the tools of a build created them. The JVM of macOS creates files
+    under decomposed names (NFD), whatever the names that the Java tools give it, so these are compared in NFC."""
+    file_names = _list_files(work_dir)
+    if c_build.implementation == "java" and sys.platform == "darwin":
+        file_names = sorted(unicodedata.normalize("NFC", name) for name in file_names)
+    return file_names
+
+
+def _skip_unless_normalization_forms_kept(directory):
+    """Skip the running test on a file system that converts names to a normalization form (as HFS+ does)."""
+    probe_dir = directory / "normalization_probe"
+    try:
+        probe_dir.mkdir()
+        (probe_dir / NFD_CAFE).write_bytes(b"")
+        (probe_dir / NFC_CAFE).write_bytes(b"")
+        listed_names = os.listdir(probe_dir)
+    except (OSError, UnicodeError):
+        pytest.skip("File system without such names")
+    for name in listed_names:
+        os.remove(probe_dir / name)
+    probe_dir.rmdir()
+    if sorted(listed_names) != sorted([NFD_CAFE, NFC_CAFE]):
+        pytest.skip("File system converting names to another normalization form")
 
 
 def _get_output_names(basename, document_format):
@@ -372,11 +404,7 @@ def test_non_ascii_paths(c_build, document_format, tmp_path):
     process = c_build.run_cli(*arguments, "--force", cwd=tmp_path)  # And replaced
     assert process.returncode == 0, process.stderr
     assert len((tmp_path / payload_name).read_bytes()) > len(old_payload)
-    file_names = _list_files(tmp_path / directory_name)
-    if c_build.implementation == "java":
-        # The JVM of macOS creates files under decomposed names (NFD), which the file system keeps as they are; the
-        # names written by the other tools are compared as given, so that a tool writing decomposed names is caught
-        file_names = sorted(unicodedata.normalize("NFC", name) for name in file_names)
+    file_names = _list_created_files(c_build, tmp_path / directory_name)
     assert file_names == sorted(
         name.split("/")[1] for name in [input_name, profile_name, metadata_name, cryptainer_name, payload_name]
     )
@@ -386,8 +414,6 @@ def test_non_ascii_paths(c_build, document_format, tmp_path):
 def test_output_names_in_nfc(c_build, document_format, tmp_path, output_option):
     """The last component of the output basename (given with -o, or the input path) is converted to Unicode NFC before
     the suffixes are handled; the input is opened under its given name, and directories are kept as given."""
-    if c_build.implementation not in NFC_NAMING_IMPLEMENTATIONS:
-        pytest.skip("%s build: output names not converted to NFC" % c_build.implementation)
     directory_name = "Re\u0301pertoire"  # NFD, kept as given
     input_name = NFD_CAFE + ".bin"
     try:
@@ -413,12 +439,64 @@ def test_output_names_in_nfc(c_build, document_format, tmp_path, output_option):
         directory_name + "/" + payload_name,
     ]
     assert sorted(os.listdir(tmp_path)) == sorted([directory_name, PROFILE_FILENAME])
-    file_names = os.listdir(tmp_path / directory_name)
+    file_names = _list_created_files(c_build, tmp_path / directory_name)
     if c_build.implementation == "java" and sys.platform == "darwin":
-        # The JVM of macOS creates files under decomposed names (NFD), whatever the names the tools give it
-        file_names = [unicodedata.normalize("NFC", name) for name in file_names]
-        input_name = unicodedata.normalize("NFC", input_name)
-    assert sorted(file_names) == sorted([input_name, cryptainer_name, payload_name])
+        input_name = unicodedata.normalize("NFC", input_name)  # Listed in NFC, as the outputs
+    assert file_names == sorted([input_name, cryptainer_name, payload_name])
+
+
+@pytest.fixture(scope="module")
+def wacryptolib_output_names(tmp_path_factory):
+    """The names of the files that "wacryptolib encrypt" creates in its cryptainer storage, as bytes, for an output
+    basename and a document format; computed once for every build."""
+    from click.testing import CliRunner
+
+    from wacryptolib.cli import wacryptolib_cli as cli
+
+    output_names = {}
+
+    def get_output_names(output_basename, document_format):
+        key = (output_basename, document_format)
+        if key not in output_names:
+            work_dir = tmp_path_factory.mktemp("wacryptolib_encrypt")
+            keystore_pool_dir = work_dir / "keystore-pool"
+            cryptainer_storage_dir = work_dir / "cryptainer-storage"
+            keystore_pool_dir.mkdir()
+            cryptainer_storage_dir.mkdir()
+            input_path = work_dir / INPUT_FILENAME
+            input_path.write_bytes(b"first recording " * 100)
+            result = CliRunner().invoke(
+                cli,
+                ["-k", str(keystore_pool_dir), "-c", str(cryptainer_storage_dir), "encrypt", str(input_path)]
+                + ["-o", output_basename, "--format", document_format],
+            )
+            assert result.exit_code == 0, result.output
+            output_names[key] = sorted(os.fsencode(name) for name in os.listdir(cryptainer_storage_dir))
+        return output_names[key]
+
+    return get_output_names
+
+
+@pytest.mark.parametrize("script", sorted(NFD_OUTPUT_BASENAMES))
+def test_output_names_identical_across_ports(c_build, document_format, tmp_path, wacryptolib_output_names, script):
+    """An output basename in NFD (with a cryptainer suffix in capitals) gives files with the same NFC names, byte for
+    byte, in every build and in "wacryptolib encrypt" (CLI specification section 2.5)."""
+    nfd_basename, nfc_basename = NFD_OUTPUT_BASENAMES[script]
+    assert unicodedata.normalize("NFD", nfc_basename) == nfd_basename != nfc_basename
+    _skip_unless_normalization_forms_kept(tmp_path)
+    _prepare(tmp_path)
+    output_basename = nfd_basename + ".CRYPT"
+    cryptainer_name, payload_name = _get_output_names(nfc_basename, document_format)
+    expected_names = sorted(os.fsencode(name) for name in [cryptainer_name, payload_name])
+
+    process = c_build.run_cli(
+        INPUT_FILENAME, "-p", PROFILE_FILENAME, "--format", document_format, "-o", output_basename, cwd=tmp_path
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode("utf-8").splitlines() == [cryptainer_name, payload_name]
+    output_names = sorted(set(_list_created_files(c_build, tmp_path)) - {INPUT_FILENAME, PROFILE_FILENAME})
+    assert [os.fsencode(name) for name in output_names] == expected_names
+    assert wacryptolib_output_names(output_basename, document_format) == expected_names
 
 
 def test_stdin_usable_once(c_build, tmp_path):

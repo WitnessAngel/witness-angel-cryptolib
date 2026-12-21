@@ -36,16 +36,12 @@
 
 ## 4. C library
 
-- [ ] 4.1 In `wa_cryptainer_encryptor.h`, replace `wa_cryptainer_encryptor_create` with two functions:
+- [x] 4.1 In `wa_cryptainer_encryptor.h`, replace `wa_cryptainer_encryptor_create` with two functions:
   - `wa_cryptainer_encryptor_create_inline(profile, metadata_or_null, options, out, error_location_buffer, size)`;
   - `wa_cryptainer_encryptor_create_offloaded(profile, metadata_or_null, options, payload_sink, out, error_location_buffer, size)`.
 
   Remove `ciphertext_location` and `payload_ciphertext_sink` from the options. Rename `encrypt_payload_chunk` to `wa_cryptainer_encryptor_encrypt_chunk` and `wa_cryptainer_encryptor_finalize` to `wa_cryptainer_encryptor_finalize_cryptainer`. Update the one-call helper, both tools, the fuzzers and the unit tests. Verified by `build_and_test_all_backends.sh` passing on both backends.
-  - _Note (2026-12-20): open until the full script runs on Linux._
-    - Run on Windows (MSYS2 UCRT64, GCC 16.2, Debug): CTest passed in four builds (Mbed TLS and wolfCrypt with both formats, Mbed TLS JSON-only and CBOR-only).
-    - The interop suite against both backends passed: 1236 passed, 20 skipped.
-    - The fuzzers were only compile-checked with GCC.
-    - Missing: `build_and_test_all_backends.sh` itself (Clang, ASan/UBSan, libFuzzer, the Cortex-M4 build), which needs Linux or WSL.
+  - _2026-12-21: `build_and_test_all_backends.sh` passed in WSL (Ubuntu 24.04), "All builds and tests passed": the retired names check of the public headers, CTest in the GCC builds (Mbed TLS and wolfCrypt with both formats, Mbed TLS JSON-only and CBOR-only) and the Clang builds (Mbed TLS, wolfCrypt), all with ASan and UBSan, the libFuzzer targets (`WA_FUZZ_SECONDS=10`, Clang of Swift 6.4.3) and the two Cortex-M4 builds. The interop suite against both backends then passed: 1238 passed, 18 skipped. The first run had stopped at the Clang build of `test_wa_public_headers_compile.c` (`-Wunneeded-internal-declaration`), fixed in a09e0a7. `tox -e c_flightbox` itself stops in WSL at the Mbed TLS configuration, since tox exports `VIRTUAL_ENV` as the relative `.tox/c_flightbox`, which CMake's FindPython reads from the fetched source directory: the same two commands were run directly with the interpreter of that tox environment, as on 2026-12-08. Earlier, on Windows (MSYS2 UCRT64, GCC 16.2): CTest passed in four builds, and the interop suite 1236 passed, 20 skipped._
 - [x] 4.2 Make both creation functions write the location of a faulty metadata item into the caller's buffer. Verified by unit tests for:
   - an ill-formed text deep in metadata;
   - a too-deep metadata tree;

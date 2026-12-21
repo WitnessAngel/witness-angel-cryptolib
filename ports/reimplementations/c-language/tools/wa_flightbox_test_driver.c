@@ -647,7 +647,7 @@ static int wa_driver_parse_encryption_arguments(int argument_count, char **argum
             return WA_DRIVER_USAGE_ERROR;
         }
         if (parsed->is_format_given && parsed->document_format != WA_DOCUMENT_FORMAT_CBOR) {
-            fprintf(stderr, "Error: --output-flightbox needs the cbor format\n");
+            fprintf(stderr, "Error: --output-flightbox takes the cbor format only\n");
             return WA_DRIVER_USAGE_ERROR;
         }
         if (!wa_document_format_is_enabled(WA_DOCUMENT_FORMAT_CBOR)) {

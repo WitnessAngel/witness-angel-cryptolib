@@ -68,9 +68,11 @@ pub use crate::core::cryptainer_encryptor::{
     CryptainerEncryptor, EncryptorOptions, FinishedCryptainer, encrypt_payload_in_one_call,
 };
 pub use crate::encoding::device_profile::{DEVICE_PROFILE_FORMAT, DeviceProfile};
-pub use crate::encoding::document_serialization::{DocumentFormat, OFFLOADED_PAYLOAD_SUFFIX, write_document};
+pub use crate::encoding::document_serialization::{
+    DocumentFormat, FLIGHTBOX_FILE_SUFFIX, OFFLOADED_PAYLOAD_SUFFIX, TEMPORARY_FILE_SUFFIX, write_document,
+};
 pub use crate::encoding::value_tree::{Map, UUID_SIZE, Value};
 pub use crate::encoding::wacbor_subprofile_decoder::decode_document_from_cbor;
 pub use crate::error::{Error, ErrorKind, Result};
 pub use crate::limits::{EncryptorLimits, MAX_SHARED_SECRET_SHARD_COUNT, WA_CBOR_MAXIMUM_NESTING_DEPTH};
-pub use crate::platform_hooks::{NoPayloadSink, OutputSink, PlatformHooks, RandomFailure, SinkError};
+pub use crate::platform_hooks::{CommittingSink, NoPayloadSink, OutputSink, PlatformHooks, RandomFailure, SinkError};

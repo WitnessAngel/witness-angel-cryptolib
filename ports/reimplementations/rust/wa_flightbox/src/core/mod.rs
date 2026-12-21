@@ -10,5 +10,6 @@ pub(crate) mod cryptainer_encryptor;
 pub(crate) mod cryptainer_finalization;
 pub(crate) mod cryptoconf_validation;
 pub(crate) mod error_location_path;
+pub(crate) mod flightbox_file_framing;
 pub(crate) mod key_cipher_layers_encryption;
 pub(crate) mod payload_encryption_pipeline;

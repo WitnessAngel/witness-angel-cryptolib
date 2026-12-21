@@ -61,6 +61,21 @@ fn every_creation_is_refused_as_an_unsupported_feature() {
         assert_eq!(error.kind(), ErrorKind::UnsupportedFeature);
         assert!(payload_sink.is_empty());
 
+        let random_call_count = hooks.random_call_count;
+        let mut flightbox_file = Vec::new();
+        let error = CryptainerEncryptor::<RustCryptoBackend, _>::create_flightbox_file(
+            &device_profile,
+            None,
+            &options,
+            &mut hooks,
+            &mut flightbox_file,
+        )
+        .err()
+        .expect("a refused creation");
+        assert_eq!(error.kind(), ErrorKind::UnsupportedFeature);
+        assert_eq!(hooks.random_call_count, random_call_count, "no random draw");
+        assert!(flightbox_file.is_empty());
+
         let mut cryptainer_sink = Vec::new();
         let error = encrypt_payload_in_one_call::<RustCryptoBackend, _>(
             &device_profile,

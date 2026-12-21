@@ -114,6 +114,25 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
         }
     }
 
+    /// The number of bytes that [`Self::encrypt`] outputs for `input_length` bytes in the current state: as many
+    /// for AES_EAX and CHACHA20_POLY1305, `floor((r + n) / 16) * 16` for AES_CBC with `r` bytes pending.
+    pub(crate) fn output_length(&self, input_length: usize) -> Result<usize> {
+        match self {
+            Self::AesCbc(state) => cbc_whole_block_length(state[0].pending_length, input_length, 0),
+            Self::AesEax(_) | Self::ChaCha20Poly1305 { .. } => Ok(input_length),
+        }
+    }
+
+    /// The number of bytes that [`Self::encrypt`] of `input_length` bytes then [`Self::finish`] output in the
+    /// current state: as many for AES_EAX and CHACHA20_POLY1305, `(floor((r + n) / 16) + 1) * 16` for AES_CBC
+    /// with `r` bytes pending (PKCS#7 always adds a block).
+    pub(crate) fn final_output_length(&self, input_length: usize) -> Result<usize> {
+        match self {
+            Self::AesCbc(state) => cbc_whole_block_length(state[0].pending_length, input_length, 1),
+            Self::AesEax(_) | Self::ChaCha20Poly1305 { .. } => Ok(input_length),
+        }
+    }
+
     /// End the encryption: AES_CBC writes its final padded block to `final_output` and has no tag; the others
     /// write nothing there and return a 16-byte tag. Returns the length written to `final_output` (0 or 16).
     pub(crate) fn finish(
@@ -151,6 +170,17 @@ impl<B: CryptoBackend> SymmetricCipherStream<B> {
             }
         }
     }
+}
+
+/// `(floor((pending_length + input_length) / 16) + extra_block_count) * 16`, with `ErrorKind::InvalidArgument` on
+/// an overflow.
+fn cbc_whole_block_length(pending_length: usize, input_length: usize, extra_block_count: usize) -> Result<usize> {
+    pending_length
+        .checked_add(input_length)
+        .map(|length| length / AES_BLOCK_SIZE)
+        .and_then(|block_count| block_count.checked_add(extra_block_count))
+        .and_then(|block_count| block_count.checked_mul(AES_BLOCK_SIZE))
+        .ok_or_else(|| Error::new(ErrorKind::InvalidArgument))
 }
 
 impl<A: Aes256Encryptor> AesCbcStream<A> {

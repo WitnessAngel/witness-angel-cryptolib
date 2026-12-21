@@ -3,20 +3,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 //! Public API and lifecycle of the cryptainer encryptor: steps 1 (creation), 2 (chunks) and 3 (finalization) of
-//! the encryptor specification, then serialization in the document format chosen at creation.
+//! the encryptor specification, then serialization in the document format chosen at creation. A flightbox file
+//! encryptor also writes the label, the head and the tail of the file (section 11.1 of the flightbox file format
+//! specification).
 
 use alloc::vec::Vec;
 
 use crate::core::cryptainer_base_generation::generate_cryptainer_base;
 use crate::core::cryptainer_finalization::add_authentication_data;
+use crate::core::flightbox_file_framing::{
+    ByteCountingSink, FLIGHTBOX_FILE_LABEL, MAXIMUM_DOCUMENT_SIZE, flightbox_file_tail_size,
+};
 use crate::core::payload_encryption_pipeline::{DEFAULT_PAYLOAD_PROCESSING_SLICE_SIZE, PayloadEncryptionPipeline};
 use crate::crypto_backend::{AES_BLOCK_SIZE, CryptoBackend};
+use crate::encoding::buffered_sink_writer::sink_error_kind;
 use crate::encoding::device_profile::DeviceProfile;
-use crate::encoding::document_serialization::{DocumentFormat, ResolvedFormat, serialize_to_sink};
+use crate::encoding::document_serialization::{
+    DocumentFormat, FLIGHTBOX_FILE_SUFFIX, ResolvedFormat, serialize_to_sink,
+};
 use crate::encoding::document_tree_constraints::check_document_tree_constraints;
 use crate::encoding::value_tree::{Node, Value};
 use crate::error::{Error, ErrorKind, Result};
-use crate::platform_hooks::{NoPayloadSink, OutputSink, PlatformHooks};
+use crate::platform_hooks::{CommittingSink, NoPayloadSink, OutputSink, PlatformHooks, SinkError};
 use crate::primitives::symmetric_key_generation::SymmetricCipherAlgo;
 
 /// Options of a cryptainer creation.
@@ -49,15 +57,28 @@ enum PayloadCiphertextOutput<S: OutputSink> {
     Inline(Vec<u8>),
     /// Streamed to the sink of the caller
     Offloaded(S),
+    /// Streamed in chunk items to the flightbox file of the caller, between the head and the tail
+    FlightboxFile {
+        destination: S,
+        /// The commit of the destination, a [`CommittingSink`]
+        commit: CommitFunction<S>,
+    },
 }
+
+type CommitFunction<S> = fn(&mut S) -> core::result::Result<(), SinkError>;
 
 impl<S: OutputSink> PayloadCiphertextOutput<S> {
     fn as_sink(&mut self) -> &mut dyn OutputSink {
         match self {
             Self::Inline(inline_ciphertext) => inline_ciphertext,
             Self::Offloaded(payload_ciphertext_sink) => payload_ciphertext_sink,
+            Self::FlightboxFile { destination, .. } => destination,
         }
     }
+}
+
+fn commit_destination<S>(destination: &mut S, commit: CommitFunction<S>) -> Result<()> {
+    commit(destination).map_err(|error| Error::new(sink_error_kind(error)))
 }
 
 /// An encryptor creating one cryptainer from a device profile, over the crypto backend `B`.
@@ -74,7 +95,7 @@ impl<S: OutputSink> PayloadCiphertextOutput<S> {
 /// ```
 ///
 /// After a failed call, an encryptor refuses every operation with `ErrorKind::WrongState`. Dropping an encryptor
-/// at any point wipes its secrets.
+/// at any point wipes its secrets, and writes nothing (a flightbox file then has no tail).
 pub struct CryptainerEncryptor<B: CryptoBackend, S: OutputSink = NoPayloadSink> {
     format: ResolvedFormat,
     /// The cryptainer tree, in STARTED state
@@ -107,6 +128,18 @@ fn check_options(options: &EncryptorOptions) -> Result<ResolvedFormat> {
         return Err(Error::new(ErrorKind::InvalidArgument));
     }
     options.document_format.resolve()
+}
+
+/// The document format of a flightbox file: WA-CBOR, which the default of the build and an explicit WA-CBOR give,
+/// an explicit Extended JSON being an invalid argument; `ErrorKind::UnsupportedFeature` without WA-CBOR.
+fn flightbox_file_document_format(document_format: DocumentFormat) -> Result<DocumentFormat> {
+    if !DocumentFormat::Cbor.is_enabled() {
+        return Err(Error::new(ErrorKind::UnsupportedFeature));
+    }
+    match document_format {
+        DocumentFormat::BuildDefault | DocumentFormat::Cbor => Ok(DocumentFormat::Cbor),
+        DocumentFormat::ExtendedJson => Err(Error::new(ErrorKind::InvalidArgument)),
+    }
 }
 
 impl<B: CryptoBackend> CryptainerEncryptor<B, NoPayloadSink> {
@@ -170,7 +203,8 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         // Every RSA key of the profile must be within the reach of the backend
         device_profile.check_rsa_keys_within(B::maximum_rsa_modulus_bits())?;
         check_cryptainer_metadata(device_profile, cryptainer_metadata)?; // Before any key generation
-        let is_offloaded = matches!(output, PayloadCiphertextOutput::Offloaded(_));
+        // A flightbox file holds documents with the offloaded marker
+        let is_offloaded = !matches!(output, PayloadCiphertextOutput::Inline(_));
         let base = generate_cryptainer_base::<B>(hooks, device_profile, cryptainer_metadata, format, is_offloaded)?;
         let pipeline = PayloadEncryptionPipeline::start(&base.payload_symkeys, options.payload_processing_slice_size)?;
         let mut payload_cipher_algos = Vec::new();
@@ -194,7 +228,9 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
     }
 
     /// Step 2: encrypt the next bytes of the payload, of any length (0 allowed), any number of times. With an
-    /// offloaded location, the ciphertext available so far is written to the sink before returning.
+    /// offloaded location, the ciphertext available so far is written to the sink before returning; with a
+    /// flightbox file, it is written as one chunk item, or not at all when there is none (an `AES_CBC` layer keeps
+    /// incomplete blocks).
     ///
     /// Errors: `ErrorKind::SinkWriteFailure` when the sink fails, `ErrorKind::OutOfMemory` when an inline
     /// ciphertext cannot grow, those of the crypto backend, and `ErrorKind::WrongState` after any failed call.
@@ -202,7 +238,12 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         if self.has_failed {
             return Err(Error::new(ErrorKind::WrongState));
         }
-        let result = self.pipeline.encrypt_chunk(chunk, self.output.as_sink());
+        let result = match &mut self.output {
+            PayloadCiphertextOutput::FlightboxFile { destination, .. } => {
+                self.pipeline.encrypt_chunk_framed(chunk, destination)
+            }
+            output => self.pipeline.encrypt_chunk(chunk, output.as_sink()),
+        };
         self.has_failed = result.is_err();
         result
     }
@@ -213,24 +254,36 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
         self.format.document_format()
     }
 
-    /// Whether the payload ciphertext is streamed to a sink (offloaded location) rather than stored in the
-    /// cryptainer (inline location).
+    /// Whether the payload ciphertext is streamed to a sink (offloaded location, or a flightbox file, whose
+    /// documents carry the offloaded marker) rather than stored in the cryptainer (inline location).
     pub fn is_offloaded(&self) -> bool {
-        matches!(self.output, PayloadCiphertextOutput::Offloaded(_))
+        !matches!(self.output, PayloadCiphertextOutput::Inline(_))
+    }
+
+    /// Whether the cryptainer is streamed into a flightbox file ([`Self::create_flightbox_file`]).
+    pub fn is_flightbox_file(&self) -> bool {
+        matches!(self.output, PayloadCiphertextOutput::FlightboxFile { .. })
     }
 
     /// End of step 2 and step 3: flush the cipher streams, store the payload MACs and the inline ciphertext if
-    /// any, and return the finished cryptainer. The cipher contexts and scratch buffers are released wiped.
+    /// any, and return the finished cryptainer. The cipher contexts and scratch buffers are released wiped. A
+    /// flightbox file encryptor also writes the last chunk item, if any, and the tail to its destination, then
+    /// commits it.
     ///
-    /// Errors: as [`Self::encrypt_chunk`]. The encryptor is consumed in any case.
+    /// Errors: as [`Self::encrypt_chunk`], and a failed commit as `ErrorKind::SinkWriteFailure`. The encryptor
+    /// is consumed in any case.
     pub fn finalize_cryptainer(mut self) -> Result<FinishedCryptainer> {
         if self.has_failed {
             return Err(Error::new(ErrorKind::WrongState));
         }
-        self.pipeline.finalize(self.output.as_sink())?;
-        let inline_ciphertext = match self.output {
-            PayloadCiphertextOutput::Inline(inline_ciphertext) => Some(inline_ciphertext),
-            PayloadCiphertextOutput::Offloaded(_) => None,
+        match &mut self.output {
+            PayloadCiphertextOutput::FlightboxFile { destination, .. } => self.pipeline.finalize_framed(destination)?,
+            output => self.pipeline.finalize(output.as_sink())?,
+        }
+        let (inline_ciphertext, flightbox_file_destination) = match self.output {
+            PayloadCiphertextOutput::Inline(inline_ciphertext) => (Some(inline_ciphertext), None),
+            PayloadCiphertextOutput::Offloaded(_) => (None, None),
+            PayloadCiphertextOutput::FlightboxFile { destination, commit } => (None, Some((destination, commit))),
         };
         add_authentication_data(
             &mut self.cryptainer,
@@ -238,10 +291,95 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
             self.pipeline.tags(),
             inline_ciphertext,
         )?;
+        let is_flightbox_file = flightbox_file_destination.is_some();
+        if let Some((mut destination, commit)) = flightbox_file_destination {
+            // The tail, whose size was checked at creation
+            serialize_to_sink(Node::Value(&self.cryptainer), self.format, &mut destination)?;
+            commit_destination(&mut destination, commit)?;
+        }
         Ok(FinishedCryptainer {
             format: self.format,
             cryptainer: self.cryptainer,
+            is_flightbox_file,
         })
+    }
+}
+
+impl<B: CryptoBackend, S: CommittingSink> CryptainerEncryptor<B, S> {
+    /// Step 1, for a cryptainer streamed into a flightbox file (`docs/specifications/flightbox_file_format.md`):
+    /// the label and the head (the cryptainer in `STARTED` state) are written to `destination`, which is then
+    /// committed, before this call returns; each chunk call writes one chunk item, holding all the ciphertext it
+    /// produces; finalization writes the last chunk item and the tail (the `FINISHED` cryptainer), then commits
+    /// the destination again. These are the only two commits requested. Memory use does not depend on the payload
+    /// size, nor on the chunk sizes.
+    ///
+    /// The caller owns the file: it names it with [`FLIGHTBOX_FILE_SUFFIX`](crate::FLIGHTBOX_FILE_SUFFIX), writes
+    /// it under that name followed by [`TEMPORARY_FILE_SUFFIX`](crate::TEMPORARY_FILE_SUFFIX), and renames it once
+    /// finalization has returned (section 11.3 of that specification). A destination without a meaningful commit
+    /// implements [`CommittingSink::commit`] as doing nothing.
+    ///
+    /// The documents are WA-CBOR, with WA-CBOR key ciphertexts: `options.document_format` must be
+    /// `DocumentFormat::BuildDefault` or `DocumentFormat::Cbor`, Extended JSON being refused with
+    /// `ErrorKind::InvalidArgument`. With the same randomness and chunk calls, the tail is the WA-CBOR cryptainer
+    /// of [`CryptainerEncryptor::create_offloaded`], and the chunk contents, end to end, its payload ciphertext:
+    /// the random draws are the same.
+    ///
+    /// Errors, besides those of [`CryptainerEncryptor::create_inline`]: `ErrorKind::UnsupportedFeature` in a build
+    /// without the `wa-cbor` feature (before any random draw), `ErrorKind::InvalidProfile` for a head or a tail
+    /// that would exceed 16 MiB (before anything is written), and `ErrorKind::SinkWriteFailure` for a failed
+    /// write or commit of the destination, in which case no encryptor is returned.
+    ///
+    /// As for the other layouts, a chunk after finalization does not compile:
+    ///
+    /// ```compile_fail
+    /// # use wa_flightbox::{CryptainerEncryptor, crypto_backend::CryptoBackend};
+    /// fn misuse<B: CryptoBackend>(mut encryptor: CryptainerEncryptor<B, Vec<u8>>) {
+    ///     let _finished = encryptor.finalize_cryptainer();
+    ///     let _ = encryptor.encrypt_chunk(b"too late"); // error[E0382]: borrow of moved value
+    /// }
+    /// ```
+    pub fn create_flightbox_file(
+        device_profile: &DeviceProfile,
+        cryptainer_metadata: Option<&Value>,
+        options: &EncryptorOptions,
+        hooks: &mut dyn PlatformHooks,
+        destination: S,
+    ) -> Result<Self> {
+        let flightbox_file_options = EncryptorOptions {
+            document_format: flightbox_file_document_format(options.document_format)?,
+            ..*options
+        };
+        let mut encryptor = Self::create_with_output(
+            device_profile,
+            cryptainer_metadata,
+            &flightbox_file_options,
+            hooks,
+            PayloadCiphertextOutput::FlightboxFile {
+                destination,
+                commit: <S as CommittingSink>::commit,
+            },
+        )?;
+        encryptor.write_flightbox_file_head()?;
+        Ok(encryptor)
+    }
+
+    /// Check the sizes of the head and of the tail, then write the label and the head, and commit them.
+    fn write_flightbox_file_head(&mut self) -> Result<()> {
+        let mut head_size_counter = ByteCountingSink::default();
+        serialize_to_sink(Node::Value(&self.cryptainer), self.format, &mut head_size_counter)?;
+        let head_size = head_size_counter.byte_count;
+        let tail_size = flightbox_file_tail_size(head_size, self.payload_cipher_algos.iter().copied());
+        if head_size > MAXIMUM_DOCUMENT_SIZE || tail_size > MAXIMUM_DOCUMENT_SIZE {
+            return Err(Error::new(ErrorKind::InvalidProfile));
+        }
+        let PayloadCiphertextOutput::FlightboxFile { destination, commit } = &mut self.output else {
+            return Err(Error::new(ErrorKind::InternalError));
+        };
+        destination
+            .write(&FLIGHTBOX_FILE_LABEL)
+            .map_err(|error| Error::new(sink_error_kind(error)))?;
+        serialize_to_sink(Node::Value(&self.cryptainer), self.format, destination)?;
+        commit_destination(destination, *commit)
     }
 }
 
@@ -250,11 +388,13 @@ impl<B: CryptoBackend, S: OutputSink> CryptainerEncryptor<B, S> {
 pub struct FinishedCryptainer {
     format: ResolvedFormat,
     cryptainer: Value,
+    is_flightbox_file: bool,
 }
 
 impl FinishedCryptainer {
     /// Write the cryptainer to `cryptainer_sink`, in the document format chosen at creation. Errors:
-    /// `ErrorKind::SinkWriteFailure` when the sink fails.
+    /// `ErrorKind::SinkWriteFailure` when the sink fails. For a flightbox file, whose tail is already written,
+    /// these are the bytes of the tail.
     pub fn write_to<W: OutputSink>(&self, cryptainer_sink: &mut W) -> Result<()> {
         serialize_to_sink(Node::Value(&self.cryptainer), self.format, cryptainer_sink)
     }
@@ -270,8 +410,11 @@ impl FinishedCryptainer {
     }
 
     /// The lowercase suffix of a cryptainer file in the document format of this cryptainer: `.crypt.json` or
-    /// `.crypt.cbor`.
+    /// `.crypt.cbor`, or `.flightbox` for a flightbox file.
     pub fn cryptainer_suffix(&self) -> &'static str {
+        if self.is_flightbox_file {
+            return FLIGHTBOX_FILE_SUFFIX;
+        }
         match self.format {
             ResolvedFormat::ExtendedJson => ".crypt.json",
             ResolvedFormat::Cbor => ".crypt.cbor",

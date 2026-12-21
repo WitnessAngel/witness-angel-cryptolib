@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 
 use zeroize::Zeroizing;
 
+use crate::core::flightbox_file_framing::{ChunkContentSink, write_chunk_header};
 use crate::crypto_backend::{AEAD_TAG_SIZE, AES_BLOCK_SIZE, CryptoBackend};
 use crate::encoding::buffered_sink_writer::sink_error_kind;
 use crate::error::{Error, ErrorKind, Result};
@@ -109,6 +110,42 @@ impl<B: CryptoBackend> PayloadEncryptionPipeline<B> {
             self.encrypt_slice(slice, sink)?;
         }
         Ok(())
+    }
+
+    /// The length of the ciphertext that [`Self::encrypt_chunk`] outputs for a chunk of `chunk_length` bytes, the
+    /// output of each node being the input of the next one (section 11.1 of the flightbox file format
+    /// specification).
+    fn chunk_output_length(&self, chunk_length: usize) -> Result<usize> {
+        self.nodes
+            .iter()
+            .try_fold(chunk_length, |length, node| node.stream.output_length(length))
+    }
+
+    /// The length of the ciphertext that [`Self::finalize`] outputs.
+    fn final_output_length(&self) -> Result<usize> {
+        self.nodes
+            .iter()
+            .try_fold(0, |length, node| node.stream.final_output_length(length))
+    }
+
+    /// Step 2 of a flightbox file: the ciphertext of the chunk goes to `sink` as one chunk item, header first, or
+    /// nothing when there is none. The slices are streamed without a buffer of the chunk size.
+    pub(crate) fn encrypt_chunk_framed(&mut self, chunk: &[u8], sink: &mut dyn OutputSink) -> Result<()> {
+        let output_length = self.chunk_output_length(chunk.len())?;
+        write_chunk_header(sink, output_length)?;
+        let mut content_sink = ChunkContentSink::new(sink, output_length);
+        let result = self.encrypt_chunk(chunk, &mut content_sink);
+        content_sink.check_complete(result)
+    }
+
+    /// End of step 2 for a flightbox file: as [`Self::finalize`], the last ciphertext going to `sink` as one
+    /// chunk item.
+    pub(crate) fn finalize_framed(&mut self, sink: &mut dyn OutputSink) -> Result<()> {
+        let output_length = self.final_output_length()?;
+        write_chunk_header(sink, output_length)?;
+        let mut content_sink = ChunkContentSink::new(sink, output_length);
+        let result = self.finalize(&mut content_sink);
+        content_sink.check_complete(result)
     }
 
     /// End of step 2: `pending = b""; for node in nodes: pending = (node.encrypt(pending) if pending else b"") +

@@ -72,6 +72,32 @@ impl OutputSink for Vec<u8> {
     }
 }
 
+/// The destination of a flightbox file encryptor: an [`OutputSink`] which can also commit the bytes written so far
+/// to the storage device (`fsync()` for a file, the end of a page program for flash).
+///
+/// The encryptor requests a commit exactly twice: after the label and the head, before its creation returns, and
+/// after the tail, at the end of its finalization (section 11.1 of the flightbox file format specification). A
+/// destination may commit more often on its own. A destination without a meaningful commit (a RAM buffer, flash
+/// written through) implements it as doing nothing.
+pub trait CommittingSink: OutputSink {
+    /// Commit the bytes written so far to the storage device. A failure is reported as a sink write failure, and
+    /// leaves the encryptor failed: the sink is not written to anymore.
+    fn commit(&mut self) -> Result<(), SinkError>;
+}
+
+impl<S: CommittingSink + ?Sized> CommittingSink for &mut S {
+    fn commit(&mut self) -> Result<(), SinkError> {
+        (**self).commit()
+    }
+}
+
+/// A buffer in RAM has nothing to commit: the commit does nothing.
+impl CommittingSink for Vec<u8> {
+    fn commit(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
 /// The payload sink type of encryptors whose ciphertext is inline: it is never written to.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoPayloadSink;

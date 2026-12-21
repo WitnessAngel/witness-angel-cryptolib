@@ -66,6 +66,14 @@ impl DocumentFormat {
 /// Suffix appended to a cryptainer file name to name its offloaded payload file.
 pub const OFFLOADED_PAYLOAD_SUFFIX: &str = ".payload";
 
+/// Suffix of a flightbox file (a cryptainer and its ciphertext in one CBOR sequence), appended to the basename of
+/// the recording: `video.mp4` gives `video.mp4.flightbox`.
+pub const FLIGHTBOX_FILE_SUFFIX: &str = ".flightbox";
+
+/// Suffix of a flightbox file being written: the file is renamed to its final name, without this suffix, once its
+/// tail is committed (section 5.1 of the flightbox file format specification).
+pub const TEMPORARY_FILE_SUFFIX: &str = "~";
+
 /// Write `tree` to `sink` in `format`.
 pub(crate) fn serialize_to_sink(tree: Node<'_>, format: ResolvedFormat, sink: &mut dyn OutputSink) -> Result<()> {
     match format {

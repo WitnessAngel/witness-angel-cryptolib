@@ -76,10 +76,10 @@
 
 ## 8. Java binding
 
-- [ ] 8.1 Add `createFlightboxFile` with the committing output, and the ready-made outputs over `FileChannel` and `FileOutputStream`, plus `isFlightboxFile`, the constants and the basename helpers. Verify with JUnit tests for the scenarios of the `java-flightbox-bindings` delta, counting the forces through a wrapping channel.
-- [ ] 8.2 Add the flightbox layout to the Java file helper and to the Android test app. Verify with the JUnit helper tests and with `run_android_emulator_tests.sh`.
-- [ ] 8.3 Add `--format flightbox` to the Java CLI, and `--output-flightbox` to the Java test driver, batch mode included. Verify by running the interop suite of 5.4 against the Java build.
-- [ ] 8.4 Replay the golden flightbox cases, extend the Kotlin check, and document the flightbox layout in the Java README. Verify with `tox -e java_flightbox` in WSL (script `wacl-toolchains/scratch/java/run_tox.sh`).
+- [x] 8.1 Add `createFlightboxFile` with the committing output, and the ready-made outputs over `FileChannel` and `FileOutputStream`, plus `isFlightboxFile`, the constants and the basename helpers. Verify with JUnit tests for the scenarios of the `java-flightbox-bindings` delta, counting the forces through a wrapping channel.
+- [x] 8.2 Add the flightbox layout to the Java file helper and to the Android test app. Verify with the JUnit helper tests and with `run_android_emulator_tests.sh`.
+- [x] 8.3 Add `--format flightbox` to the Java CLI, and `--output-flightbox` to the Java test driver, batch mode included. Verify by running the interop suite of 5.4 against the Java build.
+- [x] 8.4 Replay the golden flightbox cases, extend the Kotlin check, and document the flightbox layout in the Java README. Verify with `tox -e java_flightbox` in WSL (script `wacl-toolchains/scratch/java/run_tox.sh`).
 
 ## 9. Swift binding
 

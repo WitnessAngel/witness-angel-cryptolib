@@ -100,7 +100,7 @@ public class EncryptorLifecycleTest {
                 BindingOutputs.keep(
                         "one_call_" + (format == DocumentFormat.CBOR ? "cbor" : "json"),
                         TestEnvironment.CORPUS_PROFILE_NAME,
-                        new FinishedCryptainer(document, format),
+                        new FinishedCryptainer(document, format, false),
                         null,
                         "non_ascii",
                         payload);

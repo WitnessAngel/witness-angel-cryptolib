@@ -12,7 +12,10 @@ package org.witnessangel.flightbox;
  * implementation, {@code WA_STATUS_<NAME>: <description> (at <location>)}, the location part being left out when
  * there is none: {@code WA_STATUS_INVALID_PROFILE: invalid device profile, cryptoconf or metadata (at
  * cryptoconf.keychain_uid)}. An error of a stream given by the caller is not wrapped: its {@code IOException} is
- * thrown unchanged, so this exception has no cause nor detail text.
+ * thrown unchanged, so this exception has no cause nor detail text. The one exception is the creation of a flightbox
+ * file encryptor ({@link CryptainerEncryptor#createFlightboxFile}), whose output fails before an encryptor exists: the
+ * sink write failure status is then thrown, with the {@code IOException} of the output as its cause, and its message
+ * as a detail after the description ({@code WA_STATUS_SINK_WRITE_FAILURE: <description>: <detail>}).
  */
 public final class FlightboxException extends Exception {
     private static final long serialVersionUID = 1L;
@@ -35,6 +38,18 @@ public final class FlightboxException extends Exception {
         super(message(status, location));
         this.status = status;
         this.errorLocation = location;
+    }
+
+    /** An error wrapping its cause, whose message is the detail of this one. */
+    FlightboxException(FlightboxStatus status, Throwable cause) {
+        super(message(status, "") + ": " + detail(cause), cause);
+        this.status = status;
+        this.errorLocation = "";
+    }
+
+    private static String detail(Throwable cause) {
+        String message = cause.getMessage();
+        return message == null || message.isEmpty() ? cause.getClass().getName() : message;
     }
 
     private static String message(FlightboxStatus status, String location) {

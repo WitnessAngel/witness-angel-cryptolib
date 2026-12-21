@@ -20,7 +20,10 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>With an offloaded payload, the payload ciphertext is written to the stream given at creation, in order, as the
  * chunks are encrypted, and the stream is never closed by the encryptor. With an inline payload, the payload
- * ciphertext is inside the document.
+ * ciphertext is inside the document. A flightbox file encryptor ({@link #createFlightboxFile}) writes a whole
+ * flightbox file to its {@link FlightboxFileOutput} as it encrypts: the label and the head at creation, at most one
+ * chunk per chunk call, and the last chunk and the tail at finalization, committing the output after the head and
+ * after the tail.
  *
  * <p>Every call is blocking and CPU-bound: large chunks must not be encrypted on the Android main thread. Calls are
  * serialized, so an encryptor can be handed between threads; no call needs a particular thread. {@link #close()} must
@@ -31,6 +34,15 @@ import org.jspecify.annotations.Nullable;
 public final class CryptainerEncryptor implements AutoCloseable {
     /** The suffix of an offloaded payload file, after the cryptainer suffix: {@code .payload}. */
     public static final String OFFLOADED_PAYLOAD_SUFFIX = ".payload";
+
+    /** The suffix of a flightbox file: {@code .flightbox}. */
+    public static final String FLIGHTBOX_FILE_SUFFIX = ".flightbox";
+
+    /**
+     * The suffix of the temporary name of a flightbox file being written, after the flightbox file suffix: {@code ~}
+     * (section 5.1 of the flightbox file format specification).
+     */
+    public static final String TEMPORARY_FILE_SUFFIX = "~";
 
     /** The size of the window arrays through which read-only heap buffers and streams are read. */
     static final int WINDOW_SIZE = 64 * 1024;
@@ -46,11 +58,17 @@ public final class CryptainerEncryptor implements AutoCloseable {
     private final NativeObjectReference nativeObject;
     private final DocumentFormat documentFormat;
     private final @Nullable OutputStream payloadStream;
+    private final @Nullable FlightboxFileOutput flightboxFileOutput;
 
-    private CryptainerEncryptor(long handle, DocumentFormat documentFormat, @Nullable OutputStream payloadStream) {
+    private CryptainerEncryptor(
+            long handle,
+            DocumentFormat documentFormat,
+            @Nullable OutputStream payloadStream,
+            @Nullable FlightboxFileOutput flightboxFileOutput) {
         this.nativeObject = NativeObjectReference.track(this, handle, NativeObjectReference.Kind.ENCRYPTOR);
         this.documentFormat = documentFormat;
         this.payloadStream = payloadStream;
+        this.flightboxFileOutput = flightboxFileOutput;
     }
 
     /**
@@ -90,6 +108,38 @@ public final class CryptainerEncryptor implements AutoCloseable {
             throws FlightboxException {
         Objects.requireNonNull(payloadStream, "payloadStream");
         return create(profile, metadata, options, payloadStream, NativeBridge::createEncryptor);
+    }
+
+    /**
+     * An encryptor writing a flightbox file to {@code output} (section 11 of {@code
+     * docs/specifications/flightbox_file_format.md}): the label and the head are written, then committed, before this
+     * method returns; each chunk call writes at most one chunk of the file, holding the payload ciphertext it
+     * produced; {@link #finalizeCryptainer()} writes the last chunk and the tail, then commits. The documents of the
+     * file are WA-CBOR, whichever document format the options hold, Extended JSON (their default) or WA-CBOR; the
+     * encryptor reports WA-CBOR, and {@link #isOffloaded()} as true, since its documents carry the offloaded marker.
+     *
+     * <p>The random draws are those of {@link #createOffloaded} in WA-CBOR, so that the tail is the cryptainer document
+     * of an offloaded encryptor of the same randomness, and the chunks hold its payload ciphertext. Whenever a call has
+     * returned, the bytes written form a loadable unfinished file; after a failure nothing more is written, in
+     * particular no tail.
+     *
+     * @param profile the device profile
+     * @param metadata the metadata of the cryptainer, or null for none
+     * @param options the options; their document format is replaced by WA-CBOR
+     * @param output the destination of the file, never closed by the encryptor
+     * @return the encryptor, whose label and head are written and committed
+     * @throws FlightboxException when the metadata or the options are refused (nothing is then written), the
+     *     documents would exceed 16 MiB (invalid profile status, nothing written), the profile is closed (wrong-state
+     *     status), or the output fails to write or commit the head: the sink write failure status, with the {@code
+     *     IOException} of the output as its cause, the native encryptor being released
+     */
+    public static CryptainerEncryptor createFlightboxFile(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            FlightboxFileOutput output)
+            throws FlightboxException {
+        return createFlightboxFile(profile, metadata, options, output, NativeBridge::createFlightboxFileEncryptor);
     }
 
     /**
@@ -145,13 +195,58 @@ public final class CryptainerEncryptor implements AutoCloseable {
                 documentFormat.getCode(),
                 options.getPayloadProcessingSliceSize(),
                 payloadStream != null));
-        return new CryptainerEncryptor(handle, documentFormat, payloadStream);
+        return new CryptainerEncryptor(handle, documentFormat, payloadStream, null);
+    }
+
+    /** The native creation of a flightbox file encryptor, through the release or the test-support natives. */
+    interface NativeFlightboxFileCreation {
+        long create(
+                long profileHandle, byte @Nullable [] metadataCbor, int documentFormat, int payloadProcessingSliceSize)
+                throws FlightboxException;
+    }
+
+    static CryptainerEncryptor createFlightboxFile(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            FlightboxFileOutput output,
+            NativeFlightboxFileCreation creation)
+            throws FlightboxException {
+        Objects.requireNonNull(profile, "profile");
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(output, "output");
+        NativeLibraryLoader.ensureLoaded();
+        NativeObjectReference.releaseCollectedObjects();
+        byte[] metadataCbor = metadata == null ? null : metadata.waCborBytes();
+        // The native layer takes WA-CBOR only, so the default format of the options, Extended JSON, is replaced too
+        DocumentFormat documentFormat = DocumentFormat.CBOR;
+        long handle = profile.withHandle(profileHandle -> creation.create(
+                profileHandle, metadataCbor, documentFormat.getCode(), options.getPayloadProcessingSliceSize()));
+        CryptainerEncryptor encryptor = new CryptainerEncryptor(handle, documentFormat, null, output);
+        boolean committed = false;
+        try {
+            byte[] head = NativeBridge.flightboxFileHead(handle);
+            if (head == null) {
+                throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+            }
+            // Section 5.1, step 1: the label and the head on the storage device before any ciphertext
+            output.write(head);
+            output.commit();
+            committed = true;
+        } catch (IOException error) {
+            throw new FlightboxException(FlightboxStatus.SINK_WRITE_FAILURE, error);
+        } finally {
+            if (!committed) {
+                encryptor.nativeObject.release();
+            }
+        }
+        return encryptor;
     }
 
     /**
      * The document format of the cryptainer.
      *
-     * @return the format
+     * @return the format, WA-CBOR for a flightbox file
      */
     public DocumentFormat getDocumentFormat() {
         return documentFormat;
@@ -160,10 +255,20 @@ public final class CryptainerEncryptor implements AutoCloseable {
     /**
      * Whether the payload ciphertext is written to a stream rather than inside the document.
      *
-     * @return true for an offloaded payload ciphertext
+     * @return true for an offloaded payload ciphertext, and for a flightbox file, whose documents carry the offloaded
+     *     marker
      */
     public boolean isOffloaded() {
-        return payloadStream != null;
+        return payloadStream != null || flightboxFileOutput != null;
+    }
+
+    /**
+     * Whether the encryptor writes a flightbox file ({@link #createFlightboxFile}), in any state.
+     *
+     * @return true for a flightbox file encryptor
+     */
+    public boolean isFlightboxFile() {
+        return flightboxFileOutput != null;
     }
 
     /**
@@ -171,8 +276,8 @@ public final class CryptainerEncryptor implements AutoCloseable {
      *
      * @param chunk the bytes to encrypt
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
-     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed, every later call
-     *     throwing the wrong-state exception
+     * @throws IOException thrown by the payload stream or the flightbox file output, unchanged; the encryptor is then
+     *     failed, every later call throwing the wrong-state exception
      */
     public synchronized void encryptChunk(byte[] chunk) throws FlightboxException, IOException {
         Objects.requireNonNull(chunk, "chunk");
@@ -188,7 +293,8 @@ public final class CryptainerEncryptor implements AutoCloseable {
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
      * @throws IndexOutOfBoundsException when the range is outside the array, before any native call and without
      *     changing the state of the encryptor
-     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed
+     * @throws IOException thrown by the payload stream or the flightbox file output, unchanged; the encryptor is then
+     *     failed
      */
     public synchronized void encryptChunk(byte[] chunk, int offset, int length)
             throws FlightboxException, IOException {
@@ -207,7 +313,8 @@ public final class CryptainerEncryptor implements AutoCloseable {
      *
      * @param chunk the buffer whose remaining bytes are encrypted
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
-     * @throws IOException thrown by the payload stream, unchanged; the encryptor is then failed
+     * @throws IOException thrown by the payload stream or the flightbox file output, unchanged; the encryptor is then
+     *     failed
      */
     public synchronized void encryptChunk(ByteBuffer chunk) throws FlightboxException, IOException {
         Objects.requireNonNull(chunk, "chunk");
@@ -241,7 +348,8 @@ public final class CryptainerEncryptor implements AutoCloseable {
      *
      * @param source the stream to read to its end
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
-     * @throws IOException thrown by the source or by the payload stream, unchanged; the encryptor is then failed
+     * @throws IOException thrown by the source, the payload stream or the flightbox file output, unchanged; the
+     *     encryptor is then failed
      */
     public synchronized void encryptAll(InputStream source) throws FlightboxException, IOException {
         Objects.requireNonNull(source, "source");
@@ -279,12 +387,13 @@ public final class CryptainerEncryptor implements AutoCloseable {
     /**
      * Finalize the cryptainer: end the encryption of the payload and add its integrity data, which makes the
      * cryptainer {@code FINISHED}. The remaining payload ciphertext is written to the payload stream, which is
-     * flushed, and the finished cryptainer is returned. The native encryptor is then released; later calls throw the
-     * wrong-state exception.
+     * flushed, and the finished cryptainer is returned. For a flightbox file, the last chunk and the tail are written
+     * to the output, which is then committed, and the finished cryptainer holds the tail. The native encryptor is
+     * then released; later calls throw the wrong-state exception.
      *
-     * @return the finished cryptainer, holding the cryptainer document
+     * @return the finished cryptainer, holding the cryptainer document (the tail of a flightbox file)
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
-     * @throws IOException thrown by the payload stream, unchanged
+     * @throws IOException thrown by the payload stream or the flightbox file output, unchanged
      */
     public synchronized FinishedCryptainer finalizeCryptainer() throws FlightboxException, IOException {
         long handle = openHandle();
@@ -294,7 +403,14 @@ public final class CryptainerEncryptor implements AutoCloseable {
         if (document == null) {
             throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
         }
-        if (payloadStream != null) {
+        if (flightboxFileOutput != null) {
+            if (remainingPayloadCiphertext == null) {
+                throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+            }
+            // Section 5.1, step 3: the last chunk and the tail on the storage device
+            flightboxFileOutput.write(remainingPayloadCiphertext);
+            flightboxFileOutput.commit();
+        } else if (payloadStream != null) {
             if (remainingPayloadCiphertext != null) {
                 payloadStream.write(remainingPayloadCiphertext);
             }
@@ -302,7 +418,7 @@ public final class CryptainerEncryptor implements AutoCloseable {
         } else if (remainingPayloadCiphertext != null) {
             throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
         }
-        return new FinishedCryptainer(document, documentFormat);
+        return new FinishedCryptainer(document, documentFormat, flightboxFileOutput != null);
     }
 
     /**
@@ -341,17 +457,23 @@ public final class CryptainerEncryptor implements AutoCloseable {
         writePayloadCiphertext(NativeBridge.encryptChunkFromArray(handle, chunk, offset, length));
     }
 
-    /** Write a chunk's output to the payload stream; a failing stream fails the encryptor, releasing it. */
+    /**
+     * Write a chunk's output to the payload stream, or to the flightbox file output (one chunk of the file); a failing
+     * stream or output fails the encryptor, releasing it.
+     */
     private void writePayloadCiphertext(byte @Nullable [] payloadCiphertext) throws FlightboxException, IOException {
         if (payloadCiphertext == null) {
             return;
         }
-        if (payloadStream == null) {
-            throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
-        }
         boolean written = false;
         try {
-            payloadStream.write(payloadCiphertext);
+            if (flightboxFileOutput != null) {
+                flightboxFileOutput.write(payloadCiphertext);
+            } else if (payloadStream != null) {
+                payloadStream.write(payloadCiphertext);
+            } else {
+                throw new FlightboxException(FlightboxStatus.INTERNAL_ERROR, "");
+            }
             written = true;
         } finally {
             if (!written) {

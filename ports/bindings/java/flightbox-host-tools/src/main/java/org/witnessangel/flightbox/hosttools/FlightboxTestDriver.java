@@ -23,6 +23,7 @@ import org.witnessangel.flightbox.DeviceProfile;
 import org.witnessangel.flightbox.DocumentFormat;
 import org.witnessangel.flightbox.EncryptorOptions;
 import org.witnessangel.flightbox.FlightboxException;
+import org.witnessangel.flightbox.FlightboxFileOutput;
 import org.witnessangel.flightbox.FlightboxLibrary;
 import org.witnessangel.flightbox.FlightboxStatus;
 import org.witnessangel.flightbox.FlightboxTestSupport;
@@ -40,6 +41,10 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  *                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
  *                               deterministic cryptainer (seeded random, clock T in 1/10000 s incremented per call);
  *                               offloaded when --output-payload is given; N = 0 for one chunk
+ * encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+ *                    [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+ *                               the same, into a flightbox file written directly, without a temporary name nor
+ *                               commits
  * batch                         the command lines of many runs on stdin, their exit codes and outputs on stdout
  *                               ({@link TestDriverBatch}); a request may not be "batch" itself
  * </pre>
@@ -213,8 +218,12 @@ public final class FlightboxTestDriver {
         @Nullable String inputPath;
         @Nullable String cryptainerPath;
         @Nullable String payloadPath;
+        /** {@code --output-flightbox}, which excludes the two outputs above. */
+        @Nullable String flightboxPath;
         @Nullable String metadataPath;
         DocumentFormat documentFormat = EncryptorOptions.defaults().getDocumentFormat();
+        /** Whether {@code --format} was given, rather than the build default taken. */
+        boolean isFormatGiven;
         /** 0: one chunk */
         long chunkSize;
         long seed = 1;
@@ -247,6 +256,9 @@ public final class FlightboxTestDriver {
                 case "--output-payload":
                     parsed.payloadPath = value;
                     break;
+                case "--output-flightbox":
+                    parsed.flightboxPath = value;
+                    break;
                 case "--metadata":
                     parsed.metadataPath = value;
                     break;
@@ -256,6 +268,7 @@ public final class FlightboxTestDriver {
                         throw usageError("unknown format " + value + " (json or cbor)");
                     }
                     parsed.documentFormat = format;
+                    parsed.isFormatGiven = true;
                     break;
                 case "--chunk-size":
                     parsed.chunkSize = parseUnsignedArgument("chunk size", value);
@@ -270,11 +283,21 @@ public final class FlightboxTestDriver {
                     throw usageError("unknown option " + name);
             }
         }
-        if (arguments.size() % 2 != 0
-                || parsed.profilePath == null
-                || parsed.inputPath == null
-                || parsed.cryptainerPath == null) {
-            throw usageError("--profile, --input and --output-cryptainer are required, options taking a value");
+        String requiredOptionsMessage =
+                "--profile, --input, and --output-cryptainer or --output-flightbox are required, options taking a value";
+        if (parsed.flightboxPath != null) {
+            if (parsed.cryptainerPath != null || parsed.payloadPath != null) {
+                throw usageError("--output-flightbox excludes --output-cryptainer and --output-payload");
+            }
+            // The documents of a flightbox file are WA-CBOR (section 4.5 of the command-line specification)
+            if (parsed.isFormatGiven && parsed.documentFormat != DocumentFormat.CBOR) {
+                throw usageError("--output-flightbox takes the cbor format only");
+            }
+        } else if (parsed.cryptainerPath == null) {
+            throw usageError(requiredOptionsMessage);
+        }
+        if (arguments.size() % 2 != 0 || parsed.profilePath == null || parsed.inputPath == null) {
+            throw usageError(requiredOptionsMessage);
         }
         return parsed;
     }
@@ -287,6 +310,21 @@ public final class FlightboxTestDriver {
         EncryptionOutputs(byte[] cryptainer, byte @Nullable [] payloadCiphertext) {
             this.cryptainer = cryptainer;
             this.payloadCiphertext = payloadCiphertext;
+        }
+    }
+
+    /** The destination of a flightbox file in memory, whose commits do nothing: the file is written afterwards. */
+    private static final class InMemoryFlightboxFileOutput implements FlightboxFileOutput {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+        @Override
+        public void write(byte[] written) {
+            bytes.write(written, 0, written.length);
+        }
+
+        @Override
+        public void commit() {
+            // Nothing to commit: the file is written directly once finished, without a temporary name
         }
     }
 
@@ -311,6 +349,15 @@ public final class FlightboxTestDriver {
         try (DeviceProfile profile = DeviceProfile.load(profileBytes)) {
             CryptainerMetadata metadata = metadataBytes == null ? null : CryptainerMetadata.fromWaCbor(metadataBytes);
             EncryptorOptions options = EncryptorOptions.defaults().withDocumentFormat(arguments.documentFormat);
+            if (arguments.flightboxPath != null) {
+                // The draws of an offloaded run in WA-CBOR: the cryptainer is the tail, kept for no output
+                InMemoryFlightboxFileOutput file = new InMemoryFlightboxFileOutput();
+                try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicFlightboxFile(
+                        profile, metadata, options, file, arguments.seed, arguments.time)) {
+                    encryptChunks(encryptor, payload, arguments.chunkSize);
+                    return new EncryptionOutputs(file.bytes.toByteArray(), null);
+                }
+            }
             if (arguments.payloadPath != null) {
                 ByteArrayOutputStream payloadCiphertext = new ByteArrayOutputStream();
                 try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicOffloaded(
@@ -360,7 +407,12 @@ public final class FlightboxTestDriver {
                 if (parsed.payloadPath != null && outputs.payloadCiphertext != null) {
                     writeFile(parsed.payloadPath, outputs.payloadCiphertext);
                 }
-                writeFile(parsed.cryptainerPath, outputs.cryptainer);
+                // The flightbox file, or the cryptainer file: one of the two paths is given
+                String outputPath = parsed.flightboxPath != null ? parsed.flightboxPath : parsed.cryptainerPath;
+                if (outputPath == null) {
+                    throw failure("no output path");
+                }
+                writeFile(outputPath, outputs.cryptainer);
             } catch (IOException error) {
                 throw failure("cannot write the output files");
             }
@@ -383,6 +435,8 @@ public final class FlightboxTestDriver {
                         + " [--output-payload FILE]\n"
                         + "                     [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N]"
                         + " [--time T]\n"
+                        + "  encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE\n"
+                        + "                     [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n"
                         + "  batch  (the requests on stdin, the responses on stdout)\n"
                         + "(the primitive subcommands of the C and Rust drivers are not offered by the Java bindings)\n");
         stderr.flush();

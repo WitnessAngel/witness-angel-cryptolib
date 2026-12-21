@@ -24,6 +24,15 @@ final class NativeTestSupportBridge {
             long startTime)
             throws FlightboxException;
 
+    static native long createDeterministicFlightboxFileEncryptor(
+            long profileHandle,
+            byte @Nullable [] metadataCbor,
+            int documentFormat,
+            int payloadProcessingSliceSize,
+            long seed,
+            long startTime)
+            throws FlightboxException;
+
     static native void triggerPanic(long encryptorHandle) throws FlightboxException;
 
     static native long liveProfileCount();

@@ -20,11 +20,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-/** The file helper (task 4.9): naming, exclusive creation, order, and no partial files. */
+/** The file helper (tasks 4.9 and 8.2): naming, exclusive creation, order, renaming, and no partial files. */
 public class CryptainerFilesTest {
     private File directory = new File(".");
 
@@ -82,6 +83,25 @@ public class CryptainerFilesTest {
         assertEquals("", CryptainerFiles.normalizeCryptainerBasename(".crypt.cbor"));
         assertEquals("", CryptainerFiles.normalizeCryptainerBasename(""));
         assertEquals("dir/Clip", CryptainerFiles.normalizeCryptainerBasename("dir/Clip.crypt"));
+        // Scenario "Flightbox file name" of the flightbox-encryptor-api spec
+        assertEquals("Clip", CryptainerFiles.normalizeCryptainerBasename("Clip.FlightBox"));
+        assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName(
+                CryptainerFiles.normalizeCryptainerBasename("Clip.FlightBox")));
+        assertEquals("Clip.flightbox", CryptainerFiles.normalizeCryptainerBasename("Clip.flightbox.flightbox"));
+        assertEquals("Clip.flightbox~", CryptainerFiles.normalizeCryptainerBasename("Clip.flightbox~"));
+    }
+
+    @Test
+    public void flightboxFileNamesStripSuffixesInAnyLetterCase() {
+        assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName("Clip"));
+        assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName("Clip.FLIGHTBOX"));
+        assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName("Clip.Crypt.Json"));
+        assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName("Clip.crypt.cbor"));
+        assertEquals("Clip.crypt.json", CryptainerFiles.cryptainerFileName("Clip.FlightBox", DocumentFormat.EXTENDED_JSON));
+        assertEquals("Clip.mp4.flightbox", CryptainerFiles.flightboxFileName("Clip.mp4"));
+        for (String refused : new String[] {"", ".flightbox", ".FLIGHTBOX", "dir/Clip", "dir" + File.separator + "Clip"}) {
+            assertThrows(refused, IllegalArgumentException.class, () -> CryptainerFiles.flightboxFileName(refused));
+        }
     }
 
     @Test
@@ -167,7 +187,7 @@ public class CryptainerFilesTest {
                     source,
                     target,
                     "Clip.CRYPT",
-                    true);
+                    CryptainerLayout.OFFLOADED);
             File cryptainerFile = files.getCryptainerFile();
             assertEquals(expectedCryptainer, cryptainerFile);
             assertEquals(expectedPayload, files.getPayloadFile());
@@ -185,7 +205,8 @@ public class CryptainerFilesTest {
             }
 
             EncryptedFiles inline = CryptainerFiles.encryptToFiles(
-                    profile, null, EncryptorOptions.defaults(), new ByteArrayInputStream(payload), target, "Inline", false);
+                    profile, null, EncryptorOptions.defaults(), new ByteArrayInputStream(payload), target, "Inline",
+                    CryptainerLayout.INLINE);
             assertEquals(new File(target, "Inline.crypt.json"), inline.getCryptainerFile());
             assertNull(inline.getPayloadFile());
             assertFalse(new File(target, "Inline.crypt.json.payload").exists());
@@ -197,11 +218,11 @@ public class CryptainerFilesTest {
         }
     }
 
-    /** Scenario "No partial files" of the Java spec, offloaded and inline. */
+    /** Scenario "No partial files" of the Java spec, in every layout. */
     @Test
     public void aFailingSourceLeavesNoFile() throws Exception {
         try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
-            for (boolean offloaded : new boolean[] {true, false}) {
+            for (CryptainerLayout layout : CryptainerLayout.values()) {
                 IOException sourceError = new IOException("source failed midway");
                 InputStream failing = new InputStream() {
                     private int remaining = 150000;
@@ -223,20 +244,23 @@ public class CryptainerFilesTest {
                     }
                 };
                 assertSame(sourceError, assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
-                        profile, null, EncryptorOptions.defaults(), failing, directory, "partial", offloaded)));
+                        profile, null, EncryptorOptions.defaults(), failing, directory, "partial", layout)));
                 assertArrayEquals(new String[0], listing());
             }
-            // A refusal of the metadata by the native layer, after the payload file is created
-            FlightboxException refusal = assertThrows(FlightboxException.class, () -> CryptainerFiles.encryptToFiles(
-                    profile,
-                    CryptainerMetadata.fromWaCbor(new byte[] {(byte) 0x80}),
-                    EncryptorOptions.defaults(),
-                    new ByteArrayInputStream(new byte[10]),
-                    directory,
-                    "refused",
-                    true));
-            assertSame(FlightboxStatus.INVALID_PROFILE, refusal.getStatus());
-            assertArrayEquals(new String[0], listing());
+            // A refusal of the metadata by the native layer, after the payload file is created, and before the
+            // flightbox file is
+            for (CryptainerLayout layout : new CryptainerLayout[] {CryptainerLayout.OFFLOADED, CryptainerLayout.FLIGHTBOX_FILE}) {
+                FlightboxException refusal = assertThrows(FlightboxException.class, () -> CryptainerFiles.encryptToFiles(
+                        profile,
+                        CryptainerMetadata.fromWaCbor(new byte[] {(byte) 0x80}),
+                        EncryptorOptions.defaults(),
+                        new ByteArrayInputStream(new byte[10]),
+                        directory,
+                        "refused",
+                        layout));
+                assertSame(FlightboxStatus.INVALID_PROFILE, refusal.getStatus());
+                assertArrayEquals(new String[0], listing());
+            }
         }
     }
 
@@ -262,9 +286,9 @@ public class CryptainerFilesTest {
             }
         };
         try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
-            for (boolean offloaded : new boolean[] {true, false}) {
+            for (CryptainerLayout layout : new CryptainerLayout[] {CryptainerLayout.OFFLOADED, CryptainerLayout.INLINE}) {
                 IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
-                        profile, null, EncryptorOptions.defaults(), unread, directory, "Clip.crypt", offloaded));
+                        profile, null, EncryptorOptions.defaults(), unread, directory, "Clip.crypt", layout));
                 assertFileExistsError(error, "Clip.crypt.json");
             }
             assertArrayEquals(new String[] {"Clip.crypt.json"}, listing());
@@ -275,14 +299,148 @@ public class CryptainerFilesTest {
             File existingPayload = new File(directory, "Clip.crypt.cbor.payload");
             assertTrue(existingPayload.createNewFile());
             IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
-                    profile, null, TestEnvironment.options(DocumentFormat.CBOR), unread, directory, "Clip", true));
+                    profile, null, TestEnvironment.options(DocumentFormat.CBOR), unread, directory, "Clip",
+                    CryptainerLayout.OFFLOADED));
             assertFileExistsError(error, "Clip.crypt.cbor.payload");
             assertEquals(0, existingPayload.length());
             CryptainerFiles.encryptToFiles(
                     profile, null, TestEnvironment.options(DocumentFormat.CBOR), new ByteArrayInputStream(new byte[5]),
-                    directory, "Clip", false);
+                    directory, "Clip", CryptainerLayout.INLINE);
             assertArrayEquals(new String[] {"Clip.crypt.cbor", "Clip.crypt.cbor.payload"}, listing());
             assertEquals(0, existingPayload.length());
+        }
+    }
+
+    /** A payload source checking, at its end, the files of the directory, then running an action. */
+    private static final class ListingSource extends InputStream {
+        private final ByteArrayInputStream payload;
+        private final File listedDirectory;
+        private final String[] expectedListing;
+        private final @Nullable Runnable actionAtEnd;
+        boolean checkedAtEnd;
+
+        ListingSource(byte[] payload, File listedDirectory, String[] expectedListing, @Nullable Runnable actionAtEnd) {
+            this.payload = new ByteArrayInputStream(payload);
+            this.listedDirectory = listedDirectory;
+            this.expectedListing = expectedListing;
+            this.actionAtEnd = actionAtEnd;
+        }
+
+        @Override
+        public int read() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int read(byte[] target, int offset, int length) {
+            int count = payload.read(target, offset, length);
+            if (count < 0 && !checkedAtEnd) {
+                checkedAtEnd = true;
+                String[] names = listedDirectory.list();
+                Arrays.sort(names);
+                assertArrayEquals(expectedListing, names);
+                if (actionAtEnd != null) {
+                    actionAtEnd.run();
+                }
+            }
+            return count;
+        }
+    }
+
+    /**
+     * Scenario "Flightbox file of the helper" of the flightbox-encryptor-api spec: written under the {@code ~} name,
+     * then renamed, whatever the document format of the options; the file is decrypted by wacryptolib through the
+     * binding outputs.
+     */
+    @Test
+    public void flightboxFilesAreWrittenUnderTheTemporaryName() throws Exception {
+        File outputs = BindingOutputs.directory();
+        File target = outputs == null ? directory : new File(outputs, "flightbox_files");
+        assertTrue(target.isDirectory() || target.mkdirs());
+        byte[] payload = TestData.generatedPayload(200003);
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            ListingSource source = new ListingSource(payload, target, new String[] {"Clip.flightbox~"}, null);
+            EncryptedFiles files = CryptainerFiles.encryptToFiles(
+                    profile,
+                    CryptainerMetadata.of(TestData.asciiMetadata()),
+                    EncryptorOptions.defaults(),
+                    source,
+                    target,
+                    "Clip.FlightBox",
+                    CryptainerLayout.FLIGHTBOX_FILE);
+            String[] names = target.list();
+            Arrays.sort(names);
+            assertArrayEquals(new String[] {"Clip.flightbox"}, names);
+            assertTrue(source.checkedAtEnd);
+            assertEquals(new File(target, "Clip.flightbox"), files.getCryptainerFile());
+            assertNull(files.getPayloadFile());
+            FlightboxFiles.Items items = FlightboxFiles.split(read(files.getCryptainerFile()));
+            assertTrue(items.tail != null);
+            assertTrue(items.payloadCiphertext().length >= payload.length);
+            if (outputs != null) {
+                BindingOutputs.keepFiles(
+                        "files_clip_flightbox",
+                        TestEnvironment.CORPUS_PROFILE_NAME,
+                        "flightbox_files/Clip.flightbox",
+                        null,
+                        "ascii",
+                        payload);
+            }
+        }
+    }
+
+    /** An existing final file, or a leftover {@code ~} file, refuses the flightbox file layout before encrypting. */
+    @Test
+    public void existingFlightboxFilesAreRefusedBeforeEncrypting() throws Exception {
+        InputStream unread = new InputStream() {
+            @Override
+            public int read() {
+                throw new AssertionError("the source was read");
+            }
+        };
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            for (String existingName : new String[] {"Clip.flightbox", "Clip.flightbox~"}) {
+                File existing = new File(directory, existingName);
+                try (FileOutputStream output = new FileOutputStream(existing)) {
+                    output.write(new byte[] {1, 2, 3});
+                }
+                IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
+                        profile, null, EncryptorOptions.defaults(), unread, directory, "Clip",
+                        CryptainerLayout.FLIGHTBOX_FILE));
+                assertFileExistsError(error, existingName);
+                assertArrayEquals(new String[] {existingName}, listing());
+                assertArrayEquals(new byte[] {1, 2, 3}, read(existing));
+                assertTrue(existing.delete());
+            }
+        }
+    }
+
+    /**
+     * Scenario "Final file appearing during the recording" of the flightbox-encryptor-api spec: the renaming refuses
+     * it with a file-exists error, leaving it unchanged, and the {@code ~} file is deleted.
+     */
+    @Test
+    public void aFlightboxFileAppearingDuringTheRecordingIsNotReplaced() throws Exception {
+        File appearing = new File(directory, "Clip.flightbox");
+        ListingSource source = new ListingSource(new byte[70000], directory, new String[] {"Clip.flightbox~"}, () -> {
+            try (FileOutputStream output = new FileOutputStream(appearing)) {
+                output.write(new byte[] {1, 2, 3});
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+        });
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            IOException error = assertThrows(IOException.class, () -> CryptainerFiles.encryptToFiles(
+                    profile, null, EncryptorOptions.defaults(), source, directory, "Clip",
+                    CryptainerLayout.FLIGHTBOX_FILE));
+            assertTrue(source.checkedAtEnd);
+            if (TestEnvironment.hasJavaNioFile()) {
+                assertEquals("java.nio.file.FileAlreadyExistsException", error.getClass().getName());
+            } else {
+                assertFileExistsError(error, "Clip.flightbox");
+            }
+            assertArrayEquals(new String[] {"Clip.flightbox"}, listing());
+            assertArrayEquals(new byte[] {1, 2, 3}, read(appearing));
         }
     }
 }

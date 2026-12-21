@@ -28,6 +28,12 @@ final class NativeBridge {
             boolean offloaded)
             throws FlightboxException;
 
+    static native long createFlightboxFileEncryptor(
+            long profileHandle, byte[] metadataCbor, int documentFormat, int payloadProcessingSliceSize)
+            throws FlightboxException;
+
+    static native byte[] flightboxFileHead(long encryptorHandle) throws FlightboxException;
+
     static native byte[] encryptChunkFromArray(long encryptorHandle, byte[] chunk, int offset, long length)
             throws FlightboxException;
 
@@ -47,6 +53,10 @@ final class NativeBridge {
     static native String cryptainerSuffix(int documentFormat);
 
     static native String offloadedPayloadSuffix();
+
+    static native String flightboxFileSuffix();
+
+    static native String temporaryFileSuffix();
 
     static native int[] defaultEncryptorLimits();
 

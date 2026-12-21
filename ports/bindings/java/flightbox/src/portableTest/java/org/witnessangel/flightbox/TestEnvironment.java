@@ -4,6 +4,8 @@
 
 package org.witnessangel.flightbox;
 
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assume.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -75,6 +77,29 @@ final class TestEnvironment {
             byte[] document = encryptor.finalizeCryptainer().toByteArray();
             return new byte[][] {document, payloadStream.toByteArray()};
         }
+    }
+
+    /**
+     * A deterministic flightbox file, chunk by chunk, into an output recording its events; also checks that the
+     * finished cryptainer is the tail, with the flightbox file suffix.
+     */
+    static FlightboxFiles.RecordingOutput encryptFlightboxFileDeterministically(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            byte[] payload,
+            int chunkSize,
+            long seed)
+            throws FlightboxException, IOException {
+        FlightboxFiles.RecordingOutput output = new FlightboxFiles.RecordingOutput();
+        try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicFlightboxFile(
+                profile, metadata, options, output, seed, FlightboxTestSupport.DEFAULT_START_TIME)) {
+            feedInChunks(encryptor, payload, chunkSize);
+            FinishedCryptainer cryptainer = encryptor.finalizeCryptainer();
+            assertEquals(CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX, cryptainer.getCryptainerSuffix());
+            assertArrayEquals(FlightboxFiles.split(output.toByteArray()).tail, cryptainer.toByteArray());
+        }
+        return output;
     }
 
     /** Feed a payload in chunks of {@code chunkSize} bytes from offsets of one array; 0 means one call. */

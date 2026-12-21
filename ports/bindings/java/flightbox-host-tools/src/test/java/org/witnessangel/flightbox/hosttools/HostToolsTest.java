@@ -21,16 +21,35 @@ public class HostToolsTest {
             {"clip.Crypt.CBOR", "clip"},
             {"clip.crypt.crypt", "clip.crypt"},
             {"clip.json", "clip.json"},
+            {"Clip.FlightBox", "Clip"},
+            {"clip.flightbox.crypt", "clip.flightbox"},
         };
         for (DocumentFormat format : DocumentFormat.values()) {
             for (String[] pair : cases) {
                 assertEquals(pair[0], pair[1] + format.getCryptainerSuffix(), HostTools.buildCryptainerPath(pair[0], format));
             }
-            for (String basename : new String[] {"", ".crypt", "dir/", "dir\\", "dir/.crypt.cbor"}) {
+            for (String basename : new String[] {"", ".crypt", "dir/", "dir\\", "dir/.crypt.cbor", ".flightbox"}) {
                 assertNull(basename, HostTools.buildCryptainerPath(basename, format));
             }
         }
         assertEquals("clip.crypt.cbor.payload", HostTools.buildPayloadPath("clip.crypt.cbor"));
+    }
+
+    @Test
+    public void flightboxFilePathsAreNamedAsCryptainerPathsAre() {
+        String[][] cases = {
+            {"recording.bin", "recording.bin.flightbox"},
+            {"Clip.FLIGHTBOX", "Clip.flightbox"},
+            {"dir/clip.Crypt.Json", "dir/clip.flightbox"},
+            {"clip.flightbox.flightbox", "clip.flightbox.flightbox"},
+        };
+        for (String[] pair : cases) {
+            assertEquals(pair[0], pair[1], HostTools.buildFlightboxFilePath(pair[0]));
+        }
+        for (String basename : new String[] {"", ".FlightBox", "dir/", "dir\\.flightbox"}) {
+            assertNull(basename, HostTools.buildFlightboxFilePath(basename));
+        }
+        assertEquals("clip.flightbox~", HostTools.buildTemporaryFilePath("clip.flightbox"));
     }
 
     @Test

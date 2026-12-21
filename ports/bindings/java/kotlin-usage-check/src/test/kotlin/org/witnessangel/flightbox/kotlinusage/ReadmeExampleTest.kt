@@ -4,9 +4,12 @@
 
 package org.witnessangel.flightbox.kotlinusage
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
@@ -18,11 +21,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.witnessangel.flightbox.CryptainerEncryptor
 import org.witnessangel.flightbox.CryptainerFiles
+import org.witnessangel.flightbox.CryptainerLayout
 import org.witnessangel.flightbox.DeviceProfile
 import org.witnessangel.flightbox.DocumentFormat
 import org.witnessangel.flightbox.EncryptorLimits
 import org.witnessangel.flightbox.EncryptorOptions
 import org.witnessangel.flightbox.FlightboxException
+import org.witnessangel.flightbox.FlightboxFileOutput
 import org.witnessangel.flightbox.FlightboxLibrary
 import org.witnessangel.flightbox.FlightboxStatus
 
@@ -149,17 +154,78 @@ class ReadmeExampleTest {
                 assertEquals("Clip", basename)
                 assertEquals("Clip.crypt.cbor", CryptainerFiles.cryptainerFileName(basename, options.documentFormat))
                 val files = CryptainerFiles.encryptToFiles(
-                    profile, null, options, recording(1000).inputStream(), directory, basename, true)
+                    profile, null, options, recording(1000).inputStream(), directory, basename, CryptainerLayout.OFFLOADED)
                 assertEquals(File(directory, "Clip.crypt.cbor"), files.cryptainerFile)
                 assertEquals(File(directory, "Clip.crypt.cbor.payload"), files.payloadFile)
                 val inline = CryptainerFiles.encryptToFiles(
-                    profile, null, options, recording(10).inputStream(), directory, "Inline", false)
+                    profile, null, options, recording(10).inputStream(), directory, "Inline", CryptainerLayout.INLINE)
                 assertNull(inline.payloadFile)
                 val existing = assertThrows(FileAlreadyExistsException::class.java) {
                     CryptainerFiles.encryptToFiles(
-                        profile, null, options, recording(10).inputStream(), directory, "Inline", false)
+                        profile, null, options, recording(10).inputStream(), directory, "Inline", CryptainerLayout.INLINE)
                 }
                 assertEquals(File(directory, "Inline.crypt.cbor").path, existing.file)
+                val flightbox = CryptainerFiles.encryptToFiles(
+                    profile, null, options, recording(1000).inputStream(), directory, "Clip.crypt.cbor",
+                    CryptainerLayout.FLIGHTBOX_FILE)
+                assertEquals(File(directory, "Clip.flightbox"), flightbox.cryptainerFile)
+                assertEquals("Clip.flightbox", CryptainerFiles.flightboxFileName("Clip.FLIGHTBOX"))
+                assertNull(flightbox.payloadFile)
+                assertFalse(File(directory, "Clip.flightbox" + CryptainerEncryptor.TEMPORARY_FILE_SUFFIX).exists())
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A flightbox file as Kotlin writes it: an object implementing the two calls of [FlightboxFileOutput], and the
+     * ready-made output over a [FileChannel]; the file starts with its label and ends with the finished cryptainer.
+     */
+    @Test
+    fun aFlightboxFileReadsAsKotlin() {
+        val directory = Files.createTempDirectory("kotlin-usage-check-").toFile()
+        try {
+            assertEquals(".flightbox", CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX)
+            assertEquals("~", CryptainerEncryptor.TEMPORARY_FILE_SUFFIX)
+            DeviceProfile.load(goldenCaseProfile()).use { profile ->
+                val fileBytes = ByteArrayOutputStream()
+                var commits = 0
+                val memoryOutput = object : FlightboxFileOutput {
+                    override fun write(bytes: ByteArray) {
+                        fileBytes.write(bytes)
+                    }
+
+                    override fun commit() {
+                        commits++
+                    }
+                }
+                // The document format of the options is ignored: the documents of a flightbox file are WA-CBOR
+                val tail = CryptainerEncryptor.createFlightboxFile(profile, null, EncryptorOptions.defaults(), memoryOutput)
+                    .use { encryptor ->
+                        assertTrue(encryptor.isFlightboxFile)
+                        assertTrue(encryptor.isOffloaded)
+                        assertEquals(DocumentFormat.CBOR, encryptor.documentFormat)
+                        encryptor.encryptChunk(recording(100))
+                        encryptor.encryptChunk(recording(50))
+                        val finished = encryptor.finalizeCryptainer()
+                        assertEquals(".flightbox", finished.cryptainerSuffix)
+                        finished.toByteArray()
+                    }
+                assertEquals(2, commits)
+                val file = fileBytes.toByteArray()
+                assertArrayEquals("WACSCBOR".toByteArray(), file.copyOfRange(4, 12))
+                assertArrayEquals(tail, file.copyOfRange(file.size - tail.size, file.size))
+
+                val path = File(directory, "Clip.flightbox").toPath()
+                FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
+                    CryptainerEncryptor.createFlightboxFile(profile, null, EncryptorOptions.defaults(), FlightboxFileOutput.of(channel))
+                        .use { encryptor ->
+                            encryptor.encryptAll(recording(1000).inputStream())
+                            encryptor.finalizeCryptainer()
+                        }
+                }
+                assertTrue(Files.size(path) > 1000)
             }
         } finally {
             directory.deleteRecursively()

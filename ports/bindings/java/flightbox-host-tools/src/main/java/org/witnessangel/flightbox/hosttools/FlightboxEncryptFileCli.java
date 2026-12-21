@@ -11,9 +11,16 @@ import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.EnumSet;
 import java.util.Locale;
 import org.jspecify.annotations.Nullable;
 import org.witnessangel.flightbox.CryptainerEncryptor;
@@ -23,6 +30,7 @@ import org.witnessangel.flightbox.DocumentFormat;
 import org.witnessangel.flightbox.EncryptorOptions;
 import org.witnessangel.flightbox.FinishedCryptainer;
 import org.witnessangel.flightbox.FlightboxException;
+import org.witnessangel.flightbox.FlightboxFileOutput;
 import org.witnessangel.flightbox.FlightboxStatus;
 import org.witnessangel.flightbox.FlightboxTestSupport;
 
@@ -40,6 +48,14 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  * put back. A cryptainer file and the payload file named after it go together: {@code --bundle} refuses an existing
  * payload file too, and removes it with {@code --force}. Output files that are one of the input files are always
  * refused.
+ *
+ * <p>With {@code --format flightbox}, the output is a flightbox file ({@code
+ * docs/specifications/flightbox_file_format.md}), which the library writes as it encrypts, into {@code <flightbox
+ * file>~}: created by the first write of the library, flushed to the storage device at each commit it asks for, and
+ * renamed to the flightbox file once finished (section 3 of {@code
+ * docs/flightbox_specifications/flightbox_cli_specification.md}). Without {@code --force}, the renaming never
+ * replaces a file: it is a hard link followed by the deletion of the temporary name, or, where hard links fail, a
+ * check that nothing exists followed by a renaming, as in the Rust tool.
  */
 public final class FlightboxEncryptFileCli {
     static final int DEFAULT_CHUNK_SIZE = 1024 * 1024;
@@ -55,6 +71,8 @@ public final class FlightboxEncryptFileCli {
         /** Null: the input path. */
         @Nullable String outputBasename;
         DocumentFormat documentFormat = EncryptorOptions.defaults().getDocumentFormat();
+        /** {@code --format flightbox}, the document format being then WA-CBOR. */
+        boolean isFlightboxFile;
         boolean isBundle;
         boolean isForced;
         int chunkSize = DEFAULT_CHUNK_SIZE;
@@ -81,18 +99,23 @@ public final class FlightboxEncryptFileCli {
                 + "Options:\n"
                 + "  -p, --profile FILE          device profile (WA-CBOR), required\n"
                 + "  -o, --output-basename NAME  basename of the output files (default: INPUT_FILE); a trailing\n"
-                + "                              .crypt, .crypt.json or .crypt.cbor suffix, in any case, is stripped\n"
+                + "                              .crypt, .crypt.json, .crypt.cbor or .flightbox suffix, in any case, is\n"
+                + "                              stripped\n"
                 + "  -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)\n"
-                + "  --format json|cbor          cryptainer format, also used for its key ciphertexts (default: json)\n"
+                + "  --format json|cbor|flightbox\n"
+                + "                              cryptainer format, also used for its key ciphertexts (default: json);\n"
+                + "                              flightbox writes a single <basename>.flightbox file, in WA-CBOR, through\n"
+                + "                              <basename>.flightbox~, which must not exist either\n"
                 + "  --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded\n"
-                + "                              into <cryptainer file>.payload, which must not exist then either)\n"
+                + "                              into <cryptainer file>.payload, which must not exist then either); no\n"
+                + "                              effect with --format flightbox\n"
                 + "  --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: "
                 + DEFAULT_CHUNK_SIZE + ")\n"
                 + "  --force                     replace existing output files, once the new ones are complete (with\n"
                 + "                              --bundle, an existing payload file is removed)\n"
                 + "  -h, --help                  show this help\n"
                 + "\n"
-                + "Formats of this build: json cbor\n";
+                + "Formats of this build: json cbor flightbox\n";
     }
 
     /** Digits only, from 1 to 1 GiB; null for anything else. */
@@ -144,11 +167,17 @@ public final class FlightboxEncryptFileCli {
                     } else if (argument.equals("-m") || argument.equals("--metadata")) {
                         parsed.metadataPath = value;
                     } else if (argument.equals("--format")) {
-                        DocumentFormat format = HostTools.parseDocumentFormat(value);
-                        if (format == null) {
-                            throw usageError("unknown format " + value + " (json or cbor)");
+                        if (HostTools.equalsIgnoringAsciiCase(value, "flightbox")) {
+                            parsed.documentFormat = DocumentFormat.CBOR;
+                            parsed.isFlightboxFile = true;
+                        } else {
+                            DocumentFormat format = HostTools.parseDocumentFormat(value);
+                            if (format == null) {
+                                throw usageError("unknown format " + value + " (json, cbor or flightbox)");
+                            }
+                            parsed.documentFormat = format;
+                            parsed.isFlightboxFile = false;
                         }
-                        parsed.documentFormat = format;
                     } else {
                         Integer chunkSize = parseChunkSize(value);
                         if (chunkSize == null) {
@@ -440,38 +469,47 @@ public final class FlightboxEncryptFileCli {
             if (payloadOutput != null && !payloadOutput.open(arguments.isForced)) {
                 return null;
             }
-            while (true) {
-                int readCount;
+            return encryptChunks(arguments, openEncryptor, input, chunk);
+        }
+    }
+
+    /**
+     * Give the whole input to an encryptor, chunk by chunk, then finalize it; null after an error, already reported.
+     * The errors of the outputs, which the encryptor throws unchanged, are reported as sink write failures.
+     */
+    private static @Nullable FinishedCryptainer encryptChunks(
+            CliArguments arguments, CryptainerEncryptor encryptor, InputStream input, byte[] chunk) {
+        while (true) {
+            int readCount;
+            try {
+                readCount = readChunk(input, chunk);
+            } catch (IOException error) {
+                HostTools.STDERR.println("Error: cannot read the input file " + arguments.inputPath);
+                return null;
+            }
+            if (readCount > 0) {
                 try {
-                    readCount = readChunk(input, chunk);
+                    encryptor.encryptChunk(chunk, 0, readCount);
+                } catch (FlightboxException error) {
+                    printStatusError("payload encryption failed", error.getStatus(), "");
+                    return null;
                 } catch (IOException error) {
-                    HostTools.STDERR.println("Error: cannot read the input file " + arguments.inputPath);
+                    printStatusError("payload encryption failed", FlightboxStatus.SINK_WRITE_FAILURE, "");
                     return null;
                 }
-                if (readCount > 0) {
-                    try {
-                        openEncryptor.encryptChunk(chunk, 0, readCount);
-                    } catch (FlightboxException error) {
-                        printStatusError("payload encryption failed", error.getStatus(), "");
-                        return null;
-                    } catch (IOException error) {
-                        printStatusError("payload encryption failed", FlightboxStatus.SINK_WRITE_FAILURE, "");
-                        return null;
-                    }
-                }
-                if (readCount < chunk.length) {
-                    break;
-                }
             }
-            try {
-                return openEncryptor.finalizeCryptainer();
-            } catch (FlightboxException error) {
-                printStatusError("finalization failed", error.getStatus(), "");
-            } catch (IOException error) {
-                printStatusError("finalization failed", FlightboxStatus.SINK_WRITE_FAILURE, "");
+            if (readCount < chunk.length) {
+                break;
             }
-            return null;
         }
+        try {
+            return encryptor.finalizeCryptainer();
+        } catch (FlightboxException error) {
+            printStatusError("finalization failed", error.getStatus(), "");
+        } catch (IOException error) {
+            printStatusError("finalization failed", FlightboxStatus.SINK_WRITE_FAILURE, "");
+        }
+        return null;
     }
 
     /**
@@ -553,6 +591,17 @@ public final class FlightboxEncryptFileCli {
             CliOutput cryptainerOutput,
             @Nullable CliOutput payloadOutput,
             String payloadPath) {
+        return withInput(arguments, (input, chunk) ->
+                encryptInput(arguments, profile, metadata, cryptainerOutput, payloadOutput, payloadPath, input, chunk));
+    }
+
+    /** A use of the open input and of the buffer of a chunk; whether it succeeded. */
+    private interface InputUse {
+        boolean run(InputStream input, byte[] chunk);
+    }
+
+    /** Open the input and allocate the buffer of a chunk, then run {@code use}; whether everything succeeded. */
+    private static boolean withInput(CliArguments arguments, InputUse use) {
         InputStream input;
         if (arguments.inputPath.equals("-")) {
             input = System.in;
@@ -566,7 +615,14 @@ public final class FlightboxEncryptFileCli {
             }
         }
         try {
-            return encryptInput(arguments, profile, metadata, cryptainerOutput, payloadOutput, payloadPath, input);
+            byte[] chunk;
+            try {
+                chunk = new byte[arguments.chunkSize];
+            } catch (OutOfMemoryError error) {
+                HostTools.STDERR.println("Error: out of memory");
+                return false;
+            }
+            return use.run(input, chunk);
         } finally {
             if (input != System.in) {
                 try {
@@ -586,14 +642,8 @@ public final class FlightboxEncryptFileCli {
             CliOutput cryptainerOutput,
             @Nullable CliOutput payloadOutput,
             String payloadPath,
-            InputStream input) {
-        byte[] chunk;
-        try {
-            chunk = new byte[arguments.chunkSize];
-        } catch (OutOfMemoryError error) {
-            HostTools.STDERR.println("Error: out of memory");
-            return false;
-        }
+            InputStream input,
+            byte[] chunk) {
         FinishedCryptainer finished = encryptPayload(arguments, profile, metadata, payloadOutput, input, chunk);
         if (finished == null) {
             return false;
@@ -673,8 +723,20 @@ public final class FlightboxEncryptFileCli {
                 }
             }
         }
+        return withProfileAndMetadata(arguments, (profile, metadata) ->
+                encrypt(arguments, profile, metadata, cryptainerOutput, payloadOutput, payloadPath));
+    }
 
-        // Profile and metadata
+    /** A use of the loaded profile and metadata; whether it succeeded. */
+    private interface ProfileUse {
+        boolean run(DeviceProfile profile, @Nullable CryptainerMetadata metadata);
+    }
+
+    /**
+     * Steps 5 and 6 of the order of operations: load the device profile and decode the metadata, if any, then run
+     * {@code use}; whether everything succeeded, the errors being reported.
+     */
+    private static boolean withProfileAndMetadata(CliArguments arguments, ProfileUse use) {
         byte[] profileBytes;
         try {
             profileBytes = HostTools.readFile(arguments.profilePath);
@@ -709,8 +771,288 @@ public final class FlightboxEncryptFileCli {
                 }
                 metadata = CryptainerMetadata.fromWaCbor(metadataBytes);
             }
-            return encrypt(arguments, openProfile, metadata, cryptainerOutput, payloadOutput, payloadPath);
+            return use.run(openProfile, metadata);
         }
+    }
+
+    // FLIGHTBOX FILES //
+
+    private static boolean isPosix() {
+        return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+    }
+
+    /**
+     * The output of {@code --format flightbox}: the destination of the library, written under the temporary name of
+     * the flightbox file, and renamed to it once finished (section 3.4 of the command-line specification).
+     */
+    static final class FlightboxFileCliOutput implements FlightboxFileOutput {
+        final String finalPath;
+        final String temporaryPath;
+        private final boolean isForced;
+        /** From the first write of the library on. */
+        private @Nullable FileChannel channel;
+
+        private @Nullable OutputStream stream;
+        /** The temporary file was created by this run, and is deleted on failure. */
+        private boolean isCreated;
+
+        FlightboxFileCliOutput(String finalPath, boolean isForced) {
+            this.finalPath = finalPath;
+            this.temporaryPath = HostTools.buildTemporaryFilePath(finalPath);
+            this.isForced = isForced;
+        }
+
+        /**
+         * Create the temporary file, exclusively: with {@code --force}, a leftover one is deleted first (a symbolic
+         * link itself, not its target). On POSIX systems, it has the permissions {@code 0644} narrowed by the umask.
+         */
+        private void create() throws IOException {
+            Path temporary = HostTools.toPath(temporaryPath);
+            if (isForced && HostTools.pathIsTaken(temporaryPath)) {
+                Files.delete(temporary);
+            }
+            EnumSet<StandardOpenOption> options = EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            FileChannel opened = isPosix()
+                    ? FileChannel.open(
+                            temporary, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r--r--")))
+                    : FileChannel.open(temporary, options);
+            isCreated = true;
+            channel = opened;
+            stream = new BufferedOutputStream(Channels.newOutputStream(opened), 64 * 1024);
+        }
+
+        @Override
+        public void write(byte[] bytes) throws IOException {
+            OutputStream openStream = stream;
+            if (openStream == null) {
+                create();
+                openStream = stream;
+                if (openStream == null) {
+                    throw new IOException("the temporary file is not open");
+                }
+            }
+            openStream.write(bytes);
+        }
+
+        @Override
+        public void commit() throws IOException {
+            flush();
+        }
+
+        /** Flush what is buffered and the file to its storage device, keeping it open. */
+        private void flush() throws IOException {
+            OutputStream openStream = stream;
+            FileChannel openChannel = channel;
+            if (openStream == null || openChannel == null) {
+                throw new IOException("the temporary file is not open");
+            }
+            openStream.flush();
+            openChannel.force(true);
+        }
+
+        /** Step 10: flush and close the temporary file; whether it succeeded. */
+        boolean close() {
+            boolean isFlushed;
+            try {
+                flush();
+                isFlushed = true;
+            } catch (IOException error) {
+                isFlushed = false;
+            }
+            FileChannel openChannel = channel;
+            stream = null;
+            channel = null;
+            if (openChannel != null) {
+                try {
+                    openChannel.close();
+                } catch (IOException error) {
+                    isFlushed = false;
+                }
+            }
+            return isFlushed;
+        }
+
+        /**
+         * Step 11: rename the closed temporary file to the flightbox file, replacing it only with {@code --force};
+         * whether it succeeded, the error being reported.
+         */
+        boolean rename() {
+            if (isForced ? !renameOver() : !renameWithoutReplacement()) {
+                return false;
+            }
+            // Now the flightbox file
+            isCreated = false;
+            return true;
+        }
+
+        /** Section 3.6, steps 2 and 3 for a replaced regular file, then the renaming over the flightbox file. */
+        private boolean renameOver() {
+            try {
+                Path finalFile = HostTools.toPath(finalPath);
+                if (Files.exists(finalFile, LinkOption.NOFOLLOW_LINKS)) {
+                    BasicFileAttributes attributes =
+                            Files.readAttributes(finalFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (attributes.isRegularFile()) {
+                        if (isPosix()) {
+                            Files.setPosixFilePermissions(
+                                    HostTools.toPath(temporaryPath),
+                                    Files.getPosixFilePermissions(finalFile, LinkOption.NOFOLLOW_LINKS));
+                        } else if (Files.readAttributes(finalFile, DosFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                                .isReadOnly()) {
+                            HostTools.STDERR.println("Error: cannot replace " + finalPath + " (read-only file)");
+                            return false;
+                        }
+                    }
+                }
+                replaceFile(temporaryPath, finalPath);
+                return true;
+            } catch (IOException | UnsupportedOperationException error) {
+                HostTools.STDERR.println("Error: cannot replace " + finalPath);
+                return false;
+            }
+        }
+
+        /**
+         * A hard link to the flightbox file, then the deletion of the temporary name; where hard links fail, a check
+         * that nothing exists, then a renaming.
+         */
+        private boolean renameWithoutReplacement() {
+            Path temporary;
+            Path finalFile;
+            try {
+                temporary = HostTools.toPath(temporaryPath);
+                finalFile = HostTools.toPath(finalPath);
+            } catch (IOException error) {
+                HostTools.STDERR.println("Error: cannot rename " + temporaryPath + " to " + finalPath);
+                return false;
+            }
+            try {
+                Files.createLink(finalFile, temporary);
+            } catch (IOException | UnsupportedOperationException | SecurityException error) {
+                if (error instanceof FileAlreadyExistsException || HostTools.pathIsTaken(finalPath)) {
+                    HostTools.STDERR.println("Error: " + finalPath + " already exists (use --force to overwrite it)");
+                    return false;
+                }
+                // No hard links here: Files.move checks that nothing exists, then renames
+                try {
+                    Files.move(temporary, finalFile);
+                    return true;
+                } catch (FileAlreadyExistsException moveError) {
+                    HostTools.STDERR.println("Error: " + finalPath + " already exists (use --force to overwrite it)");
+                } catch (IOException moveError) {
+                    HostTools.STDERR.println("Error: cannot rename " + temporaryPath + " to " + finalPath);
+                }
+                return false;
+            }
+            try {
+                Files.delete(temporary);
+                return true;
+            } catch (IOException error) {
+                // Back to the state before the renaming, the temporary file being deleted afterwards
+                try {
+                    Files.deleteIfExists(finalFile);
+                } catch (IOException deletionError) {
+                    // Left in place
+                }
+                HostTools.STDERR.println("Error: cannot rename " + temporaryPath + " to " + finalPath);
+                return false;
+            }
+        }
+
+        /** Close, and delete the temporary file if created by this run and not renamed. */
+        void discard() {
+            FileChannel openChannel = channel;
+            stream = null;
+            channel = null;
+            if (openChannel != null) {
+                try {
+                    openChannel.close();
+                } catch (IOException error) {
+                    // Already failed
+                }
+            }
+            if (isCreated) {
+                try {
+                    Files.deleteIfExists(HostTools.toPath(temporaryPath));
+                } catch (IOException error) {
+                    // Left in place
+                }
+                isCreated = false;
+            }
+        }
+    }
+
+    /**
+     * Step 12 with {@code --format flightbox}: have the operating system write the directory of the flightbox file to
+     * its storage device, so that the renaming survives a power loss (POSIX systems; a file system which cannot
+     * synchronize a directory, {@code EINVAL}, has nothing to do).
+     */
+    static void synchronizeDirectoryOfFile(String path) throws IOException {
+        if (!isPosix()) {
+            return;
+        }
+        Path directory = HostTools.toPath(path).toAbsolutePath().getParent();
+        if (directory == null) {
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException error) {
+            String message = error.getMessage();
+            if (message == null || !message.contains("Invalid argument")) {
+                throw error;
+            }
+        }
+    }
+
+    /** Everything after the parsing of the command line, with {@code --format flightbox}; whether it succeeded. */
+    private static boolean runFlightboxFile(CliArguments arguments, FlightboxFileCliOutput output) {
+        String[] outputPaths = {output.finalPath, output.temporaryPath};
+        for (String outputPath : outputPaths) {
+            if (!checkOutputIsNotAnInput(arguments, outputPath)) {
+                return false;
+            }
+        }
+        if (!arguments.isForced) {
+            for (String outputPath : outputPaths) {
+                if (HostTools.pathIsTaken(outputPath)) {
+                    HostTools.STDERR.println(
+                            "Error: " + outputPath + " already exists (use --force to overwrite it)");
+                    return false;
+                }
+            }
+        }
+        return withProfileAndMetadata(arguments, (profile, metadata) -> withInput(arguments, (input, chunk) -> {
+            CryptainerEncryptor encryptor;
+            try {
+                // The documents of a flightbox file are WA-CBOR whatever the options say
+                encryptor = CryptainerEncryptor.createFlightboxFile(profile, metadata, EncryptorOptions.defaults(), output);
+            } catch (FlightboxException error) {
+                printStatusError("cryptainer creation failed", error.getStatus(), "");
+                return false;
+            }
+            try (CryptainerEncryptor openEncryptor = encryptor) {
+                if (encryptChunks(arguments, openEncryptor, input, chunk) == null) {
+                    return false;
+                }
+            }
+            if (!output.close()) {
+                HostTools.STDERR.println("Error: cannot write " + output.temporaryPath);
+                return false;
+            }
+            if (!output.rename()) {
+                return false;
+            }
+            try {
+                synchronizeDirectoryOfFile(output.finalPath);
+            } catch (IOException error) {
+                HostTools.STDERR.println("Error: cannot synchronize the directory of " + output.finalPath);
+                return false;
+            }
+            HostTools.STDOUT.println(output.finalPath);
+            HostTools.STDOUT.flush();
+            return true;
+        }));
     }
 
     /**
@@ -738,6 +1080,18 @@ public final class FlightboxEncryptFileCli {
             return HostTools.EXIT_USAGE_ERROR;
         }
         String basename = arguments.outputBasename != null ? arguments.outputBasename : arguments.inputPath;
+        if (arguments.isFlightboxFile) {
+            String flightboxFilePath = HostTools.buildFlightboxFilePath(basename);
+            if (flightboxFilePath == null) {
+                HostTools.STDERR.println("Error: invalid output basename");
+                return HostTools.EXIT_FAILURE;
+            }
+            FlightboxFileCliOutput output = new FlightboxFileCliOutput(flightboxFilePath, arguments.isForced);
+            boolean isSuccessful = runFlightboxFile(arguments, output);
+            // On failure, delete the temporary file if this run created it
+            output.discard();
+            return isSuccessful ? HostTools.EXIT_SUCCESS : HostTools.EXIT_FAILURE;
+        }
         String cryptainerPath = HostTools.buildCryptainerPath(basename, arguments.documentFormat);
         if (cryptainerPath == null) {
             HostTools.STDERR.println("Error: invalid output basename");

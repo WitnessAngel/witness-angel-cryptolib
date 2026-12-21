@@ -89,6 +89,10 @@ public class StatusAndConstantsTest {
         assertNull(NativeBridge.cryptainerSuffix(0));
         assertNull(NativeBridge.cryptainerSuffix(3));
         assertEquals(NativeBridge.offloadedPayloadSuffix(), CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX);
+        assertEquals(".flightbox", CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX);
+        assertEquals(NativeBridge.flightboxFileSuffix(), CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX);
+        assertEquals("~", CryptainerEncryptor.TEMPORARY_FILE_SUFFIX);
+        assertEquals(NativeBridge.temporaryFileSuffix(), CryptainerEncryptor.TEMPORARY_FILE_SUFFIX);
     }
 
     @Test

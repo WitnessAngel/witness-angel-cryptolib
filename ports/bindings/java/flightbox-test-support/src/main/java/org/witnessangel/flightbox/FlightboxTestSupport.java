@@ -57,6 +57,29 @@ public final class FlightboxTestSupport {
                 profile, metadata, options, payloadStream, deterministicCreation(seed, startTime));
     }
 
+    /**
+     * An encryptor writing a flightbox file to {@code output}, drawing from the deterministic generator: the file of
+     * the Rust test driver's {@code --output-flightbox} for the same seed and start time.
+     */
+    public static CryptainerEncryptor createDeterministicFlightboxFile(
+            DeviceProfile profile,
+            @Nullable CryptainerMetadata metadata,
+            EncryptorOptions options,
+            FlightboxFileOutput output,
+            long seed,
+            long startTime)
+            throws FlightboxException {
+        return CryptainerEncryptor.createFlightboxFile(
+                profile,
+                metadata,
+                options,
+                output,
+                (profileHandle, metadataCbor, documentFormat, payloadProcessingSliceSize) ->
+                        NativeTestSupportBridge.createDeterministicFlightboxFileEncryptor(
+                                profileHandle, metadataCbor, documentFormat, payloadProcessingSliceSize, seed,
+                                startTime));
+    }
+
     private static CryptainerEncryptor.NativeCreation deterministicCreation(long seed, long startTime) {
         return (profileHandle, metadataCbor, documentFormat, payloadProcessingSliceSize, offloaded) ->
                 NativeTestSupportBridge.createDeterministicEncryptor(

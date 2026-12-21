@@ -13,9 +13,9 @@ version of the artifacts).
 The public API follows the names shared by every flightbox implementation (capability `flightbox-encryptor-api`, and
 the cross-language table of section 10 of the
 [encryptor specification](../../../docs/flightbox_specifications/flightbox_encryptor_specification.md)):
-`DeviceProfile.load`, `CryptainerEncryptor.createInline` and `createOffloaded`, `encryptChunk`,
-`finalizeCryptainer`, the one-call helper `CryptainerEncryptor.encryptPayloadInOneCall`, and the file helper
-`CryptainerFiles.encryptToFiles`.
+`DeviceProfile.load`, `CryptainerEncryptor.createInline`, `createOffloaded` and `createFlightboxFile`,
+`encryptChunk`, `finalizeCryptainer`, the one-call helper `CryptainerEncryptor.encryptPayloadInOneCall`, and the file
+helper `CryptainerFiles.encryptToFiles`.
 
 The Javadoc of the classes (`./gradlew :flightbox:javadoc`) covers the whole API. The wrapper is licensed under
 GPL-2.0-or-later like the repository, and an app that links it is a combined work (see "Licence" in
@@ -231,18 +231,57 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
 
 - `CryptainerEncryptor.encryptPayloadInOneCall(profile, metadata, options, payload)` encrypts a whole `byte[]` into
   an inline cryptainer and returns its document.
-- `CryptainerFiles.encryptToFiles(profile, metadata, options, source, directory, basename, offloaded)` encrypts an
-  `InputStream` into a cryptainer file of `directory`, and into its payload file when `offloaded`, and returns an
-  `EncryptedFiles`: `getCryptainerFile()`, and `getPayloadFile()`, null for an inline cryptainer. The payload file is
-  complete and synchronized to storage before the cryptainer file is created, and on failure the files created are
-  deleted.
+- `CryptainerFiles.encryptToFiles(profile, metadata, options, source, directory, basename, layout)` encrypts an
+  `InputStream` into files of `directory`, in a `CryptainerLayout`: `INLINE` (a cryptainer file), `OFFLOADED` (a
+  cryptainer file and its payload file) or `FLIGHTBOX_FILE` (a single flightbox file, see "Flightbox files"). It
+  returns an `EncryptedFiles`: `getCryptainerFile()` (the flightbox file in that layout), and `getPayloadFile()`, null
+  except when offloaded. The payload file is complete and synchronized to storage before the cryptainer file is
+  created, and on failure the files created are deleted.
 - It never overwrites a file: an existing output file is refused before anything is encrypted, and left unchanged,
   with a `java.nio.file.FileAlreadyExistsException` (an `IOException`). Android 7 (API levels 24 and 25) lacks
   `java.nio.file`, and gets a plain `IOException` with the same message there.
-- `CryptainerFiles.normalizeCryptainerBasename` removes a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` suffix, in
-  any letter case, and `cryptainerFileName` appends the suffix of a format to the normalized basename:
-  `normalizeCryptainerBasename("Clip.CRYPT.JSON")` gives `Clip`, and `cryptainerFileName("Clip", DocumentFormat.CBOR)`
-  gives `Clip.crypt.cbor`. `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
+- `CryptainerFiles.normalizeCryptainerBasename` removes a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
+  `.flightbox` suffix, in any letter case, and `cryptainerFileName` appends the suffix of a format to the normalized
+  basename: `normalizeCryptainerBasename("Clip.CRYPT.JSON")` gives `Clip`, `cryptainerFileName("Clip",
+  DocumentFormat.CBOR)` gives `Clip.crypt.cbor`, and `flightboxFileName("Clip.FLIGHTBOX")` gives `Clip.flightbox`.
+  `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
+
+## Flightbox files
+
+A flightbox file (`<basename>.flightbox`) holds a cryptainer and its payload ciphertext in one append-only file
+([flightbox file format](../../../docs/specifications/flightbox_file_format.md), sections 1, 5 and 11): a label, a
+head document, the payload ciphertext in chunks, then the tail document, all WA-CBOR. A recording interrupted by a
+crash or a power cut keeps its wrapped keys and the ciphertext written so far, and wacryptolib still loads it.
+`CryptainerEncryptor.createFlightboxFile(profile, metadata, options, output)` creates its encryptor; the document
+format of the options is ignored, the documents being WA-CBOR.
+
+- `FlightboxFileOutput` is the destination, with two calls: `write(bytes)` appends bytes, and `commit()` makes what
+  was written durable. The encryptor writes the label and the head then commits, at creation; each chunk call writes
+  at most one chunk item and does not commit; `finalizeCryptainer()` writes the last chunk and the tail then commits.
+  `FlightboxFileOutput.of(FileChannel)` and `FlightboxFileOutput.of(FileOutputStream)` (through its channel) write at
+  the current position, commit with `force(true)`, and never close what they were given; the application can
+  implement the interface over anything else.
+- Each chunk call adds a chunk item of a few bytes of framing: feed chunks of a few kilobytes at least, not single
+  bytes. The ciphertext of a chunk call is handed to the output as soon as it is produced, but the storage device
+  holds it for sure only after the next commit or once the operating system has written it.
+- An `IOException` of the output is propagated unchanged by the chunk calls and `finalizeCryptainer()`, and fails the
+  encryptor, as for the payload stream of an offloaded encryptor. At creation, it is thrown as the cause of a
+  `FlightboxException` of status `SINK_WRITE_FAILURE`, and no encryptor is returned.
+- `isFlightboxFile()` tells such an encryptor apart (`isOffloaded()` is true for it too), and its `FinishedCryptainer`
+  holds the tail document, whose `getCryptainerSuffix()` is `.flightbox`.
+- `CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX` is `.flightbox`, and `TEMPORARY_FILE_SUFFIX` is `~`: a file being
+  written is named `<name>.flightbox~`, and renamed to `<name>.flightbox` once finished, so that a complete file is
+  never mistaken for a partial one.
+- `CryptainerFiles.encryptToFiles` with `CryptainerLayout.FLIGHTBOX_FILE` does all of that: it refuses an existing
+  `<name>.flightbox` or `<name>.flightbox~`, writes the temporary file (created at the first write, committed with
+  `getFD().sync()`), then renames it without replacing a file that appeared meanwhile and synchronizes the directory;
+  on failure it deletes what it created. On Windows the rename is a `Files.move` without replacement, elsewhere a hard
+  link then the deletion of the temporary name; where hard links are refused, and on Android 7, which lacks
+  `java.nio.file`, the absence of the final file is checked before a plain rename. The Javadoc details each case.
+
+The host tools write flightbox files too: `wa_flightbox_encrypt_file_cli --format flightbox` (through the temporary
+`~` file, as above, and replacing an existing file only with `--force`), and `wa_flightbox_test_driver
+encrypt-cryptainer --output-flightbox FILE`, deterministic like the other outputs of the driver.
 
 ## Version and build information
 
@@ -277,8 +316,8 @@ that the `build-info` subcommand of the test driver prints too, with the driver'
   without the location part when there is none: `WA_STATUS_UNSUPPORTED_SIGNATURE: signatures are not supported by
   this encryptor (at cryptoconf.payload_cipher_layers[0].payload_ciphertext_signatures)`. Programs switch on
   `getStatus()`, not on the message.
-- An `IOException` of a stream you gave, whether the payload stream or the `InputStream` read by `encryptAll`, is
-  propagated unchanged. It puts the encryptor in the failed state: every later call throws the exception of status
+- An `IOException` of a stream you gave, whether the payload stream, the `FlightboxFileOutput` of a flightbox file
+  (after its creation, see "Flightbox files") or the `InputStream` read by `encryptAll`, is propagated unchanged. It puts the encryptor in the failed state: every later call throws the exception of status
   `WRONG_STATE`, and the encryptor should be closed.
 - A call on a closed or finished encryptor, or on a closed profile, throws the wrong-state exception.
 - Null arguments throw `NullPointerException`, a bad offset or length `IndexOutOfBoundsException`, and metadata of an

@@ -11,14 +11,19 @@ import java.util.Objects;
 /**
  * The cryptainer document of a finished encryptor, immutable. It holds no native object and needs no closing; the
  * document is public data, like the device profile and the payload ciphertext.
+ *
+ * <p>For a flightbox file encryptor, the document is the tail of the file, already written to its output: a WA-CBOR
+ * document, whose cryptainer suffix is {@code .flightbox}.
  */
 public final class FinishedCryptainer {
     private final byte[] document;
     private final DocumentFormat documentFormat;
+    private final boolean flightboxFile;
 
-    FinishedCryptainer(byte[] document, DocumentFormat documentFormat) {
+    FinishedCryptainer(byte[] document, DocumentFormat documentFormat, boolean flightboxFile) {
         this.document = document;
         this.documentFormat = documentFormat;
+        this.flightboxFile = flightboxFile;
     }
 
     /**
@@ -62,9 +67,10 @@ public final class FinishedCryptainer {
     /**
      * The suffix of the cryptainer file.
      *
-     * @return {@code .crypt.json} or {@code .crypt.cbor}
+     * @return {@code .crypt.json} or {@code .crypt.cbor}, or {@link CryptainerEncryptor#FLIGHTBOX_FILE_SUFFIX} for the
+     *     tail of a flightbox file
      */
     public String getCryptainerSuffix() {
-        return documentFormat.getCryptainerSuffix();
+        return flightboxFile ? CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX : documentFormat.getCryptainerSuffix();
     }
 }

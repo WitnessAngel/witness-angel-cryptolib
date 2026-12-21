@@ -14,6 +14,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.CodeSource;
@@ -39,7 +40,7 @@ final class HostTools {
 
     static final PrintStream STDERR = new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8);
 
-    private static final String[] TYPED_SUFFIXES = {".crypt.json", ".crypt.cbor", ".crypt"};
+    private static final String[] TYPED_SUFFIXES = {".crypt.json", ".crypt.cbor", ".crypt", ".flightbox"};
 
     private HostTools() {}
 
@@ -87,7 +88,7 @@ final class HostTools {
         return format == DocumentFormat.CBOR ? "cbor" : "json";
     }
 
-    private static boolean equalsIgnoringAsciiCase(String text, String lowercase) {
+    static boolean equalsIgnoringAsciiCase(String text, String lowercase) {
         if (text.length() != lowercase.length()) {
             return false;
         }
@@ -104,11 +105,31 @@ final class HostTools {
     }
 
     /**
-     * The path of the cryptainer file of an output basename (encryptor specification, section 9): a trailing {@code
-     * .crypt}, {@code .crypt.json} or {@code .crypt.cbor}, in any ASCII letter case, is replaced by the suffix of the
-     * format. Null when nothing is left to name the file.
+     * The path of the cryptainer file of an output basename (encryptor specification, section 9, and section 3.3 of
+     * the command-line specification): a trailing {@code .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or {@code
+     * .flightbox}, in any ASCII letter case, is replaced by the suffix of the format. Null when nothing is left to name
+     * the file.
      */
     static @Nullable String buildCryptainerPath(String basename, DocumentFormat format) {
+        String stem = buildStem(basename);
+        return stem == null ? null : stem + format.getCryptainerSuffix();
+    }
+
+    /**
+     * The path of the flightbox file of an output basename: its suffix replaced as by {@link #buildCryptainerPath}, by
+     * {@code .flightbox}. Null when nothing is left to name the file.
+     */
+    static @Nullable String buildFlightboxFilePath(String basename) {
+        String stem = buildStem(basename);
+        return stem == null ? null : stem + CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX;
+    }
+
+    /** The temporary path of a flightbox file being written: the flightbox file followed by {@code ~}. */
+    static String buildTemporaryFilePath(String flightboxFilePath) {
+        return flightboxFilePath + CryptainerEncryptor.TEMPORARY_FILE_SUFFIX;
+    }
+
+    private static @Nullable String buildStem(String basename) {
         String stem = basename;
         for (String typedSuffix : TYPED_SUFFIXES) {
             if (stem.length() >= typedSuffix.length()
@@ -120,7 +141,7 @@ final class HostTools {
         if (stem.isEmpty() || stem.endsWith("/") || stem.endsWith("\\")) {
             return null;
         }
-        return stem + format.getCryptainerSuffix();
+        return stem;
     }
 
     /** The path of the offloaded payload file of a cryptainer file. */
@@ -177,6 +198,15 @@ final class HostTools {
     static boolean fileExists(String path) {
         try {
             return Files.exists(toPath(path));
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    /** Whether anything is at this path, a symbolic link being that thing (dangling or not). */
+    static boolean pathIsTaken(String path) {
+        try {
+            return Files.exists(toPath(path), LinkOption.NOFOLLOW_LINKS);
         } catch (IOException error) {
             return false;
         }

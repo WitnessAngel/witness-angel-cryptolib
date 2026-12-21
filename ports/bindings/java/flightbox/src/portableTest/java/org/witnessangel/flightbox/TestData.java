@@ -49,6 +49,8 @@ final class TestData {
         final long startTime;
         final byte[] cryptainer;
         final byte[] payloadCiphertext;
+        /** The whole flightbox file of a flightbox file case, whose cryptainer is the tail; null for the others. */
+        final byte @Nullable [] flightboxFile;
 
         GoldenCase(Map<String, @Nullable Object> fields) {
             name = (String) fields.get("name");
@@ -70,6 +72,8 @@ final class TestData {
             startTime = (Long) fields.get("start_time");
             cryptainer = base64((String) fields.get("cryptainer_base64"));
             payloadCiphertext = base64((String) fields.get("payload_ciphertext_base64"));
+            String flightboxFileHex = (String) fields.get("flightbox_file_hex");
+            flightboxFile = flightboxFileHex == null ? null : hex(flightboxFileHex);
         }
 
         @Override

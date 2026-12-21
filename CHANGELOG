@@ -2,6 +2,96 @@
 Development
 =============
 
+* `CryptainerEncryptionPipeline.finalize_cryptainer()` is the new name of `CryptainerEncryptionPipeline.finalize()`,
+  shared by every flightbox encryptor; `finalize()` remains as a deprecated alias, which emits a `DeprecationWarning`
+  and will be removed in a later release. `encrypt_payload_and_stream_cryptainer_to_filesystem()` and the sensors'
+  recorders call `finalize_cryptainer()`, so that subclasses of the pipeline overriding `finalize()` (such as a
+  `cryptainer_encryption_stream_class` given to `CryptainerStorage`) must override `finalize_cryptainer()` instead.
+  `PayloadEncryptionPipeline` and the encryption nodes keep their `finalize()`, since they make no cryptainer
+* **BREAKING** (unpublished flightbox trees): the flightbox encryptors and bindings name each operation alike, in the
+  casing of their language (OpenSpec change `unify-flightbox-encryptor-apis`, and the table of section 10.7 of
+  `docs/flightbox_specifications/flightbox_encryptor_specification.md`); error texts read
+  `WA_STATUS_<NAME>: <description> (at <location>)`, followed by `: <detail>` where a detail is wrapped, and every
+  implementation gives its version and build information (`implementation`, `version`, `backend`,
+  `document_formats`, `test_support`, and the version of the Rust library in the bindings), which the `build-info`
+  subcommand of each test driver prints. Old name to new name:
+  - C (`ports/reimplementations/c-language/`):
+    - `wa_cryptainer_encryptor_create()` -> `wa_cryptainer_encryptor_create_inline()` and
+      `wa_cryptainer_encryptor_create_offloaded()` (with the payload sink), both writing the location of faulty
+      metadata into a caller buffer; the options' `ciphertext_location` and `payload_ciphertext_sink`, and
+      `wa_ciphertext_location_t`, are removed
+    - `wa_cryptainer_encryptor_encrypt_payload_chunk()` -> `wa_cryptainer_encryptor_encrypt_chunk()`
+    - `wa_cryptainer_encryptor_finalize()` -> `wa_cryptainer_encryptor_finalize_cryptainer()`
+    - new: `wa_cryptainer_encryptor_get_document_format()`, `wa_cryptainer_encryptor_is_offloaded()`,
+      `WA_OFFLOADED_PAYLOAD_SUFFIX`, `WA_FLIGHTBOX_VERSION`, `wa_flightbox_get_build_information()`
+  - Rust (`ports/reimplementations/rust/`):
+    - `CryptainerEncryptor::create()` -> `CryptainerEncryptor::create_inline()` (`create_offloaded()` unchanged)
+    - `CryptainerEncryptor::encrypt_payload_chunk()` -> `encrypt_chunk()`
+    - `CryptainerEncryptor::finalize()` -> `finalize_cryptainer()`
+    - `FinishedCryptainer::write_cryptainer()` -> `FinishedCryptainer::write_to()`
+    - new: `CryptainerEncryptor::document_format()` and `is_offloaded()`, `FinishedCryptainer::cryptainer_suffix()`,
+      `VERSION`, `build_information::<B>()`, and the associated constant `CryptoBackend::NAME`, which crypto
+      backends outside the workspace must now define
+  - Go (`ports/reimplementations/go/`):
+    - `NewEncryptor(profile, options)` -> `NewInlineEncryptor(profile, metadata, options)` and
+      `NewOffloadedEncryptor(profile, metadata, payloadWriter, options)`; `EncryptorOptions.Metadata` and
+      `EncryptorOptions.PayloadSink` are removed
+    - `EncryptorOptions.Format` -> `EncryptorOptions.DocumentFormat`, `FinishedCryptainer.Format()` ->
+      `FinishedCryptainer.DocumentFormat()`
+    - `Encryptor.Finalize()` -> `Encryptor.FinalizeCryptainer()`
+    - `Limits`, `DefaultLimits()`, `NewLimits()` -> `EncryptorLimits`, `DefaultEncryptorLimits()`,
+      `NewEncryptorLimits()`
+    - new: `Encryptor.DocumentFormat()` and `IsOffloaded()`, `EncryptPayloadInOneCall()`, `EncryptToFiles()` with
+      `EncryptedFiles`, `NormalizeCryptainerBasename()`, `CryptainerFileName()`, `Version`, `GetBuildInformation()`
+  - TypeScript (`ports/bindings/typescript/`, `@witnessangel/flightbox-wasm`):
+    - `CryptainerEncryptor.create(profile, options)` -> `CryptainerEncryptor.createInline(profile, metadata?,
+      options?)` and `createOffloaded(profile, metadata?, options?)`; the options `ciphertextLocation`, `metadata`
+      and `metadataCbor` are removed, and refused with `INVALID_ARGUMENT`
+    - metadata trees and WA-CBOR bytes -> `CryptainerMetadata.of(tree)` and `CryptainerMetadata.fromWaCbor(bytes)`,
+      checked when made
+    - `CryptainerEncryptor.finalize()` -> `finalizeCryptainer()`; the finished cryptainer's `cryptainer` ->
+      `document`, with a new `documentFormat`
+    - `encryptPayloadInOneCall(profile, payload, options?)` -> `encryptPayloadInOneCall(profile, payload, metadata?,
+      options?)`
+    - `FlightboxLimits` -> `EncryptorLimits`, its `keyCipherNestingDepth`, `cborNestingDepth` and
+      `rsaModulusMaxBits` -> `maxKeyCipherNestingDepth`, `maxCborNestingDepth` and `maxRsaModulusBits`;
+      `DEFAULT_LIMITS` -> `DEFAULT_ENCRYPTOR_LIMITS`; the type `CiphertextLocation` is removed
+    - `encryptFileToCryptainer()` (`./node`) -> `encryptToFiles()`, whose `options.ciphertextLocation` and
+      `options.metadata` become the parameters `offloaded` and `metadata`
+    - error messages: `WA_STATUS_X: description at location (detail)` -> `WA_STATUS_X: description (at location):
+      detail`
+    - new: `DeviceProfile.limits`, the encryptor getters `documentFormat` and `isOffloaded`,
+      `cryptainerFileName()` and `normalizeCryptainerBasename()`, `FLIGHTBOX_VERSION`, `getBuildInformation()`;
+      in the test build, `createDeterministicEncryptor()` takes the placement (`"inline"` or `"offloaded"`) and the
+      metadata
+  - Java (`ports/bindings/java/`):
+    - `CryptainerEncryptor.finish()` -> `finalizeCryptainer()`
+    - `CryptainerEncryptor.encryptInOneCall()` -> `encryptPayloadInOneCall()`
+    - `CryptainerFiles.encryptToFiles()` returns an `EncryptedFiles` (`getCryptainerFile()`, `getPayloadFile()`,
+      null for an inline cryptainer) instead of a `File`, and refuses an existing file with a
+      `java.nio.file.FileAlreadyExistsException` (a plain `IOException` on Android below API level 26, which lacks
+      `java.nio.file`), its message reading `<path>: already exists`
+    - `FlightboxException` messages: `<description> [WA_STATUS_X] at <location>` -> `WA_STATUS_X: <description>
+      (at <location>)`
+    - `FlightboxTestSupport.buildInformation()` (test-support build) returns a `BuildInformation` instead of the
+      native JSON text
+    - new: `CryptainerFiles.normalizeCryptainerBasename()`, `FlightboxLibrary.getVersion()` and
+      `getBuildInformation()`, with the immutable `BuildInformation` (`getImplementation()`, `getVersion()`,
+      `getNativeLibraryVersion()`, `getBackend()`, `getDocumentFormats()`, `isTestSupport()`)
+  - Swift (`ports/bindings/swift/`):
+    - `CryptainerEncryptor.finish()` -> `finalizeCryptainer()`
+    - `CryptainerEncryptor.encryptInOneCall(...)` -> `encryptPayloadInOneCall(...)`
+    - `CryptainerFiles.normalizedBasename(_:)` -> `normalizedCryptainerBasename(_:)`
+    - `FlightboxError` texts take the common layout, the location being written ` (at <location>)`
+    - new: `DeviceProfile.close()`, `CryptainerEncryptor.isOffloaded`, `CryptainerFiles.cryptainerFileName(basename:
+      format:)`, `FlightboxLibrary.version` and `buildInformation`
+  - the native library of the Java and Swift bindings: `wa_ffi_encryptor_finish()` ->
+    `wa_ffi_encryptor_finalize_cryptainer()`, the JNI native `finishEncryptor` -> `finalizeCryptainer`, and its build
+    information key `library` -> `implementation`, with a new `native_library_version`
+  - the location of faulty cryptainer metadata at encryptor creation is now given by every implementation, relative
+    to the metadata root (`sensors[2]`, `metadata.sensors[2]` in TypeScript); the C, Go and Rust libraries, and so
+    the Java and Swift bindings, write the bytes of map keys other than printable ASCII, and the space, `.`, `[`, `]`
+    and backslash, as `\xNN`
 * Add flightbox files, `<basename>.flightbox`: a single file holding a cryptainer and its payload ciphertext, as a
   CBOR sequence (RFC 8742) of a label (RFC 9277, tag 0x57414353 "WACS"), the cryptainer document as started (the head,
   holding the wrapped keys), the ciphertext as byte strings, and the finished cryptainer document (the tail), possibly

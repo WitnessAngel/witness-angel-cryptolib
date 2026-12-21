@@ -47,6 +47,18 @@ FILE *wa_tool_open_output_file(const char *path, int force);
  * regular file, which it is meant to replace. NULL on failure. */
 FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out);
 
+/* Exclusive creation of the temporary file of a flightbox file, `temporary_path` (the flightbox file `final_path`
+ * followed by WA_TEMPORARY_FILE_SUFFIX). With `force`, a leftover file at `temporary_path` is deleted first (a
+ * symbolic link itself, not its target), and on POSIX systems the new file gets the permission bits of `final_path`
+ * when that is an existing regular file, which it is meant to replace. NULL on failure. */
+FILE *wa_tool_create_flightbox_temporary_file(const char *temporary_path, const char *final_path, int force);
+
+/* Rename `source_path` to `destination_path` without replacing an existing file (renameat2() with RENAME_NOREPLACE
+ * on Linux, renamex_np() with RENAME_EXCL on Apple systems, MoveFileExW() written through and without
+ * MOVEFILE_REPLACE_EXISTING on Windows; else link() then unlink(); else a check then rename()): 0 on success, 1 when
+ * `destination_path` exists (nothing renamed), -1 on any other failure. */
+int wa_tool_rename_without_replacing(const char *source_path, const char *destination_path);
+
 /* Rename `source_path` to `destination_path`, replacing it if it exists (on the same file system); 0 or -1. To
  * survive a power loss, the source is to be synchronized before, and the directory after. */
 int wa_tool_replace_file(const char *source_path, const char *destination_path);
@@ -72,13 +84,23 @@ int wa_tool_sync_directory_of_file(const char *path);
 /* A sink writing to an open FILE (context: the FILE) */
 wa_output_sink_t wa_tool_get_file_sink(FILE *file);
 
-/* Cryptainer path (design D14): a trailing ".crypt", ".crypt.json" or ".crypt.cbor", in any letter case, is
- * stripped from `basename`, then the lowercase suffix of `document_format` is appended. malloc()'d, NULL on
- * failure. */
+/* Cryptainer path (design D14): a trailing ".crypt", ".crypt.json", ".crypt.cbor" or ".flightbox", in any letter
+ * case, is stripped from `basename`, once, then the lowercase suffix of `document_format` is appended. malloc()'d,
+ * NULL on failure, also when nothing is left to name the file. */
 char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t document_format);
+
+/* Flightbox file path: `basename` stripped as for a cryptainer path, followed by WA_FLIGHTBOX_FILE_SUFFIX.
+ * malloc()'d, NULL on failure. */
+char *wa_tool_build_flightbox_path(const char *basename);
+
+/* `path` + `suffix`, malloc()'d; NULL on failure */
+char *wa_tool_append_suffix(const char *path, const char *suffix);
 
 /* `path` + WA_OFFLOADED_PAYLOAD_SUFFIX, malloc()'d */
 char *wa_tool_build_payload_path(const char *cryptainer_path);
+
+/* 1 if `text` is `lowercase_word` in any ASCII letter case, else 0 */
+int wa_tool_equals_ignoring_case(const char *text, const char *lowercase_word);
 
 /* "json" -> JSON, "cbor" -> CBOR (any letter case); 0 if unknown */
 int wa_tool_parse_document_format(const char *name, wa_document_format_t *format_out);

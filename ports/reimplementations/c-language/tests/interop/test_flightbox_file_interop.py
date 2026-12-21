@@ -377,3 +377,21 @@ def test_flightbox_failure_leaves_no_temporary_file(c_build, tmp_path):
     assert process.returncode == 1 and "cannot read the input file" in stderr, stderr
     assert flightbox_path.read_bytes() == old_bytes
     assert _list_files(tmp_path) == files_before
+
+
+def test_flightbox_file_of_the_cli_decrypts(c_build, tmp_path):
+    """The flightbox file of the command-line tool, made with a corpus profile, is decrypted by wacryptolib."""
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
+
+    _skip_unless_cbor(c_build)
+    payload = _generate_payload(70001)
+    (tmp_path / PROFILE_FILENAME).write_bytes(get_profile(BUILD_PROFILE_NAME)[3])
+    (tmp_path / INPUT_FILENAME).write_bytes(payload)
+    process = _encrypt_flightbox(c_build, tmp_path, "-o", "recording", "--chunk-size", "4093")
+    assert process.returncode == 0, process.stderr
+    flightbox_path = tmp_path / ("recording" + FLIGHTBOX_SUFFIX)
+    _check_flightbox_file(flightbox_path)
+    cryptainer = load_cryptainer_from_filesystem(flightbox_path)
+    decrypted_payload, error_types = decrypt_with_wacryptolib(cryptainer, BUILD_PROFILE_NAME, tmp_path / "keys")
+    assert decrypted_payload == payload, error_types
+    assert not error_types

@@ -116,6 +116,35 @@ wa_status_t wa_symmetric_cipher_stream_encrypt(wa_symmetric_cipher_stream_t *str
     return status;
 }
 
+wa_status_t wa_symmetric_cipher_stream_get_output_length(const wa_symmetric_cipher_stream_t *stream,
+                                                         size_t input_length, int is_finishing,
+                                                         size_t *output_length_out)
+{
+    size_t total_length;
+    size_t block_count;
+    *output_length_out = 0;
+    switch (stream->cipher_algo) {
+    case WA_SYMMETRIC_CIPHER_AES_CBC:
+        /* (floor((r + n) / 16), plus 1 when finishing) * 16, r being the pending bytes */
+        total_length = stream->state.aes_cbc.pending_length + input_length;
+        if (total_length < input_length) {
+            return WA_STATUS_INVALID_ARGUMENT;
+        }
+        block_count = total_length / WA_AES_BLOCK_SIZE + (is_finishing ? 1u : 0u);
+        if (block_count > (size_t)-1 / WA_AES_BLOCK_SIZE) {
+            return WA_STATUS_INVALID_ARGUMENT;
+        }
+        *output_length_out = block_count * WA_AES_BLOCK_SIZE;
+        return WA_STATUS_OK;
+    case WA_SYMMETRIC_CIPHER_AES_EAX:
+    case WA_SYMMETRIC_CIPHER_CHACHA20_POLY1305:
+        *output_length_out = input_length;
+        return WA_STATUS_OK;
+    default:
+        return WA_STATUS_INTERNAL_ERROR;
+    }
+}
+
 wa_status_t wa_symmetric_cipher_stream_finish(wa_symmetric_cipher_stream_t *stream,
                                               uint8_t final_output[WA_AES_BLOCK_SIZE], size_t *final_output_length,
                                               uint8_t tag[WA_SYMMETRIC_TAG_SIZE], size_t *tag_length_out)

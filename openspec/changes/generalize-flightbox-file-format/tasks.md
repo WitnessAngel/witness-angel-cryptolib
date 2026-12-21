@@ -37,16 +37,16 @@
 
 ## 3. C library writer
 
-- [ ] 3.1 Add `wa_flightbox_file_sink_t`, the `WA_FLIGHTBOX_FILE_SUFFIX` and `WA_TEMPORARY_FILE_SUFFIX` constants, and `wa_cryptainer_encryptor_create_flightbox_file`, with the rules of D4 to D6 (a NULL commit callback is an invalid argument). Verify with unit tests that mirror those of 2.1 and 2.4.
-- [ ] 3.2 Frame chunks in the C pipeline, with the length computation, the header first and the written-length check of D3. Verify with the layer and chunk size tests of 2.3, which read the same expected files as the Rust tests.
-- [ ] 3.3 Check the failure and memory behaviour:
+- [x] 3.1 Add `wa_flightbox_file_sink_t`, the `WA_FLIGHTBOX_FILE_SUFFIX` and `WA_TEMPORARY_FILE_SUFFIX` constants, and `wa_cryptainer_encryptor_create_flightbox_file`, with the rules of D4 to D6 (a NULL commit callback is an invalid argument). Verify with unit tests that mirror those of 2.1 and 2.4.
+- [x] 3.2 Frame chunks in the C pipeline, with the length computation, the header first and the written-length check of D3. Verify with the layer and chunk size tests of 2.3, which read the same expected files as the Rust tests.
+- [x] 3.3 Check the failure and memory behaviour:
   - commit failures, failed state, `destroy` during a recording without a tail;
   - secrets wiped through the platform hook;
   - the peak of the instrumented allocator equal for 1 MiB and 64 MiB payloads.
 
   Verify with unit tests for the scenarios of the `c-flightbox-encryptor` delta, run with both backends.
-- [ ] 3.4 Add a fuzz target for the framing, as in 2.5. Verify with a local run in WSL of at least 10 minutes without a finding.
-- [ ] 3.5 Document the new call, the sink and its commit callback in the C README, and measure its footprint table again. Verify that `build_and_test_all_backends.sh` passes, on Linux (CI) or with the MSYS2 build script on Windows.
+- [x] 3.4 Add a fuzz target for the framing, as in 2.5. Verify with a local run in WSL of at least 10 minutes without a finding.
+- [x] 3.5 Document the new call, the sink and its commit callback in the C README, and measure its footprint table again. Verify that `build_and_test_all_backends.sh` passes, on Linux (CI) or with the MSYS2 build script on Windows.
 
 ## 4. Go library writer and file helper
 
@@ -56,10 +56,10 @@
 
 ## 5. Host tools, test drivers and the interoperability suite
 
-- [ ] 5.1 Add `--format flightbox` to the C `wa_flightbox_encrypt_file_cli`, and `--output-flightbox` to `encrypt-cryptainer` of the C test driver, as sections 3 and 4.5 of the command-line specification state. Verify with the C tool tests for the scenarios of the `c-flightbox-encryptor` delta.
+- [x] 5.1 Add `--format flightbox` to the C `wa_flightbox_encrypt_file_cli`, and `--output-flightbox` to `encrypt-cryptainer` of the C test driver, as sections 3 and 4.5 of the command-line specification state. Verify with the C tool tests for the scenarios of the `c-flightbox-encryptor` delta.
 - [x] 5.2 Do the same in the Rust host tools, in the native and `wasm32-wasip1` builds. Verify with the Rust tool tests, and by running the `.mjs` launchers once with `--format flightbox`.
 - [x] 5.3 Do the same in the Go tools. Verify with the Go tool tests.
-- [ ] 5.4 Add the flightbox tests of D10 (checks 1 to 5) to the interoperability suite: wacryptolib's reader checks the findings, the state, the reset tail and the decryption. Verify that the suite passes against the C (Mbed TLS and wolfCrypt), Rust (native and `wasm32`) and Go builds. Also verify that it fails when the chunk length of one build is altered on purpose (for example a non-shortest header).
+- [x] 5.4 Add the flightbox tests of D10 (checks 1 to 5) to the interoperability suite: wacryptolib's reader checks the findings, the state, the reset tail and the decryption. Verify that the suite passes against the C (Mbed TLS and wolfCrypt), Rust (native and `wasm32`) and Go builds. Also verify that it fails when the chunk length of one build is altered on purpose (for example a non-shortest header).
 
 ## 6. Native layers of the bindings and golden cases
 

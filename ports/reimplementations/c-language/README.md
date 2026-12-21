@@ -13,7 +13,8 @@ exported on a computer by `scripts/flightbox/export_device_profile.py`.
 
 Supported:
 
-- payload ciphers `AES_CBC`, `AES_EAX` and `CHACHA20_POLY1305`, inline or offloaded, fed by chunks of any size;
+- payload ciphers `AES_CBC`, `AES_EAX` and `CHACHA20_POLY1305`, inline, offloaded, or written as a flightbox file
+  (a single file holding the cryptainer and its payload ciphertext), fed by chunks of any size;
 - key cipher layers: asymmetric `RSA_OAEP`, `ECIES_X25519` and `ML_KEM_768`, symmetric `AES_CBC`, `AES_EAX` and
   `CHACHA20_POLY1305`, and Shamir shared secrets, nested up to `WA_MAX_KEY_CIPHER_NESTING_DEPTH` levels;
 - trustees `local_keyfactory`, `authenticator` and `jsonrpc_api`, with keys found in the profile;
@@ -39,7 +40,7 @@ ports/reimplementations/c-language/
   third_party/mlkem-native/ vendored mlkem-native v2.0.0 (ML-KEM-768 encapsulation, Mbed TLS backend only)
   tools/                    host CLI, test driver for pytest, host platform hooks
   tests/unit/               C unit tests (CTest), and the Python generators of their vectors
-  tests/fuzz/               libFuzzer targets (WA-CBOR decoder, device profile loader)
+  tests/fuzz/               libFuzzer targets (WA-CBOR decoder, device profile loader, flightbox file framing)
   tests/interop/            pytest suites comparing with wacryptolib
   build_and_test_all_backends.sh
 ```
@@ -54,16 +55,19 @@ the specification, to be audited against `src/wacryptolib/cryptainer/_flightbox.
 2. Load the device profile once with `wa_device_profile_load_from_cbor()`; it is fully validated there (WA-CBOR
    sub-profile, cryptoconf rules, key constraints, every asymmetric layer resolved to a key), and may then serve
    any number of cryptainers.
-3. For each cryptainer: `wa_cryptainer_encryptor_create_inline()` or
-   `wa_cryptainer_encryptor_create_offloaded()`, which also takes the sink of the payload ciphertext (step 1:
-   every key ciphertext is produced here, see "Inline vs offloaded ciphertexts" below),
+3. For each cryptainer: `wa_cryptainer_encryptor_create_inline()`,
+   `wa_cryptainer_encryptor_create_offloaded()`, which also takes the sink of the payload ciphertext, or
+   `wa_cryptainer_encryptor_create_flightbox_file()`, which takes the committing sink of a flightbox file (step 1:
+   every key ciphertext is produced here, see "Inline, offloaded and flightbox file ciphertexts" below),
    `wa_cryptainer_encryptor_encrypt_chunk()` as often as needed (step 2),
-   `wa_cryptainer_encryptor_finalize_cryptainer()` (step 3), `wa_cryptainer_encryptor_write_cryptainer()`, then
+   `wa_cryptainer_encryptor_finalize_cryptainer()` (step 3), `wa_cryptainer_encryptor_write_cryptainer()` (not
+   needed for a flightbox file, whose finalization writes the cryptainer), then
    `wa_cryptainer_encryptor_destroy()`, which wipes every secret. `wa_cryptainer_encrypt_payload_in_one_call()`
    does it all for a payload in memory, inline.
 4. Name files with `wa_document_format_get_cryptainer_suffix()`: `<basename>.crypt.json` or
    `<basename>.crypt.cbor`, and `<cryptainer file name>` + `WA_OFFLOADED_PAYLOAD_SUFFIX` (`.payload`) for an
-   offloaded payload ciphertext.
+   offloaded payload ciphertext; a flightbox file is `<basename>` + `WA_FLIGHTBOX_FILE_SUFFIX` (`.flightbox`), written
+   as `<flightbox file name>` + `WA_TEMPORARY_FILE_SUFFIX` (`~`) until it is complete.
 
 Every function returns a `wa_status_t`, described by `wa_status_get_description()`. After any error, an encryptor
 only accepts `wa_cryptainer_encryptor_destroy()`, and the caller should delete the partial output files.
@@ -76,7 +80,8 @@ joined by dots, array indexes in brackets, and the bytes of a key other than pri
 space, `.`, `[`, `]` and backslash characters, written as `\xNN` (two uppercase hexadecimal digits).
 
 Every state of an encryptor answers `wa_cryptainer_encryptor_get_document_format()` (`WA_DOCUMENT_FORMAT_JSON` or
-`WA_DOCUMENT_FORMAT_CBOR`, the build default being resolved) and `wa_cryptainer_encryptor_is_offloaded()`.
+`WA_DOCUMENT_FORMAT_CBOR`, the build default being resolved), `wa_cryptainer_encryptor_is_offloaded()` (also 1 for
+a flightbox file, whose documents carry the offloaded marker) and `wa_cryptainer_encryptor_is_flightbox_file()`.
 
 `WA_FLIGHTBOX_VERSION` is the version of the library (that of the CMake project), and
 `wa_flightbox_get_build_information()` describes the build in a static JSON string, with the keys of the other
@@ -271,12 +276,13 @@ TLS backend), totals of `arm-none-eabi-size` over each static archive, before th
 
 | Build | `wa_flightbox` (text) | `wa_mlkem_native` (text) | `mbedcrypto` (minimal config of `config/`) |
 |---|---|---|---|
-| CBOR-only | 22,879 B | 8,042 B | 40,326 B text, 8,754 B bss |
-| JSON-only | 23,549 B | 8,042 B | same |
+| CBOR-only | 24,910 B | 8,042 B | 40,326 B text, 8,754 B bss |
+| JSON-only | 24,766 B | 8,042 B | same |
 
-These figures predate the split of the encryptor creation into `wa_cryptainer_encryptor_create_inline()` and
-`wa_cryptainer_encryptor_create_offloaded()`, the metadata error locations and the build information: they have
-not been measured again on Cortex-M4 yet.
+Measured on 2026-12-21 by `build_and_test_all_backends.sh`, with the flightbox file writer (in CBOR builds only)
+and the changes since the previous measurement (22,879 B and 23,549 B): the split of the encryptor creation into
+`wa_cryptainer_encryptor_create_inline()` and `wa_cryptainer_encryptor_create_offloaded()`, the metadata error
+locations and the build information. The share of the flightbox file writer alone was not measured.
 
 Most of the Mbed TLS bss is its AES tables: `MBEDTLS_AES_ROM_TABLES` moves them to flash.
 
@@ -389,7 +395,7 @@ The C tree is GPL-2.0-or-later, like the rest of wacryptolib.
   distributed under GPL-3.0-or-later, with its source-availability and installation-information obligations, unless
   a commercial wolfSSL licence is bought. Mbed TLS remains the default for this reason.
 
-## Inline vs offloaded ciphertexts
+## Inline, offloaded and flightbox file ciphertexts
 
 - **Inline** (`wa_cryptainer_encryptor_create_inline()`): the whole payload ciphertext stays in RAM and is embedded
   in the cryptainer. Meant for small payloads (a few KB); memory grows with the payload.
@@ -397,6 +403,46 @@ The C tree is GPL-2.0-or-later, like the rest of wacryptolib.
   `payload_sink` (a NULL sink gives `WA_STATUS_INVALID_ARGUMENT`), to be stored as `<cryptainer file name>` +
   `WA_OFFLOADED_PAYLOAD_SUFFIX`, and the cryptainer only holds the offloaded marker. Memory use is bounded and
   independent of the payload size (see the peaks above). This is the mode for recordings.
+- **Flightbox file** (`wa_cryptainer_encryptor_create_flightbox_file()`, builds with WA-CBOR): one file holds the
+  cryptainer and its payload ciphertext, written progressively
+  ([flightbox file format](../../../docs/specifications/flightbox_file_format.md), section 11.1). A recording cut
+  by a power loss is still readable up to its last complete chunk: wacryptolib lists and decrypts unfinished
+  recordings.
+
+### Flightbox files
+
+The destination is a `wa_flightbox_file_sink_t`: a `write` callback, as for an output sink, and a `commit` callback
+which makes the bytes written so far durable (`fsync()` for a file, the end of a page program for flash; a RAM buffer
+or flash written through gives a `commit` doing nothing and returning `WA_STATUS_OK`). Both are required: a NULL sink,
+`write` or `commit` gives `WA_STATUS_INVALID_ARGUMENT`, before any random draw. The library requests exactly two
+commits:
+
+1. in `wa_cryptainer_encryptor_create_flightbox_file()`, after the label and the head (the cryptainer in the
+   `STARTED` state), before it returns;
+2. in `wa_cryptainer_encryptor_finalize_cryptainer()`, after the last chunk and the tail (the `FINISHED`
+   cryptainer).
+
+Between them, each `wa_cryptainer_encryptor_encrypt_chunk()` writes at most one chunk item: its CBOR header first,
+whose length is computed through the payload layers, then its bytes. The documents are WA-CBOR whatever the build
+default: `WA_DOCUMENT_FORMAT_BUILD_DEFAULT` and `WA_DOCUMENT_FORMAT_CBOR` are accepted, `WA_DOCUMENT_FORMAT_JSON`
+gives `WA_STATUS_INVALID_ARGUMENT`, and a build without WA-CBOR gives `WA_STATUS_UNSUPPORTED_FEATURE`. A head or tail
+above 16 MiB (huge metadata) gives `WA_STATUS_INVALID_PROFILE` before anything is written. The random draws are those
+of an offloaded WA-CBOR encryptor: under the same random generator, the tail is the `.crypt.cbor` file of the
+offloaded run, and the chunks hold its `.payload` file.
+
+A failed `write` (reported as `WA_STATUS_SINK_WRITE_FAILURE`, or as `WA_STATUS_OUT_OF_MEMORY` when the sink returns
+that) or a failed `commit` (reported as `WA_STATUS_SINK_WRITE_FAILURE`) puts the encryptor in a failed state: nothing more reaches the destination, later calls give `WA_STATUS_WRONG_STATE`, and
+`wa_cryptainer_encryptor_destroy()` writes nothing, so the file has no tail and reads as an unfinished recording. A
+creation that fails returns no encryptor. Naming the file, creating it exclusively under its `~` name and renaming it
+once complete is the job of the caller (the host CLI does it, see below).
+
+**The cost of tiny chunks.** Each call which produces ciphertext writes its own chunk item, with a header of 1 to 9
+bytes (1 byte below 24 bytes, 2 below 256, 3 below 64 KiB, 5 below 4 GiB) and one or more `write` calls. Feeding
+bytes one at a time through a stream cipher (`AES_EAX`, `CHACHA20_POLY1305`) thus doubles the file size; with an
+`AES_CBC` layer, a call that does not complete a 16-byte block writes nothing. Give chunks of a few KiB or more (the
+slice size, `WA_PAYLOAD_PROCESSING_SLICE_SIZE`, is a good unit): the overhead is then a few bytes per chunk. The
+framing needs no buffer: the peak heap use is that of an offloaded WA-CBOR encryptor (the test driver measures the
+same peak for both, with either backend), and the same for 1 MiB and 64 MiB recordings in 4 KiB chunks.
 
 ## Building and testing
 
@@ -430,16 +476,34 @@ Host CLI (encrypts a file with the operating system's randomness):
 ```sh
 build_mbedtls/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor recording.bin
 # -> recording.bin.crypt.cbor and recording.bin.crypt.cbor.payload
+build_mbedtls/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightbox recording.bin
+# -> recording.bin.flightbox
 ```
 
 The CLI never overwrites an existing file unless `--force` is given, and then only replaces the old outputs once
 the new ones are complete (written to `<output>.tmp-NNN` files, renamed at the end): a failed run leaves the
 previous recording intact, and deletes whatever it created. An output that is one of the inputs (the same file
 under another path, or a hard link to it) is refused, stdin (`-`) can be only one of the input file, the profile
-and the metadata, and `--chunk-size` takes a decimal number of bytes, up to 1 GiB.
+and the metadata, and `--chunk-size` takes a decimal number of bytes, up to 1 GiB. A trailing `.crypt`,
+`.crypt.json`, `.crypt.cbor` or `.flightbox` of the output basename, in any letter case, is stripped.
+
+With `--format flightbox` (builds with WA-CBOR; `--bundle` has no effect), the library writes the file as it
+encrypts, into `<basename>.flightbox~`, created exclusively at the first write, each commit being a flush to the
+storage device; the file is then closed and renamed to `<basename>.flightbox`, and its directory flushed. Without
+`--force`, an existing `.flightbox` or `.flightbox~` file is refused (a `~` file is the leftover of an unfinished
+recording, which wacryptolib can still decrypt), and the rename never replaces a file (`renameat2()` with
+`RENAME_NOREPLACE` on Linux, `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` without
+`MOVEFILE_REPLACE_EXISTING` on Windows, else `link()` then `unlink()`). With `--force`, a leftover `~` file is
+deleted first, and the rename replaces the flightbox file (keeping its permission bits on POSIX systems; a read-only
+one is refused on Windows). On failure, the `~` file is deleted and an existing flightbox file is left as it was
+(section 3 of the [command-line specification](../../../docs/flightbox_specifications/flightbox_cli_specification.md)).
 
 Trustees decrypt these cryptainers like any other (with test cryptoconfs whose private keys are local,
 `flightbox cryptainer decrypt recording.bin.crypt.cbor` does it).
+
+The test driver's `encrypt-cryptainer` subcommand takes `--output-flightbox FILE` instead of `--output-cryptainer`
+and `--output-payload`: it writes the flightbox file of its deterministic platform (an in-memory destination whose
+commits do nothing), whose random draws are those of the offloaded `--format cbor` run of the same arguments.
 
 Device profiles are exported from a cryptoconf and the keystore pool holding its trustees' public keys:
 
@@ -456,12 +520,18 @@ WA_FLIGHTBOX_C_BUILD_DIR=build_mbedtls:build_wolfcrypt pytest ports/reimplementa
 
 Besides decrypting the C cryptainers (and the metadata of the key structs inside their key ciphertexts) with
 wacryptolib, they compare the C validation with wacryptolib's on seeded random mutations of the corpus
-cryptoconfs (whatever the C loader accepts, wacryptolib must accept), and check the CLI's file handling.
+cryptoconfs (whatever the C loader accepts, wacryptolib must accept), and check the CLI's file handling. Their
+flightbox file tests (`test_flightbox_file_interop.py`) compare the files of the builds byte for byte, check each
+against the offloaded output of the same seed, load and decrypt it with wacryptolib, cut it at every item boundary,
+and check the CLI's `--format flightbox`.
 
 Fuzzing (Clang): configure with `-DWA_BUILD_FUZZERS=ON -DBUILD_TESTING=OFF -DWA_BUILD_TOOLS=OFF`, generate the
 seeds with `python ports/reimplementations/c-language/tests/fuzz/generate_fuzz_seed_corpora.py SEED_DIR`, then run
 `wa_fuzz_wacbor_subprofile_decoder` or `wa_fuzz_device_profile_loader` with `SEED_DIR/<target name without
-wa_fuzz_>` as a corpus.
+wa_fuzz_>` as a corpus. `wa_fuzz_flightbox_file_framing` (builds with WA-CBOR) needs no seeds: its input picks a
+layer combination, a failing destination event and a sequence of chunk lengths, and it checks the flightbox file
+against the offloaded output of the same seed, and the behaviour after a failure; run it with `-max_len=130
+-len_control=0` (it is slow, about 20 inputs per second, so parallel `-workers` help).
 
 Cortex-M4 compile check:
 

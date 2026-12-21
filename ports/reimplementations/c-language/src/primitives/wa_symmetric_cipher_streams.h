@@ -43,6 +43,14 @@ wa_status_t wa_symmetric_cipher_stream_start(const wa_platform_hooks_t *platform
 wa_status_t wa_symmetric_cipher_stream_encrypt(wa_symmetric_cipher_stream_t *stream, const uint8_t *input,
                                                size_t length, uint8_t *output, size_t *output_length);
 
+/* The number of bytes that wa_symmetric_cipher_stream_encrypt() outputs for `input_length` bytes in the current
+ * state, followed by wa_symmetric_cipher_stream_finish() when `is_finishing` is non-zero: as many for AES_EAX and
+ * CHACHA20_POLY1305, floor((r + n) / 16) * 16 for AES_CBC with r bytes pending, and (floor((r + n) / 16) + 1) * 16
+ * when finishing (PKCS#7 always adds a block). WA_STATUS_INVALID_ARGUMENT if the length overflows. */
+wa_status_t wa_symmetric_cipher_stream_get_output_length(const wa_symmetric_cipher_stream_t *stream,
+                                                         size_t input_length, int is_finishing,
+                                                         size_t *output_length_out);
+
 /* End the encryption: AES_CBC outputs its final padded block in `final_output` (16 bytes) and no tag; the others
  * output nothing there and a 16-byte tag. `tag_length_out` receives 0 or 16. */
 wa_status_t wa_symmetric_cipher_stream_finish(wa_symmetric_cipher_stream_t *stream,

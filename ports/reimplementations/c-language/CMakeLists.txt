@@ -203,7 +203,7 @@ if(WA_DOCUMENT_FORMAT_JSON_ENABLED)
     list(APPEND WA_LIBRARY_SOURCES src/encoding/wa_extended_json_writer.c src/encoding/wa_base64_encoder.c)
 endif()
 if(WA_DOCUMENT_FORMAT_CBOR_ENABLED)
-    list(APPEND WA_LIBRARY_SOURCES src/encoding/wa_wacbor_deterministic_writer.c)
+    list(APPEND WA_LIBRARY_SOURCES src/encoding/wa_wacbor_deterministic_writer.c src/core/wa_flightbox_file_framing.c)
 endif()
 
 add_library(wa_flightbox STATIC ${WA_LIBRARY_SOURCES})

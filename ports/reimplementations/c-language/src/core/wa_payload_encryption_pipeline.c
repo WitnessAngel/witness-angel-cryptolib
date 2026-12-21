@@ -122,6 +122,32 @@ static wa_status_t wa_encrypt_slice(wa_payload_encryption_pipeline_t *pipeline, 
     return wa_write_to_sink(pipeline, slice, slice_length);
 }
 
+/* The output length of every node in turn, the first one receiving `input_length` bytes */
+static wa_status_t wa_get_pipeline_output_length(const wa_payload_encryption_pipeline_t *pipeline,
+                                                 size_t input_length, int is_finishing, size_t *output_length_out)
+{
+    size_t node_index;
+    for (node_index = 0; node_index < pipeline->node_count; ++node_index) {
+        WA_RETURN_IF_ERROR(wa_symmetric_cipher_stream_get_output_length(&pipeline->nodes[node_index].stream,
+                                                                        input_length, is_finishing, &input_length));
+    }
+    *output_length_out = input_length;
+    return WA_STATUS_OK;
+}
+
+wa_status_t wa_payload_encryption_pipeline_get_chunk_output_length(const wa_payload_encryption_pipeline_t *pipeline,
+                                                                   size_t chunk_length, size_t *output_length_out)
+{
+    return wa_get_pipeline_output_length(pipeline, chunk_length, 0, output_length_out);
+}
+
+wa_status_t wa_payload_encryption_pipeline_get_final_output_length(const wa_payload_encryption_pipeline_t *pipeline,
+                                                                   size_t *output_length_out)
+{
+    /* Each node finishes on what the node before it outputs when finishing: nothing pending for the first one */
+    return wa_get_pipeline_output_length(pipeline, 0, 1, output_length_out);
+}
+
 wa_status_t wa_payload_encryption_pipeline_encrypt_chunk(wa_payload_encryption_pipeline_t *pipeline,
                                                          const uint8_t *chunk, size_t chunk_length)
 {

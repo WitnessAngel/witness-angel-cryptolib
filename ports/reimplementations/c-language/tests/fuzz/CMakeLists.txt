@@ -7,7 +7,18 @@
 #     python tests/fuzz/generate_fuzz_seed_corpora.py BUILD_DIR/fuzz_seeds
 #     BUILD_DIR/wa_fuzz_wacbor_subprofile_decoder -max_total_time=600 NEW_CORPUS_DIR BUILD_DIR/fuzz_seeds/wacbor_subprofile_decoder
 
-foreach(fuzz_target IN ITEMS wa_fuzz_wacbor_subprofile_decoder wa_fuzz_device_profile_loader)
+#
+# wa_fuzz_flightbox_file_framing (builds with WA-CBOR) needs no seed corpus: its input is a layer combination, a
+# failing event and chunk lengths (see its header comment); run e.g.:
+#     BUILD_DIR/wa_fuzz_flightbox_file_framing -max_total_time=600 -max_len=130 -len_control=0 NEW_CORPUS_DIR
+# (slow, about 20 inputs per second in a RelWithDebInfo build: each input runs two encryptions, with their key
+# wrapping)
+
+set(wa_fuzz_targets wa_fuzz_wacbor_subprofile_decoder wa_fuzz_device_profile_loader)
+if(WA_DOCUMENT_FORMAT_CBOR_ENABLED)
+    list(APPEND wa_fuzz_targets wa_fuzz_flightbox_file_framing)
+endif()
+foreach(fuzz_target IN LISTS wa_fuzz_targets)
     add_executable(${fuzz_target} ${fuzz_target}.c "${PROJECT_SOURCE_DIR}/tests/unit/wa_test_support.c")
     target_include_directories(${fuzz_target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
     target_link_libraries(${fuzz_target} PRIVATE wa_flightbox_internal)
@@ -16,3 +27,7 @@ foreach(fuzz_target IN ITEMS wa_fuzz_wacbor_subprofile_decoder wa_fuzz_device_pr
     set_target_properties(${fuzz_target} PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 endforeach()
+if(TARGET wa_fuzz_flightbox_file_framing)
+    target_sources(wa_fuzz_flightbox_file_framing PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit/wa_test_device_profile_samples.c")
+endif()

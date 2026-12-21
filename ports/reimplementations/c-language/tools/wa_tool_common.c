@@ -3,6 +3,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+/* renameat2() and RENAME_NOREPLACE (glibc), renamex_np() and RENAME_EXCL (Apple): before any system header */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include "wa_tool_common.h"
 
 #include <errno.h>
@@ -21,6 +29,12 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 28))
+#define WA_TOOL_HAS_RENAMEAT2 1
+#else
+#define WA_TOOL_HAS_RENAMEAT2 0
 #endif
 
 #if defined(_WIN32)
@@ -258,28 +272,129 @@ static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, u
     return NULL;
 }
 
+#if !defined(_WIN32)
+/* The file which replaces an existing regular file keeps its permissions (not its owner): a private file must not
+ * become readable by others. It is created with them at most, the umask narrowing them, then given exactly them. A
+ * symbolic link is not followed: the renaming replaces the link itself by a regular file, which gets the default
+ * permissions rather than those of the link's target. 1 if `final_path` is such a file, its permission bits going to
+ * `*permissions_out`; else 0, with the default permissions. */
+static int wa_tool_get_permissions_of_replaced_file(const char *final_path, unsigned int *permissions_out)
+{
+    struct stat final_status;
+    int is_replacing = lstat(final_path, &final_status) == 0 && S_ISREG(final_status.st_mode);
+    *permissions_out = is_replacing ? (unsigned int)final_status.st_mode & 0777u : WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
+    return is_replacing;
+}
+
+/* Give a file created for replacing a regular file exactly its permission bits; on failure, the file is closed and
+ * deleted, and NULL returned */
+static FILE *wa_tool_apply_permissions_of_replaced_file(FILE *file, const char *path, unsigned int permissions)
+{
+    if (file != NULL && fchmod(fileno(file), (mode_t)permissions) != 0) {
+        (void)fclose(file);
+        (void)remove(path);
+        return NULL;
+    }
+    return file;
+}
+#endif
+
 FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out)
 {
 #if defined(_WIN32)
     return wa_tool_open_new_sibling_file(final_path, "tmp", WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS, temporary_path_out);
 #else
-    /* The file which replaces an existing regular file keeps its permissions (not its owner): a private file must
-     * not become readable by others. It is created with them at most, the umask narrowing them, then given exactly
-     * them. A symbolic link is not followed: the renaming replaces the link itself by a regular file, which gets
-     * the default permissions rather than those of the link's target */
-    struct stat final_status;
-    int is_replacing = lstat(final_path, &final_status) == 0 && S_ISREG(final_status.st_mode);
-    unsigned int permissions =
-        is_replacing ? (unsigned int)final_status.st_mode & 0777u : WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
+    unsigned int permissions = WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
+    int is_replacing = wa_tool_get_permissions_of_replaced_file(final_path, &permissions);
     FILE *file = wa_tool_open_new_sibling_file(final_path, "tmp", permissions, temporary_path_out);
-    if (file != NULL && is_replacing && fchmod(fileno(file), (mode_t)permissions) != 0) {
-        (void)fclose(file);
-        (void)remove(*temporary_path_out);
-        free(*temporary_path_out);
-        *temporary_path_out = NULL;
-        return NULL;
+    if (file != NULL && is_replacing) {
+        file = wa_tool_apply_permissions_of_replaced_file(file, *temporary_path_out, permissions);
+        if (file == NULL) {
+            free(*temporary_path_out);
+            *temporary_path_out = NULL;
+        }
     }
     return file;
+#endif
+}
+
+FILE *wa_tool_create_flightbox_temporary_file(const char *temporary_path, const char *final_path, int force)
+{
+    unsigned int permissions = WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
+    int is_replacing = 0;
+    FILE *file;
+    if (force) {
+        /* A leftover: deleting a symbolic link deletes the link itself, not its target */
+        (void)wa_tool_remove_file(temporary_path);
+#if !defined(_WIN32)
+        is_replacing = wa_tool_get_permissions_of_replaced_file(final_path, &permissions);
+#endif
+    }
+    (void)final_path;
+    file = wa_tool_open_output_file_with_permissions(temporary_path, 0, permissions);
+#if !defined(_WIN32)
+    if (is_replacing) {
+        file = wa_tool_apply_permissions_of_replaced_file(file, temporary_path, permissions);
+    }
+#else
+    (void)is_replacing;
+#endif
+    return file;
+}
+
+int wa_tool_rename_without_replacing(const char *source_path, const char *destination_path)
+{
+#if defined(_WIN32)
+    wchar_t *wide_source_path = wa_tool_convert_path_to_wide(source_path);
+    wchar_t *wide_destination_path = wa_tool_convert_path_to_wide(destination_path);
+    BOOL is_moved = wide_source_path != NULL && wide_destination_path != NULL &&
+                    MoveFileExW(wide_source_path, wide_destination_path, MOVEFILE_WRITE_THROUGH);
+    DWORD error = is_moved ? ERROR_SUCCESS : GetLastError();
+    free(wide_source_path);
+    free(wide_destination_path);
+    if (is_moved) {
+        return 0;
+    }
+    return error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ? 1 : -1;
+#else
+    struct stat destination_status;
+#if WA_TOOL_HAS_RENAMEAT2
+    if (renameat2(AT_FDCWD, source_path, AT_FDCWD, destination_path, RENAME_NOREPLACE) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return 1;
+    }
+    if (errno != EINVAL && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP) {
+        return -1;
+    }
+#elif defined(__APPLE__)
+    if (renamex_np(source_path, destination_path, RENAME_EXCL) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return 1;
+    }
+    if (errno != EINVAL && errno != ENOTSUP && errno != EOPNOTSUPP) {
+        return -1;
+    }
+#endif
+    /* No atomic call for this file system: a hard link fails on an existing destination */
+    if (link(source_path, destination_path) == 0) {
+        (void)unlink(source_path);
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return 1;
+    }
+    if (errno != EPERM && errno != ENOTSUP && errno != EOPNOTSUPP && errno != ENOSYS) {
+        return -1;
+    }
+    /* Nor hard links: check, then rename */
+    if (lstat(destination_path, &destination_status) == 0) {
+        return 1;
+    }
+    return rename(source_path, destination_path) == 0 ? 0 : -1;
 #endif
 }
 
@@ -458,16 +573,14 @@ static int wa_tool_ends_with_ignoring_case(const char *text, size_t text_length,
     return 1;
 }
 
-char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t document_format)
+/* `basename` without a trailing typed suffix (in any letter case), followed by `suffix`; malloc()'d, NULL on
+ * failure or when nothing is left to name the file */
+static char *wa_tool_build_output_path(const char *basename, const char *suffix)
 {
-    static const char *const typed_suffixes[] = {".crypt.json", ".crypt.cbor", ".crypt"};
-    const char *suffix = wa_document_format_get_cryptainer_suffix(document_format);
+    static const char *const typed_suffixes[] = {".crypt.json", ".crypt.cbor", ".crypt", WA_FLIGHTBOX_FILE_SUFFIX};
     size_t basename_length = strlen(basename);
     size_t suffix_index;
     char *path;
-    if (suffix == NULL) {
-        return NULL;
-    }
     for (suffix_index = 0; suffix_index < sizeof(typed_suffixes) / sizeof(typed_suffixes[0]); ++suffix_index) {
         if (wa_tool_ends_with_ignoring_case(basename, basename_length, typed_suffixes[suffix_index])) {
             basename_length -= strlen(typed_suffixes[suffix_index]);
@@ -486,24 +599,45 @@ char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t d
     return path;
 }
 
+char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t document_format)
+{
+    const char *suffix = wa_document_format_get_cryptainer_suffix(document_format);
+    return suffix == NULL ? NULL : wa_tool_build_output_path(basename, suffix);
+}
+
+char *wa_tool_build_flightbox_path(const char *basename)
+{
+    return wa_tool_build_output_path(basename, WA_FLIGHTBOX_FILE_SUFFIX);
+}
+
+char *wa_tool_append_suffix(const char *path, const char *suffix)
+{
+    char *suffixed_path = (char *)malloc(strlen(path) + strlen(suffix) + 1u);
+    if (suffixed_path != NULL) {
+        strcpy(suffixed_path, path);
+        strcat(suffixed_path, suffix);
+    }
+    return suffixed_path;
+}
+
 char *wa_tool_build_payload_path(const char *cryptainer_path)
 {
-    char *path = (char *)malloc(strlen(cryptainer_path) + sizeof(WA_OFFLOADED_PAYLOAD_SUFFIX));
-    if (path != NULL) {
-        strcpy(path, cryptainer_path);
-        strcat(path, WA_OFFLOADED_PAYLOAD_SUFFIX);
-    }
-    return path;
+    return wa_tool_append_suffix(cryptainer_path, WA_OFFLOADED_PAYLOAD_SUFFIX);
+}
+
+int wa_tool_equals_ignoring_case(const char *text, const char *lowercase_word)
+{
+    size_t length = strlen(text);
+    return length == strlen(lowercase_word) && wa_tool_ends_with_ignoring_case(text, length, lowercase_word);
 }
 
 int wa_tool_parse_document_format(const char *name, wa_document_format_t *format_out)
 {
-    size_t length = strlen(name);
-    if (length == 4 && wa_tool_ends_with_ignoring_case(name, length, "json")) {
+    if (wa_tool_equals_ignoring_case(name, "json")) {
         *format_out = WA_DOCUMENT_FORMAT_JSON;
         return 1;
     }
-    if (length == 4 && wa_tool_ends_with_ignoring_case(name, length, "cbor")) {
+    if (wa_tool_equals_ignoring_case(name, "cbor")) {
         *format_out = WA_DOCUMENT_FORMAT_CBOR;
         return 1;
     }

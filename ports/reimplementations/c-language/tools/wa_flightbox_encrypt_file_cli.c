@@ -10,7 +10,11 @@
  * --force, existing output files are only replaced (by renaming) once their new versions are complete, and a
  * replaced payload file is put back if its cryptainer cannot be replaced too; output files that are one of the
  * input files are always refused. With --bundle, an existing "<cryptainer file>.payload" is refused as well, and
- * deleted with --force once the cryptainer is replaced: it would pass for the payload of the new cryptainer. */
+ * deleted with --force once the cryptainer is replaced: it would pass for the payload of the new cryptainer.
+ * With --format flightbox, the library writes a flightbox file "<basename>.flightbox" as it encrypts (WA-CBOR
+ * documents, docs/specifications/flightbox_file_format.md), into the temporary file "<flightbox file>~", created
+ * exclusively at the first write and renamed once complete, without replacing an existing file unless --force is
+ * given (CLI specification, sections 3.4 and 3.6). */
 
 #include <errno.h>
 #include <stdio.h>
@@ -35,7 +39,8 @@ typedef struct wa_cli_arguments {
     const char *profile_path;
     const char *metadata_path;   /* NULL: no metadata */
     const char *output_basename; /* NULL: the input path */
-    wa_document_format_t document_format;
+    wa_document_format_t document_format; /* WA_DOCUMENT_FORMAT_CBOR for a flightbox file */
+    int is_flightbox_file;                /* --format flightbox */
     int is_bundle;
     int is_forced;
     size_t chunk_size;
@@ -51,19 +56,26 @@ static void wa_cli_print_usage(FILE *stream)
             "Options:\n"
             "  -p, --profile FILE          device profile (WA-CBOR), required\n"
             "  -o, --output-basename NAME  basename of the output files (default: INPUT_FILE); a trailing\n"
-            "                              .crypt, .crypt.json or .crypt.cbor suffix, in any case, is stripped\n"
+            "                              .crypt, .crypt.json, .crypt.cbor or .flightbox suffix, in any case,\n"
+            "                              is stripped\n"
             "  -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)\n"
-            "  --format json|cbor          cryptainer format, also used for its key ciphertexts (default: %s)\n"
+            "  --format json|cbor|flightbox\n"
+            "                              cryptainer format, also used for its key ciphertexts (default: %s);\n"
+            "                              flightbox writes a flightbox file, <basename>.flightbox, holding a\n"
+            "                              WA-CBOR cryptainer and its payload ciphertext\n"
             "  --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded\n"
-            "                              into <cryptainer file>.payload, which must not exist with --bundle)\n"
+            "                              into <cryptainer file>.payload, which must not exist with --bundle);\n"
+            "                              no effect with --format flightbox\n"
             "  --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: %u)\n"
             "  --force                     replace existing output files, once the new ones are complete (with\n"
-            "                              --bundle, delete an existing <cryptainer file>.payload)\n"
+            "                              --bundle, delete an existing <cryptainer file>.payload; with\n"
+            "                              --format flightbox, delete a leftover <flightbox file>~)\n"
             "  -h, --help                  show this help\n"
             "\n"
-            "Formats of this build:%s%s\n",
+            "Formats of this build:%s%s%s\n",
             WA_DOCUMENT_FORMAT_JSON_ENABLED ? "json" : "cbor", (unsigned)WA_CLI_DEFAULT_CHUNK_SIZE,
-            WA_DOCUMENT_FORMAT_JSON_ENABLED ? " json" : "", WA_DOCUMENT_FORMAT_CBOR_ENABLED ? " cbor" : "");
+            WA_DOCUMENT_FORMAT_JSON_ENABLED ? " json" : "", WA_DOCUMENT_FORMAT_CBOR_ENABLED ? " cbor" : "",
+            WA_DOCUMENT_FORMAT_CBOR_ENABLED ? " flightbox" : "");
 }
 
 /* 0 on success, 1 on usage error, 2 for --help */
@@ -98,8 +110,12 @@ static int wa_cli_parse_arguments(int argument_count, char **arguments, wa_cli_a
             } else if (argument[1] == 'm' || strcmp(argument, "--metadata") == 0) {
                 parsed->metadata_path = value;
             } else if (strcmp(argument, "--format") == 0) {
-                if (!wa_tool_parse_document_format(value, &parsed->document_format)) {
-                    fprintf(stderr, "Error: unknown format %s (json or cbor)\n", value);
+                /* A flightbox file holds WA-CBOR documents */
+                parsed->is_flightbox_file = wa_tool_equals_ignoring_case(value, "flightbox");
+                if (parsed->is_flightbox_file) {
+                    parsed->document_format = WA_DOCUMENT_FORMAT_CBOR;
+                } else if (!wa_tool_parse_document_format(value, &parsed->document_format)) {
+                    fprintf(stderr, "Error: unknown format %s (json, cbor or flightbox)\n", value);
                     return 1;
                 }
             } else {
@@ -291,57 +307,41 @@ static void wa_cli_output_discard(wa_cli_output_t *output)
     output->temporary_path = NULL;
 }
 
-/* Run the encryption proper: the payload file first and the cryptainer last (also renamed in that order with
- * --force), so that a new cryptainer never refers to a missing payload. `payload_path` is where the payload file
- * of this cryptainer file goes, or would go if it were not bundled. */
-static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform_hooks_t *platform_hooks,
-                          const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
-                          wa_cli_output_t *cryptainer_output, wa_cli_output_t *payload_output_or_null,
-                          const char *payload_path)
+/* The input file, or stdin for "-" (in binary mode); NULL on failure, reported */
+static FILE *wa_cli_open_input_file(const char *input_path)
 {
-    wa_cryptainer_encryptor_options_t options;
-    wa_cryptainer_encryptor_t *encryptor = NULL;
-    wa_output_sink_t payload_sink;
-    wa_output_sink_t cryptainer_sink;
     FILE *input_file;
-    uint8_t *chunk;
-    wa_status_t status;
-    int is_stdin = strcmp(arguments->input_path, "-") == 0;
-    int exit_code = 1;
-
+    if (strcmp(input_path, "-") == 0) {
 #if defined(_WIN32)
-    if (is_stdin) {
         (void)_setmode(_fileno(stdin), _O_BINARY);
-    }
 #endif
-    input_file = is_stdin ? stdin : wa_tool_open_input_file(arguments->input_path);
-    if (input_file == NULL) {
-        fprintf(stderr, "Error: cannot open the input file %s\n", arguments->input_path);
-        return 1;
+        return stdin;
     }
-    chunk = (uint8_t *)malloc(arguments->chunk_size);
+    input_file = wa_tool_open_input_file(input_path);
+    if (input_file == NULL) {
+        fprintf(stderr, "Error: cannot open the input file %s\n", input_path);
+    }
+    return input_file;
+}
+
+static void wa_cli_close_input_file(FILE *input_file_or_null)
+{
+    if (input_file_or_null != NULL && input_file_or_null != stdin) {
+        (void)fclose(input_file_or_null);
+    }
+}
+
+/* Encrypt the input in chunks of --chunk-size bytes (no chunk for an empty input), then finalize the cryptainer; 0
+ * on failure, reported */
+static int wa_cli_encrypt_payload(const wa_cli_arguments_t *arguments, FILE *input_file,
+                                  wa_cryptainer_encryptor_t *encryptor)
+{
+    uint8_t *chunk = (uint8_t *)malloc(arguments->chunk_size);
+    wa_status_t status;
+    int is_encrypted = 0;
     if (chunk == NULL) {
         fprintf(stderr, "Error: out of memory\n");
-        goto cleanup;
-    }
-
-    if (payload_output_or_null != NULL) {
-        if (!wa_cli_output_open(payload_output_or_null, arguments->is_forced)) {
-            goto cleanup;
-        }
-        payload_sink = wa_tool_get_file_sink(payload_output_or_null->file);
-    }
-    options.platform_hooks = platform_hooks;
-    options.document_format = arguments->document_format;
-    /* The error line of a creation failure names no location (that of a metadata item is not reported) */
-    status = payload_output_or_null != NULL
-                 ? wa_cryptainer_encryptor_create_offloaded(device_profile, metadata_or_null, &options, &payload_sink,
-                                                            &encryptor, NULL, 0)
-                 : wa_cryptainer_encryptor_create_inline(device_profile, metadata_or_null, &options, &encryptor, NULL,
-                                                         0);
-    if (status != WA_STATUS_OK) {
-        wa_cli_print_status_error("cryptainer creation failed", status, NULL);
-        goto cleanup;
+        return 0;
     }
     for (;;) {
         size_t read_count = fread(chunk, 1, arguments->chunk_size, input_file);
@@ -365,6 +365,55 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
     status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     if (status != WA_STATUS_OK) {
         wa_cli_print_status_error("finalization failed", status, NULL);
+        goto cleanup;
+    }
+    is_encrypted = 1;
+
+cleanup:
+    free(chunk);
+    return is_encrypted;
+}
+
+/* Run the encryption proper: the payload file first and the cryptainer last (also renamed in that order with
+ * --force), so that a new cryptainer never refers to a missing payload. `payload_path` is where the payload file
+ * of this cryptainer file goes, or would go if it were not bundled. */
+static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform_hooks_t *platform_hooks,
+                          const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
+                          wa_cli_output_t *cryptainer_output, wa_cli_output_t *payload_output_or_null,
+                          const char *payload_path)
+{
+    wa_cryptainer_encryptor_options_t options;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
+    wa_output_sink_t payload_sink;
+    wa_output_sink_t cryptainer_sink;
+    FILE *input_file;
+    wa_status_t status;
+    int exit_code = 1;
+
+    input_file = wa_cli_open_input_file(arguments->input_path);
+    if (input_file == NULL) {
+        return 1;
+    }
+
+    if (payload_output_or_null != NULL) {
+        if (!wa_cli_output_open(payload_output_or_null, arguments->is_forced)) {
+            goto cleanup;
+        }
+        payload_sink = wa_tool_get_file_sink(payload_output_or_null->file);
+    }
+    options.platform_hooks = platform_hooks;
+    options.document_format = arguments->document_format;
+    /* The error line of a creation failure names no location (that of a metadata item is not reported) */
+    status = payload_output_or_null != NULL
+                 ? wa_cryptainer_encryptor_create_offloaded(device_profile, metadata_or_null, &options, &payload_sink,
+                                                            &encryptor, NULL, 0)
+                 : wa_cryptainer_encryptor_create_inline(device_profile, metadata_or_null, &options, &encryptor, NULL,
+                                                         0);
+    if (status != WA_STATUS_OK) {
+        wa_cli_print_status_error("cryptainer creation failed", status, NULL);
+        goto cleanup;
+    }
+    if (!wa_cli_encrypt_payload(arguments, input_file, encryptor)) {
         goto cleanup;
     }
     if (payload_output_or_null != NULL && !wa_cli_output_close(payload_output_or_null)) {
@@ -395,10 +444,145 @@ static int wa_cli_encrypt(const wa_cli_arguments_t *arguments, const wa_platform
 
 cleanup:
     wa_cryptainer_encryptor_destroy(encryptor);
-    free(chunk);
-    if (!is_stdin) {
-        (void)fclose(input_file);
+    wa_cli_close_input_file(input_file);
+    return exit_code;
+}
+
+/* The destination of a flightbox file: its temporary file, created exclusively by the first write (with --force, a
+ * leftover temporary file is deleted first), so that a creation refused by its checks creates no file */
+typedef struct wa_cli_flightbox_destination {
+    const char *temporary_path;
+    const char *final_path;
+    int is_forced;
+    FILE *file;
+    int is_created; /* the temporary file was created by this run, and is deleted unless renamed */
+} wa_cli_flightbox_destination_t;
+
+static wa_status_t wa_cli_write_to_flightbox_file(void *sink_context, const uint8_t *bytes, size_t length)
+{
+    wa_cli_flightbox_destination_t *destination = (wa_cli_flightbox_destination_t *)sink_context;
+    if (destination->file == NULL) {
+        if (destination->is_created) {
+            return WA_STATUS_SINK_WRITE_FAILURE; /* Closed already */
+        }
+        destination->file = wa_tool_create_flightbox_temporary_file(destination->temporary_path,
+                                                                    destination->final_path, destination->is_forced);
+        if (destination->file == NULL) {
+            return WA_STATUS_SINK_WRITE_FAILURE;
+        }
+        destination->is_created = 1;
     }
+    if (length == 0) {
+        return WA_STATUS_OK;
+    }
+    return fwrite(bytes, 1, length, destination->file) == length ? WA_STATUS_OK : WA_STATUS_SINK_WRITE_FAILURE;
+}
+
+/* A commit flushes the file to its storage device */
+static wa_status_t wa_cli_commit_flightbox_file(void *sink_context)
+{
+    wa_cli_flightbox_destination_t *destination = (wa_cli_flightbox_destination_t *)sink_context;
+    return destination->file != NULL && wa_tool_sync_file(destination->file) == 0 ? WA_STATUS_OK
+                                                                                    : WA_STATUS_SINK_WRITE_FAILURE;
+}
+
+/* Close the temporary file if open, and delete it if this run created it and did not rename it */
+static void wa_cli_flightbox_destination_discard(wa_cli_flightbox_destination_t *destination)
+{
+    if (destination->file != NULL) {
+        (void)fclose(destination->file);
+        destination->file = NULL;
+    }
+    if (destination->is_created) {
+        (void)wa_tool_remove_file(destination->temporary_path);
+        destination->is_created = 0;
+    }
+}
+
+/* Rename the complete temporary file to the flightbox file (CLI specification, section 3.6): without --force,
+ * never replacing a file; with --force, replacing it unless it is read-only (Windows) */
+static int wa_cli_rename_flightbox_file(wa_cli_flightbox_destination_t *destination)
+{
+    const char *final_path = destination->final_path;
+    if (destination->is_forced) {
+        if (wa_tool_file_is_read_only(final_path)) {
+            fprintf(stderr, "Error: cannot replace %s (read-only file)\n", final_path);
+            return 0;
+        }
+        if (wa_tool_replace_file(destination->temporary_path, final_path) != 0) {
+            fprintf(stderr, "Error: cannot replace %s\n", final_path);
+            return 0;
+        }
+    } else {
+        switch (wa_tool_rename_without_replacing(destination->temporary_path, final_path)) {
+        case 0:
+            break;
+        case 1:
+            fprintf(stderr, "Error: %s already exists (use --force to overwrite it)\n", final_path);
+            return 0;
+        default:
+            fprintf(stderr, "Error: cannot rename %s to %s\n", destination->temporary_path, final_path);
+            return 0;
+        }
+    }
+    destination->is_created = 0; /* Renamed: kept */
+    return 1;
+}
+
+/* Encrypt into a flightbox file, written by the library as it encrypts (CLI specification, section 3.4, steps 7 to
+ * 13); on failure, the caller discards `destination` */
+static int wa_cli_encrypt_flightbox_file(const wa_cli_arguments_t *arguments, const wa_platform_hooks_t *platform_hooks,
+                                         const wa_device_profile_t *device_profile, const wa_value_t *metadata_or_null,
+                                         wa_cli_flightbox_destination_t *destination)
+{
+    wa_cryptainer_encryptor_options_t options;
+    wa_cryptainer_encryptor_t *encryptor = NULL;
+    wa_flightbox_file_sink_t flightbox_file_sink;
+    FILE *input_file;
+    wa_status_t status;
+    int is_closed;
+    int exit_code = 1;
+
+    input_file = wa_cli_open_input_file(arguments->input_path);
+    if (input_file == NULL) {
+        return 1;
+    }
+    options.platform_hooks = platform_hooks;
+    options.document_format = WA_DOCUMENT_FORMAT_CBOR;
+    flightbox_file_sink.write = wa_cli_write_to_flightbox_file;
+    flightbox_file_sink.commit = wa_cli_commit_flightbox_file;
+    flightbox_file_sink.sink_context = destination;
+    /* Writes the label and the head, then commits them */
+    status = wa_cryptainer_encryptor_create_flightbox_file(device_profile, metadata_or_null, &options,
+                                                           &flightbox_file_sink, &encryptor, NULL, 0);
+    if (status != WA_STATUS_OK) {
+        wa_cli_print_status_error("cryptainer creation failed", status, NULL);
+        goto cleanup;
+    }
+    /* The finalization writes the tail, then commits the file */
+    if (!wa_cli_encrypt_payload(arguments, input_file, encryptor)) {
+        goto cleanup;
+    }
+    is_closed = destination->file != NULL && fclose(destination->file) == 0;
+    destination->file = NULL;
+    if (!is_closed) {
+        fprintf(stderr, "Error: cannot write %s\n", destination->temporary_path);
+        goto cleanup;
+    }
+    if (!wa_cli_rename_flightbox_file(destination)) {
+        goto cleanup;
+    }
+    /* The file is synchronized already; its creation and renaming are with its directory */
+    if (wa_tool_sync_directory_of_file(destination->final_path) != 0) {
+        fprintf(stderr, "Error: cannot synchronize the directory of %s\n", destination->final_path);
+        goto cleanup;
+    }
+    printf("%s\n", destination->final_path);
+    exit_code = 0;
+
+cleanup:
+    wa_cryptainer_encryptor_destroy(encryptor);
+    wa_cli_close_input_file(input_file);
     return exit_code;
 }
 
@@ -429,10 +613,11 @@ int main(int argument_count, char **arguments)
     wa_device_profile_t *device_profile = NULL;
     wa_value_t *metadata = NULL;
     char error_location[WA_CLI_ERROR_LOCATION_SIZE];
-    char *cryptainer_path = NULL;
-    char *payload_path = NULL;
+    char *cryptainer_path = NULL; /* or the flightbox file */
+    char *payload_path = NULL;    /* or the temporary file of the flightbox file */
     wa_cli_output_t cryptainer_output;
     wa_cli_output_t payload_output;
+    wa_cli_flightbox_destination_t flightbox_destination;
     uint8_t *file_content;
     size_t file_length = 0;
     wa_status_t status;
@@ -440,6 +625,7 @@ int main(int argument_count, char **arguments)
 
     memset(&cryptainer_output, 0, sizeof(cryptainer_output));
     memset(&payload_output, 0, sizeof(payload_output));
+    memset(&flightbox_destination, 0, sizeof(flightbox_destination));
     /* On Windows, main()'s arguments are in the ANSI code page, which cannot name every file */
     if (!wa_tool_get_utf8_arguments(&argument_count, &arguments)) {
         fprintf(stderr, "Error: cannot read the command line\n");
@@ -458,20 +644,30 @@ int main(int argument_count, char **arguments)
     wa_host_platform_hooks_initialize(&platform_hooks, NULL);
     if (!wa_document_format_is_enabled(parsed.document_format)) {
         fprintf(stderr, "Error: this build does not support the %s format\n",
-                parsed.document_format == WA_DOCUMENT_FORMAT_CBOR ? "cbor" : "json");
+                parsed.is_flightbox_file                            ? "flightbox"
+                : parsed.document_format == WA_DOCUMENT_FORMAT_CBOR ? "cbor"
+                                                                    : "json");
         return 1;
     }
 
     /* Output names, refused early (nothing is generated then) when existing, or when one of the input files. With
      * --bundle, the payload file is the one a previous offloaded cryptainer of that name would have: left there, it
-     * would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force. */
-    cryptainer_path = wa_tool_build_cryptainer_path(
-        parsed.output_basename != NULL ? parsed.output_basename : parsed.input_path, parsed.document_format);
+     * would pass for the payload of the new cryptainer, hence refused as well, and deleted with --force. A flightbox
+     * file has no payload file: its second output is its temporary file, whose leftover is an unfinished recording,
+     * refused as well, and deleted with --force. */
+    if (parsed.is_flightbox_file) {
+        cryptainer_path = wa_tool_build_flightbox_path(parsed.output_basename != NULL ? parsed.output_basename
+                                                                                      : parsed.input_path);
+    } else {
+        cryptainer_path = wa_tool_build_cryptainer_path(
+            parsed.output_basename != NULL ? parsed.output_basename : parsed.input_path, parsed.document_format);
+    }
     if (cryptainer_path == NULL) {
         fprintf(stderr, "Error: invalid output basename\n");
         goto cleanup;
     }
-    payload_path = wa_tool_build_payload_path(cryptainer_path);
+    payload_path = parsed.is_flightbox_file ? wa_tool_append_suffix(cryptainer_path, WA_TEMPORARY_FILE_SUFFIX)
+                                            : wa_tool_build_payload_path(cryptainer_path);
     if (payload_path == NULL) {
         fprintf(stderr, "Error: out of memory\n");
         goto cleanup;
@@ -517,13 +713,22 @@ int main(int argument_count, char **arguments)
         }
     }
 
-    cryptainer_output.final_path = cryptainer_path;
-    payload_output.final_path = payload_path;
-    exit_code = wa_cli_encrypt(&parsed, &platform_hooks, device_profile, metadata, &cryptainer_output,
-                               parsed.is_bundle ? NULL : &payload_output, payload_path);
+    if (parsed.is_flightbox_file) {
+        flightbox_destination.temporary_path = payload_path;
+        flightbox_destination.final_path = cryptainer_path;
+        flightbox_destination.is_forced = parsed.is_forced;
+        exit_code = wa_cli_encrypt_flightbox_file(&parsed, &platform_hooks, device_profile, metadata,
+                                                  &flightbox_destination);
+    } else {
+        cryptainer_output.final_path = cryptainer_path;
+        payload_output.final_path = payload_path;
+        exit_code = wa_cli_encrypt(&parsed, &platform_hooks, device_profile, metadata, &cryptainer_output,
+                                   parsed.is_bundle ? NULL : &payload_output, payload_path);
+    }
 
 cleanup:
     /* On failure, delete what this run created and did not move to a final path, cryptainer first */
+    wa_cli_flightbox_destination_discard(&flightbox_destination);
     wa_cli_output_discard(&cryptainer_output);
     wa_cli_output_discard(&payload_output);
     wa_value_destroy(metadata);

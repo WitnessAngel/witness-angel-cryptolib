@@ -53,6 +53,16 @@ wa_status_t wa_payload_encryption_pipeline_encrypt_chunk(wa_payload_encryption_p
 /* pipeline.finalize(): flush every node in order, write the last pending bytes, and keep the tag of each node. */
 wa_status_t wa_payload_encryption_pipeline_finalize(wa_payload_encryption_pipeline_t *pipeline);
 
+/* The number of ciphertext bytes that wa_payload_encryption_pipeline_encrypt_chunk() outputs for a chunk of
+ * `chunk_length` bytes, the output of each node being the input of the next one (section 11.1 of the flightbox file
+ * format specification). WA_STATUS_INVALID_ARGUMENT if the length overflows. */
+wa_status_t wa_payload_encryption_pipeline_get_chunk_output_length(const wa_payload_encryption_pipeline_t *pipeline,
+                                                                   size_t chunk_length, size_t *output_length_out);
+
+/* The number of ciphertext bytes that wa_payload_encryption_pipeline_finalize() outputs. */
+wa_status_t wa_payload_encryption_pipeline_get_final_output_length(const wa_payload_encryption_pipeline_t *pipeline,
+                                                                   size_t *output_length_out);
+
 /* Release the cipher contexts and wipe the scratch buffers (an empty or zeroed pipeline is accepted). */
 void wa_payload_encryption_pipeline_release(wa_payload_encryption_pipeline_t *pipeline);
 

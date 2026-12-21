@@ -23,6 +23,15 @@ typedef enum wa_document_format {
 /* Suffix of the file holding the payload ciphertext of an offloaded cryptainer: <cryptainer file name> + suffix. */
 #define WA_OFFLOADED_PAYLOAD_SUFFIX ".payload"
 
+/* Suffix of a flightbox file (a cryptainer and its payload ciphertext in one append-only CBOR sequence, written by
+ * wa_cryptainer_encryptor_create_flightbox_file()), appended to the basename of the recording: "video.mp4" gives
+ * "video.mp4.flightbox". */
+#define WA_FLIGHTBOX_FILE_SUFFIX ".flightbox"
+
+/* Suffix of a flightbox file being written: it is written as <flightbox file name> + this suffix, then renamed to its
+ * final name once its tail is committed (section 5.1 of docs/specifications/flightbox_file_format.md). */
+#define WA_TEMPORARY_FILE_SUFFIX "~"
+
 /* Lowercase cryptainer file suffix of a format: ".crypt.json" or ".crypt.cbor" (the build default being resolved
  * first), or NULL for an unknown or disabled format. Cryptainer files are named <basename> + suffix, and offloaded
  * payloads <cryptainer file name> + WA_OFFLOADED_PAYLOAD_SUFFIX. */

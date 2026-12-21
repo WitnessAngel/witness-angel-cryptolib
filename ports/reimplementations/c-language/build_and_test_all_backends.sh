@@ -138,6 +138,23 @@ for seed_name in wacbor_subprofile_decoder device_profile_loader; do
         exit 1
     fi
 done
+# The framing of flightbox files: no seed corpus (its input is a layer combination, a failing event and chunk lengths)
+target=wa_fuzz_flightbox_file_framing
+corpus_dir="$FUZZ_DIR/fuzz_corpus/$target"
+artifact_dir="$FUZZ_DIR/fuzz_artifacts/$target/"
+mkdir -p "$corpus_dir" "$artifact_dir"
+echo "Fuzzing $target for $FUZZ_SECONDS s"
+"$FUZZ_DIR/$target" -max_total_time="$FUZZ_SECONDS" -timeout=30 -rss_limit_mb=4096 -print_final_stats=1 \
+    -max_len=130 -len_control=0 -artifact_prefix="$artifact_dir" "$corpus_dir" >"$FUZZ_DIR/$target.log" 2>&1 || {
+    tail -n 60 "$FUZZ_DIR/$target.log"
+    echo "error: $target found a failure, see $artifact_dir" >&2
+    exit 1
+}
+grep -a "DONE\|stat::number_of_executed_units" "$FUZZ_DIR/$target.log"
+if [ -n "$(ls -A "$artifact_dir")" ]; then
+    echo "error: $target left artifacts in $artifact_dir" >&2
+    exit 1
+fi
 
 # CROSS-COMPILATION #
 

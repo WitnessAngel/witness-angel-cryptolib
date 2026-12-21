@@ -49,6 +49,21 @@ typedef struct wa_output_sink {
     void *sink_context;
 } wa_output_sink_t;
 
+/* Destination of a flightbox file (wa_cryptainer_encryptor_create_flightbox_file()): a sink which can also commit
+ * the bytes written so far to the storage device (fsync() for a file, the end of a page program for flash). Both
+ * callbacks are required: a destination without a meaningful commit (a RAM buffer, flash written through) gives a
+ * `commit` which returns WA_STATUS_OK without doing anything.
+ *
+ * The library requests exactly two commits: after the label and the head, before the creation returns, and after
+ * the tail, at the end of the finalization (section 11.1 of docs/specifications/flightbox_file_format.md). A
+ * destination may commit more often on its own. Any status other than WA_STATUS_OK from `commit` is a failed
+ * write: the call fails with WA_STATUS_SINK_WRITE_FAILURE, and nothing more is written to the destination. */
+typedef struct wa_flightbox_file_sink {
+    wa_status_t (*write)(void *sink_context, const uint8_t *bytes, size_t length);
+    wa_status_t (*commit)(void *sink_context);
+    void *sink_context;
+} wa_flightbox_file_sink_t;
+
 #ifdef __cplusplus
 }
 #endif

@@ -28,6 +28,11 @@
  *                                                             deterministic cryptainer (seeded random, clock T in
  *                                                             1/10000 s incremented per call); offloaded when
  *                                                             --output-payload is given; N = 0 for one chunk
+ *   encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+ *                      [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+ *                                                             the same, as a flightbox file written in memory (no
+ *                                                             commits), its random draws those of an offloaded
+ *                                                             --format cbor run
  */
 
 #include <stdio.h>
@@ -579,8 +584,10 @@ typedef struct wa_driver_encryption_arguments {
     const char *input_path;
     const char *cryptainer_path;
     const char *payload_path_or_null;
+    const char *flightbox_file_path_or_null; /* --output-flightbox: no cryptainer nor payload path then */
     const char *metadata_path_or_null;
     wa_document_format_t document_format;
+    int is_format_given;
     unsigned long long chunk_size; /* 0: one chunk */
     unsigned long long seed;
     unsigned long long time;
@@ -606,10 +613,13 @@ static int wa_driver_parse_encryption_arguments(int argument_count, char **argum
             parsed->cryptainer_path = value;
         } else if (strcmp(name, "--output-payload") == 0) {
             parsed->payload_path_or_null = value;
+        } else if (strcmp(name, "--output-flightbox") == 0) {
+            parsed->flightbox_file_path_or_null = value;
         } else if (strcmp(name, "--metadata") == 0) {
             parsed->metadata_path_or_null = value;
         } else if (strcmp(name, "--format") == 0) {
             result = wa_driver_parse_format(value, &parsed->document_format);
+            parsed->is_format_given = 1;
         } else if (strcmp(name, "--chunk-size") == 0) {
             result = wa_driver_parse_unsigned("chunk size", value, &parsed->chunk_size);
         } else if (strcmp(name, "--seed") == 0) {
@@ -625,11 +635,35 @@ static int wa_driver_parse_encryption_arguments(int argument_count, char **argum
         }
     }
     if (index != argument_count || parsed->profile_path == NULL || parsed->input_path == NULL ||
-        parsed->cryptainer_path == NULL) {
-        fprintf(stderr, "Error: --profile, --input and --output-cryptainer are required, options taking a value\n");
+        (parsed->cryptainer_path == NULL && parsed->flightbox_file_path_or_null == NULL)) {
+        fprintf(stderr, "Error: --profile, --input and --output-cryptainer (or --output-flightbox) are required, "
+                        "options taking a value\n");
         return WA_DRIVER_USAGE_ERROR;
     }
+    if (parsed->flightbox_file_path_or_null != NULL) {
+        /* A flightbox file holds its WA-CBOR cryptainer and its payload ciphertext */
+        if (parsed->cryptainer_path != NULL || parsed->payload_path_or_null != NULL) {
+            fprintf(stderr, "Error: --output-flightbox excludes --output-cryptainer and --output-payload\n");
+            return WA_DRIVER_USAGE_ERROR;
+        }
+        if (parsed->is_format_given && parsed->document_format != WA_DOCUMENT_FORMAT_CBOR) {
+            fprintf(stderr, "Error: --output-flightbox needs the cbor format\n");
+            return WA_DRIVER_USAGE_ERROR;
+        }
+        if (!wa_document_format_is_enabled(WA_DOCUMENT_FORMAT_CBOR)) {
+            fprintf(stderr, "Error: this build does not support the cbor format\n");
+            return WA_DRIVER_USAGE_ERROR;
+        }
+        parsed->document_format = WA_DOCUMENT_FORMAT_CBOR;
+    }
     return 0;
+}
+
+/* The commits of an in-memory flightbox file do nothing */
+static wa_status_t wa_driver_commit_nothing(void *sink_context)
+{
+    (void)sink_context;
+    return WA_STATUS_OK;
 }
 
 static int wa_driver_write_file(const char *path, const uint8_t *bytes, size_t length)
@@ -651,8 +685,9 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
     wa_value_t *metadata = NULL;
     wa_cryptainer_encryptor_t *encryptor = NULL;
     wa_cryptainer_encryptor_options_t options;
-    wa_test_memory_sink_t payload_sink;
+    wa_test_memory_sink_t payload_sink; /* or the flightbox file */
     wa_test_memory_sink_t cryptainer_sink;
+    wa_flightbox_file_sink_t flightbox_file_sink;
     char error_location[1024] = "";
     uint8_t *profile_bytes = NULL;
     uint8_t *metadata_bytes = NULL;
@@ -692,10 +727,18 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
         options.platform_hooks = &platform->hooks;
         options.document_format = parsed.document_format;
         /* "location" only reports profile loading errors, like the drivers of the other implementations */
-        status = parsed.payload_path_or_null != NULL
-                     ? wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
-                                                                &encryptor, NULL, 0)
-                     : wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0);
+        if (parsed.flightbox_file_path_or_null != NULL) {
+            flightbox_file_sink.write = payload_sink.sink.write;
+            flightbox_file_sink.commit = wa_driver_commit_nothing;
+            flightbox_file_sink.sink_context = payload_sink.sink.sink_context;
+            status = wa_cryptainer_encryptor_create_flightbox_file(device_profile, metadata, &options,
+                                                                   &flightbox_file_sink, &encryptor, NULL, 0);
+        } else if (parsed.payload_path_or_null != NULL) {
+            status = wa_cryptainer_encryptor_create_offloaded(device_profile, metadata, &options, &payload_sink.sink,
+                                                              &encryptor, NULL, 0);
+        } else {
+            status = wa_cryptainer_encryptor_create_inline(device_profile, metadata, &options, &encryptor, NULL, 0);
+        }
     }
     if (status == WA_STATUS_OK) {
         size_t offset = 0;
@@ -711,7 +754,7 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
     }
-    if (status == WA_STATUS_OK) {
+    if (status == WA_STATUS_OK && parsed.flightbox_file_path_or_null == NULL) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &cryptainer_sink.sink);
     }
     wa_cryptainer_encryptor_destroy(encryptor);
@@ -719,9 +762,13 @@ static int wa_driver_encrypt_cryptainer(int argument_count, char **arguments)
     wa_device_profile_destroy(device_profile);
 
     if (status == WA_STATUS_OK) {
-        if ((parsed.payload_path_or_null != NULL &&
-             !wa_driver_write_file(parsed.payload_path_or_null, payload_sink.bytes, payload_sink.length)) ||
-            !wa_driver_write_file(parsed.cryptainer_path, cryptainer_sink.bytes, cryptainer_sink.length)) {
+        int is_written =
+            parsed.flightbox_file_path_or_null != NULL
+                ? wa_driver_write_file(parsed.flightbox_file_path_or_null, payload_sink.bytes, payload_sink.length)
+                : (parsed.payload_path_or_null == NULL ||
+                   wa_driver_write_file(parsed.payload_path_or_null, payload_sink.bytes, payload_sink.length)) &&
+                      wa_driver_write_file(parsed.cryptainer_path, cryptainer_sink.bytes, cryptainer_sink.length);
+        if (!is_written) {
             fprintf(stderr, "Error: cannot write the output files\n");
             result = WA_DRIVER_FAILURE;
             goto cleanup;
@@ -779,7 +826,9 @@ static void wa_driver_print_usage(void)
             "  wrap-key json|cbor ALGO PUBLIC_KEY KEY_BYTES [METADATA_CBOR]   (RSA_OAEP: PUBLIC_KEY = MODULUS:EXPONENT)\n"
             "  load-profile PROFILE_FILE\n"
             "  encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]\n"
-            "                     [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n");
+            "                     [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n"
+            "  encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE\n"
+            "                     [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n");
 }
 
 int main(int argument_count, char **arguments)

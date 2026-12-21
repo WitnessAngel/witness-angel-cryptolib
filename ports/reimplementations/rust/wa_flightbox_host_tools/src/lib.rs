@@ -35,6 +35,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use unicode_normalization::UnicodeNormalization;
 use wa_flightbox::{
     DocumentFormat, FLIGHTBOX_FILE_SUFFIX, OFFLOADED_PAYLOAD_SUFFIX, OutputSink, PlatformHooks, RandomFailure,
     SinkError, TEMPORARY_FILE_SUFFIX,
@@ -278,6 +279,28 @@ pub fn build_temporary_file_path(flightbox_file_path: &str) -> String {
     format!("{flightbox_file_path}{TEMPORARY_FILE_SUFFIX}")
 }
 
+/// The Unicode Normalization Form C of a name (CLI specification section 2.5): e.g. "e" followed by U+0301 becomes
+/// U+00E9, so that a name has the same bytes whatever the system which typed it. NFC, not NFKC: compatibility
+/// characters such as U+FB01 are kept. The arguments of the tools are valid Unicode (others are refused), so there
+/// is no undecodable name to keep as given here.
+pub fn get_nfc_name(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_owned(); // ASCII names are in NFC
+    }
+    name.nfc().collect()
+}
+
+/// `path` with its last component (after the last `/`, or `/` or `\` on Windows) converted by [`get_nfc_name`]: the
+/// directory part designates existing directories, so it is kept as given.
+pub fn get_path_with_nfc_name(path: &str) -> String {
+    #[cfg(windows)]
+    let separator_index = path.rfind(['/', '\\']);
+    #[cfg(not(windows))]
+    let separator_index = path.rfind('/');
+    let name_start = separator_index.map_or(0, |index| index + 1);
+    format!("{}{}", &path[..name_start], get_nfc_name(&path[name_start..]))
+}
+
 /// The path of the offloaded payload file of a cryptainer file.
 pub fn build_payload_path(cryptainer_path: &str) -> String {
     format!("{cryptainer_path}{OFFLOADED_PAYLOAD_SUFFIX}")
@@ -362,6 +385,67 @@ mod tests {
             assert_eq!(build_flightbox_file_path(basename), None, "{basename}");
         }
         assert_eq!(build_temporary_file_path("clip.flightbox"), "clip.flightbox~");
+    }
+
+    /// "Caf\u{e9}" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD)
+    const NFC_CAFE: &str = "Caf\u{e9}";
+    const NFD_CAFE: &str = "Cafe\u{301}";
+
+    #[test]
+    fn names_are_converted_to_nfc() {
+        assert_eq!(get_nfc_name(NFD_CAFE), NFC_CAFE);
+        assert_eq!(get_nfc_name(NFC_CAFE), NFC_CAFE);
+        assert_eq!(get_nfc_name("recording.bin"), "recording.bin");
+        assert_eq!(get_nfc_name(""), "");
+        // Hangul conjoining jamo, and stacked marks of Vietnamese
+        assert_eq!(get_nfc_name("\u{1112}\u{1161}\u{11ab}"), "\u{d55c}");
+        assert_eq!(
+            get_nfc_name("Tie\u{302}\u{301}ng Vie\u{323}\u{302}t"),
+            "Ti\u{1ebf}ng Vi\u{1ec7}t"
+        );
+        // NFC, not NFKC
+        assert_eq!(get_nfc_name("\u{fb01}le\u{b2}"), "\u{fb01}le\u{b2}");
+    }
+
+    #[test]
+    fn only_the_last_path_component_is_converted_to_nfc() {
+        let nfd_directory = "Re\u{301}p";
+        assert_eq!(get_path_with_nfc_name(NFD_CAFE), NFC_CAFE);
+        assert_eq!(
+            get_path_with_nfc_name(&format!("{nfd_directory}/{NFD_CAFE}")),
+            format!("{nfd_directory}/{NFC_CAFE}")
+        );
+        assert_eq!(
+            get_path_with_nfc_name(&format!("/abs/{nfd_directory}/x")),
+            format!("/abs/{nfd_directory}/x")
+        );
+        assert_eq!(
+            get_path_with_nfc_name(&format!("{nfd_directory}/")),
+            format!("{nfd_directory}/")
+        );
+        let backslashed_path = format!("{nfd_directory}\\{NFD_CAFE}");
+        if cfg!(windows) {
+            assert_eq!(
+                get_path_with_nfc_name(&backslashed_path),
+                format!("{nfd_directory}\\{NFC_CAFE}")
+            );
+        } else {
+            // A backslash is part of a name outside Windows
+            assert_eq!(
+                get_path_with_nfc_name(&backslashed_path),
+                format!("R\u{e9}p\\{NFC_CAFE}")
+            );
+        }
+        // Normalized first, then the cryptainer suffix is stripped in any letter case
+        if let Some(suffix) = DocumentFormat::Cbor.cryptainer_suffix() {
+            assert_eq!(
+                build_cryptainer_path(
+                    &get_path_with_nfc_name(&format!("{NFD_CAFE}.CRYPT")),
+                    DocumentFormat::Cbor
+                ),
+                Some(format!("{NFC_CAFE}{suffix}"))
+            );
+        }
     }
 
     #[test]

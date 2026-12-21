@@ -34,8 +34,8 @@ use wa_flightbox::{
 use wa_flightbox_host_tools::{
     FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_flightbox_file_path, build_payload_path,
     build_temporary_file_path, command_line_arguments, enabled_document_format_names, file_exists, files_are_same,
-    move_file_aside, open_output_file, open_temporary_output_file, parse_document_format, read_file, replace_file,
-    sync_directory_of_file,
+    get_path_with_nfc_name, move_file_aside, open_output_file, open_temporary_output_file, parse_document_format,
+    read_file, replace_file, sync_directory_of_file,
 };
 
 const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -876,9 +876,10 @@ fn main() -> ExitCode {
         eprintln!("Error: this build does not support the {name} format");
         return ExitCode::from(EXIT_FAILURE);
     }
-    let basename = arguments.output_basename.as_deref().unwrap_or(&arguments.input_path);
+    // The name of the outputs in Unicode NFC, before the suffix handling; directories and inputs are used as given
+    let basename = get_path_with_nfc_name(arguments.output_basename.as_deref().unwrap_or(&arguments.input_path));
     let is_successful = if arguments.is_flightbox_file {
-        let Some(flightbox_file_path) = build_flightbox_file_path(basename) else {
+        let Some(flightbox_file_path) = build_flightbox_file_path(&basename) else {
             eprintln!("Error: invalid output basename");
             return ExitCode::from(EXIT_FAILURE);
         };
@@ -888,7 +889,7 @@ fn main() -> ExitCode {
         output.discard();
         is_successful
     } else {
-        let Some(cryptainer_path) = build_cryptainer_path(basename, arguments.document_format) else {
+        let Some(cryptainer_path) = build_cryptainer_path(&basename, arguments.document_format) else {
             eprintln!("Error: invalid output basename");
             return ExitCode::from(EXIT_FAILURE);
         };

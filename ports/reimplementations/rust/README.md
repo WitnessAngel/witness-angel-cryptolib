@@ -141,6 +141,10 @@ fn create_cryptainer(profile_bytes: &[u8], recording: &[u8]) -> wa_flightbox::Re
   `finalize_cryptainer()` takes the encryptor by value, and an offloaded encryptor cannot exist without its sink.
   The one remaining case is an encryptor used again after one of its calls failed: it returns
   `ErrorKind::WrongState`, and nothing more is written.
+- **File names** are the host's business: `DocumentFormat::cryptainer_suffix()` and `OFFLOADED_PAYLOAD_SUFFIX`
+  give the suffixes, and the core crate has no Unicode tables, so it uses names as given. A host should pass
+  basenames in Unicode NFC (CLI specification section 2.5), as the host tools do with the `unicode-normalization`
+  crate, a dependency of `wa_flightbox_host_tools` only.
 - **Metadata** is a `Value` tree: built with `Map::from_entries()` and `Value`'s conversions, or decoded from
   WA-CBOR with `decode_document_from_cbor()`. It must be a map without Extended JSON keyword maps (`{"$uuid":
   ...}`), within the nesting limit.
@@ -369,7 +373,8 @@ Same input, same cryptainers, same validation rules and error names. What differ
 - The test driver does not report allocator statistics (`peak_allocated_bytes`, `leaked_block_count`,
   `unwiped_secret_release_count`): measuring them needs a global allocator written with `unsafe` code, which the
   tools crate forbids. The library's own tests measure them, in a dedicated test binary.
-- The host tools take their arguments as Unicode strings: a file name that is not valid Unicode is a usage error.
+- The host tools take their arguments as Unicode strings: a file name that is not valid Unicode is a usage error
+  (the C tools use it as given). Valid ones get the same NFC output names in both.
 - One error code differs, on an input that profiles cannot contain: sealing directly to an all-zero X25519 public
   key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, where the C library with Mbed TLS gives
   `WA_STATUS_CRYPTO_BACKEND_FAILURE` (Mbed TLS refuses the key before the portable check runs). Such keys are
@@ -397,6 +402,9 @@ target/debug/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor 
 target/debug/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightbox recording.bin
 # -> recording.bin.flightbox, written as recording.bin.flightbox~ and renamed once finished
 ```
+
+The last component of the output basename (`-o`, or the input path) is converted to Unicode NFC before the suffixes
+are handled, as in the C tools; directories and the paths of the inputs are used as given.
 
 The whole matrix, on Linux or WSL: `build_and_test_all_backends.sh` (formatting and lints, both backends,
 single-format builds with a symbol check of the disabled format, Cortex-M33 and Cortex-M4 builds with their

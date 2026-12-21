@@ -4,7 +4,8 @@
 
 //! Output file handling of `wa_flightbox_encrypt_file_cli`, run as a process: with `--force`, a failure at any
 //! point keeps the existing cryptainer and payload files together; an inline cryptainer never sits next to the
-//! payload file of a previous offloaded one; no output file is created for rejected metadata.
+//! payload file of a previous offloaded one; no output file is created for rejected metadata; output names are in
+//! Unicode NFC, and arguments that are not valid Unicode are refused.
 //!
 //! A replacement failure is provoked with a directory at the path of the cryptainer file, which no file can be
 //! renamed over, and on Windows with a read-only cryptainer file too.
@@ -339,4 +340,81 @@ fn empty_input_gives_both_output_files() {
             );
         }
     }
+}
+
+/// Whether the file system of a directory keeps a decomposed (NFD) name as given, unlike HFS+ which decomposes
+/// names further and some network file systems which compose them.
+fn keeps_nfd_names(directory: &WorkDirectory, nfd_name: &str) -> bool {
+    directory.write(nfd_name, b"probe");
+    let is_kept = directory.list().iter().any(|name| name == nfd_name);
+    let _ = std::fs::remove_file(directory.file(nfd_name));
+    is_kept
+}
+
+#[test]
+fn output_names_are_in_nfc() {
+    const NFC_CAFE: &str = "Caf\u{e9}";
+    const NFD_CAFE: &str = "Cafe\u{301}";
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("nfc_names", format_name);
+        if !keeps_nfd_names(&directory, NFD_CAFE) {
+            return;
+        }
+        let input_name = format!("{NFD_CAFE}.bin");
+        directory.write(&input_name, &FIRST_RECORDING.repeat(100));
+        let format = parse_document_format(format_name).unwrap();
+        // Given with -o, the cryptainer suffix being stripped in any letter case, or derived from the input
+        for (output_arguments, basename) in [
+            (vec!["-o".to_owned(), format!("{NFD_CAFE}.CRYPT")], NFC_CAFE.to_owned()),
+            (vec![], format!("{NFC_CAFE}.bin")),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_wa_flightbox_encrypt_file_cli"))
+                .args([&input_name, "-p", PROFILE_FILENAME, "--format", format_name])
+                .args(&output_arguments)
+                .current_dir(&directory.path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", stderr_of(&output));
+            let cryptainer_name = build_cryptainer_path(&basename, format).unwrap();
+            let payload_name = build_payload_path(&cryptainer_name);
+            assert_eq!(
+                stdout_lines_of(&output),
+                [cryptainer_name.clone(), payload_name.clone()]
+            );
+            assert_eq!(
+                directory.list(),
+                sorted(&[
+                    PROFILE_FILENAME,
+                    INPUT_FILENAME,
+                    &input_name,
+                    &cryptainer_name,
+                    &payload_name
+                ])
+            );
+            std::fs::remove_file(directory.file(&cryptainer_name)).unwrap();
+            std::fs::remove_file(directory.file(&payload_name)).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn arguments_that_are_not_unicode_are_refused() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let directory = WorkDirectory::new("non_unicode_arguments", "cbor");
+    // "Caf\xe9" in Latin-1: such names are never converted, the tool refusing them before any output is created
+    let output = Command::new(env!("CARGO_BIN_EXE_wa_flightbox_encrypt_file_cli"))
+        .args([INPUT_FILENAME, "-p", PROFILE_FILENAME, "-o"])
+        .arg(OsStr::from_bytes(b"Caf\xe9"))
+        .current_dir(&directory.path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr_of(&output));
+    assert!(
+        stderr_of(&output).contains("not valid Unicode"),
+        "{}",
+        stderr_of(&output)
+    );
+    assert_eq!(directory.list(), sorted(&[PROFILE_FILENAME, INPUT_FILENAME]));
 }

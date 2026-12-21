@@ -29,9 +29,9 @@
 
 ## 5. Rust host tools
 
-- [ ] 5.1 Add the `unicode-normalization` crate to `wa_flightbox_host_tools/Cargo.toml` (not to `wa_flightbox`), update `deny.toml` if its license list requires it, and normalize the output basename to NFC when it is valid UTF-8 (design D4). Verify with `cargo test` in `ports/reimplementations/rust` (host tool tests for NFD, NFC, and a non-UTF-8 `OsStr` on Unix), `cargo deny check`, and `cargo tree -p wa_flightbox` showing no `unicode-normalization`.
-- [ ] 5.2 Build the host tools for wasm32-wasip1 and verify that the TypeScript `.mjs` launcher creates an NFC name from an NFD basename.
-- [ ] 5.3 Document in the Rust README that the core crate uses names as given.
+- [x] 5.1 Add the `unicode-normalization` crate to `wa_flightbox_host_tools/Cargo.toml` (not to `wa_flightbox`), update `deny.toml` if its license list requires it, and normalize the output basename to NFC when it is valid UTF-8 (design D4). Verify with `cargo test` in `ports/reimplementations/rust` (host tool tests for NFD, NFC, and a non-UTF-8 `OsStr` on Unix), `cargo deny check`, and `cargo tree -p wa_flightbox` showing no `unicode-normalization`.
+- [x] 5.2 Build the host tools for wasm32-wasip1 and verify that the TypeScript `.mjs` launcher creates an NFC name from an NFD basename.
+- [x] 5.3 Document in the Rust README that the core crate uses names as given.
 
 ## 6. Go host tools
 

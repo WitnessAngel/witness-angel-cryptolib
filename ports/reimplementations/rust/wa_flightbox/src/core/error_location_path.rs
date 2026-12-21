@@ -17,8 +17,6 @@ use core::fmt::Write;
 
 use crate::error::{Error, ErrorKind};
 
-const UPPERCASE_HEXADECIMAL_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-
 /// Whether a byte of a map key is written as is in a location.
 fn is_plain_location_key_byte(byte: u8) -> bool {
     byte > 0x20 && byte < 0x7F && byte != b'.' && byte != b'[' && byte != b']' && byte != b'\\'
@@ -47,11 +45,8 @@ impl ErrorLocationPath {
             if is_plain_location_key_byte(byte) {
                 self.text.push(char::from(byte));
             } else {
-                self.text.push_str("\\x");
-                self.text
-                    .push(char::from(UPPERCASE_HEXADECIMAL_DIGITS[usize::from(byte >> 4)]));
-                self.text
-                    .push(char::from(UPPERCASE_HEXADECIMAL_DIGITS[usize::from(byte & 0x0F)]));
+                // Writing to a String does not fail
+                let _ = write!(self.text, "\\x{byte:02X}");
             }
         }
         previous_length

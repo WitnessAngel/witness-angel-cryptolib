@@ -135,6 +135,53 @@ Development
   - New `write_flightbox_file_to_stream()` and `copy_flightbox_file_ciphertext()` functions, writing a flightbox file
     into an open stream, and copying the ciphertext of a flightbox file into one
   - Tools built on older versions don't list `.flightbox` files, and can't read them (unpack them for these tools)
+* Flightbox files are written by every flightbox port but MicroPython (OpenSpec change
+  `generalize-flightbox-file-format`, section 11 of `docs/specifications/flightbox_file_format.md`): an encryptor
+  created for a flightbox file writes the label and the head, then commits its destination, at creation; at most one
+  chunk item per chunk call; and the last chunk item and the tail, then commits again, at finalization. Its documents
+  are WA-CBOR, its random draws are those of an offloaded WA-CBOR encryptor, so that the tail is the `.crypt.cbor` file
+  and the chunks hold the `.payload` file of the same draws, and every port writes the same bytes. File helpers and
+  command-line tools write `<name>.flightbox~`, created exclusively, then rename it without replacement once finished.
+  New calls and options:
+  - C: `wa_cryptainer_encryptor_create_flightbox_file()` over a `wa_flightbox_file_sink_t` (a sink with a required
+    `commit` callback), `wa_cryptainer_encryptor_is_flightbox_file()`, `WA_FLIGHTBOX_FILE_SUFFIX` and
+    `WA_TEMPORARY_FILE_SUFFIX`
+  - Rust: `CryptainerEncryptor::create_flightbox_file()` over a `CommittingSink` (an `OutputSink` with `commit()`;
+    `Vec<u8>` commits nothing), `is_flightbox_file()`, `encrypt_chunk_in_pieces()` with `ChunkPieces`,
+    `FLIGHTBOX_FILE_SUFFIX` and `TEMPORARY_FILE_SUFFIX`
+  - Go: `NewFlightboxFileEncryptor()` over a `FlightboxFileDestination` (an `io.Writer` with `Sync()`),
+    `Encryptor.IsFlightboxFile()`, `FlightboxFileName()`, `FlightboxFileSuffix` and `TemporaryFileSuffix`;
+    **BREAKING** (unpublished): `EncryptToFiles()` takes a `CryptainerLayout` (`InlineLayout`, `OffloadedLayout`,
+    `FlightboxFileLayout`) instead of the `offloaded` boolean
+  - TypeScript: `CryptainerEncryptor.createFlightboxFile()`, whose `flightboxFileHead` and `remainingFileBytes` give
+    the bytes that the caller writes and commits, chunk calls returning chunk items; `isFlightboxFile`,
+    `flightboxFileName()`, `FLIGHTBOX_FILE_SUFFIX` and `TEMPORARY_FILE_SUFFIX`; the Web Streams adapter gives the
+    whole file and commits nothing; **BREAKING** (unpublished): `encryptToFiles()` (`./node`) takes `layout`
+    (`"inline"`, `"offloaded"` or `"flightboxFile"`, committing with `FileHandle.sync()`), and refuses the former
+    `offloaded` parameter
+  - Java: `CryptainerEncryptor.createFlightboxFile()` over a `FlightboxFileOutput` (`write()` and `commit()`, with
+    `FlightboxFileOutput.of(FileChannel)` and `of(FileOutputStream)`), `isFlightboxFile()`,
+    `CryptainerFiles.flightboxFileName()`, `FLIGHTBOX_FILE_SUFFIX` and `TEMPORARY_FILE_SUFFIX`; **BREAKING**
+    (unpublished): `CryptainerFiles.encryptToFiles()` takes a `CryptainerLayout` (`INLINE`, `OFFLOADED`,
+    `FLIGHTBOX_FILE`) instead of the `offloaded` boolean
+  - Swift: `CryptainerEncryptor(flightboxFile:metadata:options:fileHandle:)`, committed with `synchronize()`, and
+    `CryptainerEncryptor(flightboxFile:metadata:options:write:commit:)`, `isFlightboxFile`,
+    `CryptainerFiles.flightboxFileName(basename:)`, `flightboxFileSuffix` and `temporaryFileSuffix`; **BREAKING**
+    (unpublished): `CryptainerFiles.encryptToFiles()` takes `layout:` (`.inline`, `.offloaded`, `.flightboxFile`)
+    instead of `offloaded:`
+  - the native library of the Java and Swift bindings: `wa_ffi_encryptor_create_flightbox_file()`, which lends the
+    label and the head, the chunk calls and the finalization giving chunk items and the remaining file bytes (the
+    caller commits after the head and after them), `wa_ffi_flightbox_file_suffix()` and
+    `wa_ffi_temporary_file_suffix()`, and the JNI natives `createFlightboxFileEncryptor` and `flightboxFileHead`;
+    the document format passed must be WA-CBOR
+  - command-line tools: `--format flightbox` in `wa_flightbox_encrypt_file_cli` (C, Rust, Go, Java, Swift), which
+    refuses an existing `<name>.flightbox` or a leftover `<name>.flightbox~` without `--force`; `--output-flightbox`
+    in the test drivers (`wa_flightbox_test_driver`), with the `cbor` format only
+  - checks: `ports/reimplementations/c-language/tests/interop/test_flightbox_file_interop.py` compares the
+    flightbox files of every build byte for byte, checks that each one is the offloaded cryptainer framed, its
+    writer rules (output names, leftover and existing files, no temporary file left on failure), and that
+    wacryptolib reads, decrypts and loads every cut of them; 21 flightbox golden parity cases replayed by every
+    binding; the `flightbox_file_chunks` fuzz target in Rust and the `wa_fuzz_flightbox_file_framing` fuzz target in C
 * A shared secret has at most 30 shards (`MAX_SHARED_SECRET_SHARD_COUNT`): cryptoconfs and cryptainers with more shards
   in any `[SHARED_SECRET]` layer, at any nesting depth, are rejected by validation (python-schema, and `maxItems` in the
   JSON schema exports), the flightbox core checks it before any random draw, and `split_secret_into_shards()` refuses it

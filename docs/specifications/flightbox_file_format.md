@@ -1,6 +1,9 @@
 # Flightbox file format: specification
 
-Status: normative specification of flightbox files, written 2026-12-18.
+Status: normative specification of flightbox files, written 2026-12-18. Section 11, the profile of the writers of
+the ports (C, Rust and Go libraries, and the TypeScript, Java and Swift bindings over the Rust library), was written
+2026-12-21 by the OpenSpec change `generalize-flightbox-file-format`, before these writers: until they are
+implemented, wacryptolib is the only writer.
 
 A flightbox file (`<basename>.flightbox`) is a single append-only file which holds a cryptainer and its payload
 ciphertext. It is the third layout of a cryptainer on disk, next to the document file with its offloaded payload file
@@ -16,6 +19,11 @@ Sources of truth (in this repository):
 |---|---|
 | Reader, one-call writer, consistency check | `src/wacryptolib/cryptainer/_flightbox_file.py` |
 | Streamed writer | `src/wacryptolib/cryptainer/_encryption_pipeline.py` |
+| Writer of the C library (section 11) | `wa_cryptainer_encryptor_create_flightbox_file()` in `ports/reimplementations/c-language/` |
+| Writer of the Rust library, also used by the TypeScript, Java and Swift bindings (section 11) | `CryptainerEncryptor::create_flightbox_file()` in `ports/reimplementations/rust/wa_flightbox/` |
+| Writer of the Go library (section 11) | `NewFlightboxFileEncryptor()` in `ports/reimplementations/go/flightbox/` |
+| Commit points and file helpers of the bindings (sections 11.2 and 11.3) | `ports/bindings/typescript/`, `ports/bindings/java/`, `ports/bindings/swift/` |
+| Conformance checks of the writers of the ports (section 11.4) | `ports/reimplementations/c-language/tests/interop/` |
 | Well-formedness scan | `_scan_well_formed_item()` in `src/wacryptolib/utilities/wacbor.py` |
 | Document format of the cryptainers | `docs/specifications/wa_cbor_document_format.md` (WA-CBOR) |
 | Tests of the test vectors of section 12 | `tests/test_wacryptolib_flightbox_file.py` |
@@ -119,6 +127,12 @@ keep a recovery copy, and deleted otherwise. A failure before the commit of the 
 which then holds no loadable cryptainer.
 
 The head SHOULD be encoded before the file is created, so that a cryptainer which cannot be encoded creates no file.
+
+These rules apply to the writer as a whole, which may be split in layers. When the encryptor is a library without
+file access (as the C library and the `no_std` Rust library), it requests the two commits of steps 1 and 3 from its
+destination, and the naming rules of this section (the `~` name, the creation of the file, the rename, the deletion
+of the temporary file) apply to the layer which owns the file: a file helper of the library, or a host tool (section
+11.3).
 
 ### 5.2 Writing in one call
 
@@ -298,20 +312,150 @@ The label tag is the version of the layout. This specification defines the only 
 readers MUST NOT skip unknown items, and any later layout takes a new tag. The documents themselves follow the
 evolution of the cryptainer format, as `.crypt.cbor` files do.
 
-## 11. Writers in other implementations
+## 11. Writers of the ports
 
-wacryptolib (CPython) is the only implementation writing flightbox files for now; the other implementations of the
-flightbox encryptor (listed in `ports/README.md`) will get a writer in later changes. To stream a flightbox
-file, an encryptor of another implementation MUST expose, or let its caller obtain:
+wacryptolib (CPython) is the reference writer. The flightbox encryptor libraries of the ports (C, Rust and Go,
+listed in `ports/README.md`) write flightbox files too, and the TypeScript, Java and Swift bindings do it through the
+Rust library. These writers only encrypt: wacryptolib reads their files. This section is their profile, on top of
+sections 3 to 5.1. Their calls are named in the cross-language API table of the encryptor specification
+(`docs/flightbox_specifications/flightbox_encryptor_specification.md`), and their host tools in the command-line
+specification (`docs/flightbox_specifications/flightbox_cli_specification.md`). The MicroPython port, which only
+implements step 1 of the encryptor, has no ciphertext to stream and no writer.
 
-- the `STARTED` cryptainer document, encoded in deterministic WA-CBOR, before any ciphertext is produced (it holds the
-  wrapped keys, which must be on the storage device before the first chunk);
-- each piece of ciphertext as it is produced, so that it is written as one chunk;
-- the `FINISHED` cryptainer document, encoded in deterministic WA-CBOR, at finalization.
+In every writer, the head MUST equal the `STARTED` document which section 5.2 derives from the tail (resetting its
+late fields), so that the consistency check of section 8 gives no finding.
 
-The writer then applies section 5.1: label, head and commit; chunks; tail, commit and rename. The head MUST equal the
-`STARTED` document which section 5.2 derives from the tail (resetting its late fields), so that the consistency check
-of section 8 gives no finding. A writer MAY implement neither reading, nor the one-call writing, nor amendments.
+### 11.1 The library writer
+
+The writer lives in the encryptor library, not in its callers: a caller never frames a chunk nor encodes a document
+itself.
+
+**Creation.** Each library has a third creation call, next to the inline and the offloaded ones: the flightbox file
+creation (`create_flightbox_file` in the casing of each language). It takes the same device profile, metadata and
+options as the other two, and a committing destination instead of a payload sink. It MUST, in this order:
+
+1. run every check of the offloaded creation (profile, metadata, options), plus those of this section (document
+   format, document sizes);
+2. draw its randomness and build the `STARTED` cryptainer exactly as an offloaded WA-CBOR encryptor does, in the same
+   order of random draws (section 6.8 of the encryptor specification), with no extra draw;
+3. write the label and the head to the destination, then request a commit.
+
+A creation which fails at step 1 or 2 writes nothing; one which fails at step 3 (a failed write or commit) returns
+no encryptor. No ciphertext is accepted before the creation has returned.
+
+**Committing destination.** The destination has two operations: write bytes, and commit them to the storage device.
+The library requests a commit exactly twice: at the end of the creation, after the label and the head, and at the end
+of the finalization, after the tail. A failed commit is a failed write. A destination MAY commit more often on its
+own, which does not change the bytes. A destination without a meaningful commit (a RAM-backed test, flash written
+through) gives a commit operation which does nothing, explicitly.
+
+**Chunks.** Each call encrypting a payload chunk writes at most one chunk, holding all the ciphertext this call
+produces; the finalization writes at most one chunk too, before the tail. A call which produces no ciphertext writes
+no chunk. The bytes of the file thus depend on the sequence of calls, not on the internal buffers of a build. The
+writer MUST write the chunk header first, in its shortest form, and so MUST know the length of the output before
+encrypting. It computes it through the payload cipher layers, the output of each layer being the input of the next:
+
+- a stream layer (`CHACHA20_POLY1305`, `AES_EAX`) outputs as many bytes as it receives, at each call and at
+  finalization;
+- an `AES_CBC` layer holding `r` pending bytes (`r` < 16) outputs `floor((r + n) / 16) * 16` bytes for `n` bytes
+  received; at finalization, it outputs `(floor((r + n) / 16) + 1) * 16` bytes for the `n` bytes that the layer
+  before it outputs at finalization (PKCS#7 padding).
+
+The writer then streams the output of the layers to the destination, without a buffer of the chunk size, and MUST
+check, in release builds too, that the bytes written equal the length announced. A mismatch is an internal failure.
+
+**Document sizes.** Before writing anything, the creation MUST check that the head and the tail fit in 16 MiB
+(section 3). The tail is the head with its late fields set (section 7). Since the writers of the ports write no
+signatures, the tail size is the head size, plus 1 byte for the state (`STARTED` to `FINISHED`), plus, for each payload
+cipher layer, 0 bytes when its `payload_macs` becomes the empty map (`F6` to `A0`), or 21 bytes when it becomes a map
+holding a 16-byte `tag`. A document over the limit fails the creation with the invalid profile status
+(`INVALID_PROFILE`).
+
+**Document format.** The documents are WA-CBOR, with WA-CBOR key ciphertexts (`key_ciphertext_format` `cbor`). The
+document format option of the creation accepts the default of the build, or WA-CBOR; an explicit Extended JSON is an
+invalid argument. A build without WA-CBOR refuses the creation with the unsupported feature status, before any random
+draw.
+
+**Equivalence with the offloaded layout.** Given the same randomness, the profile, the metadata and the sequence of
+chunks:
+
+- the tail is, byte for byte, the `.crypt.cbor` document of an offloaded WA-CBOR encryptor;
+- the contents of the chunks, concatenated, are its `.payload` bytes;
+- the head is the reset of the tail (section 7), since the late fields of a port's `STARTED` cryptainer already have
+  their reset values;
+- two builds of any port, and the bindings, give the same file.
+
+**Interrupted recordings.** Whenever a call has returned, before the finalization, the bytes written form a loadable
+file: the label, the head and complete chunks, which wacryptolib loads as a `STARTED` cryptainer without any finding,
+its ciphertext being a prefix of the offloaded payload ciphertext.
+
+**Failures.** After any failure (a failed write or commit, a failed chunk call, an internal failure), the encryptor
+is in its failed state: it writes nothing more, in particular no tail, and every later call fails with the wrong state
+status (`WRONG_STATE`). Abandoning an encryptor writes nothing either. A destination which failed holds a prefix of the
+file, possibly cut inside an item, which readers handle (sections 6.5 and 6.8).
+
+### 11.2 The bindings
+
+The native layer of a binding (the WebAssembly module, the native library of the Java and Swift bindings) creates
+the Rust encryptor over an in-memory destination whose commit does nothing, and returns the bytes written by each
+call: the creation gives the label and the head, each chunk call gives at most one chunk, and the finalization gives
+the last chunk and the tail, plus the tail alone as the finished cryptainer document.
+
+The language layer does the commits. The Java and Swift encryptors write the bytes of the creation to their
+committing destination and commit them before returning, and do the same with the bytes of the finalization. The
+TypeScript encryptor gives these bytes to its caller, whose two commit points its documentation states. An adapter
+which cannot commit (the Web Streams adapter: browsers have no `fsync()` outside the synchronous access handles of
+the origin private file system) says so in its documentation.
+
+### 11.3 The file layer
+
+A layer which owns the file (a file helper such as `encryptToFiles`, or a host tool) applies the naming rules of
+section 5.1:
+
+- it writes `<final>~`, created exclusively (the creation fails when a file of that name exists), at the first write
+  only, so that a creation failing its checks creates no file;
+- it commits the file (`fsync()` or its equivalent) when the library requests it;
+- after the finalization, it renames `<final>~` to `<final>`, then commits the directory (POSIX systems);
+- on any failure, it deletes `<final>~`: the ports keep no recovery copy.
+
+A file helper never replaces a file. Its rename fails when `<final>` exists: `renameat2()` with `RENAME_NOREPLACE` on
+Linux, `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
+`MOVEFILE_REPLACE_EXISTING` on Windows, and elsewhere `link()` then `unlink()`. Where none of them is available (a
+file system without hard links), it checks that `<final>` does not exist, then renames, and documents the remaining
+race.
+
+A host tool behaves as a file helper, `<final>` and `<final>~` both counting as existing outputs, unless it is given
+`--force`. It then deletes a leftover `<final>~` (a symbolic link is removed, not followed), creates `<final>~`
+exclusively, gives it the permissions of the regular file it replaces (POSIX systems; a symbolic link is not followed),
+refuses a read-only `<final>` (Windows), and renames over `<final>`. The `~` name is kept, rather than other temporary
+names, since it is the name under which wacryptolib lists an unfinished recording.
+
+### 11.4 Conformance checks
+
+The interoperability suite (`ports/reimplementations/c-language/tests/interop/`) checks every build which has WA-CBOR,
+through the `--output-flightbox` option of its test driver and the `--format flightbox` option of its command-line
+tool:
+
+1. byte parity of the flightbox files of every pair of builds, for each profile of the corpus, with several chunk
+   sizes, 1 and sizes which are not multiples of 16 included;
+2. for each build, the equivalence with the offloaded layout (section 11.1): the tail equals the offloaded WA-CBOR
+   cryptainer of the same seed, the chunks hold its payload, and the numbers of random draws are equal;
+3. wacryptolib's reader loads each file as `FINISHED`, without any finding, the head equals the reset tail, and
+   decryption gives the payload back;
+4. each file cut at every item boundary before the tail, saved as `<name>.flightbox~`, loads as `STARTED`, without any
+   finding, with a prefix of the ciphertext;
+5. the rules of section 11.3 for the command-line tools: output names, a leftover `~` file, an existing final file
+   with and without `--force`, no `~` file left by a failure, and the refusal of builds without WA-CBOR.
+
+The bindings replay golden parity cases of flightbox files (`ports/bindings/golden_parity_cases/`), generated by the
+Rust test driver. The commit points cannot be seen from outside a process: each port checks them in its own tests,
+with destinations recording the order of writes and commits, and failing at each point.
+
+### 11.5 Not required in the ports
+
+The writers of the ports MAY implement neither reading nor the consistency check, nor the writing in one call
+(section 5.2), nor amendments. They keep no recovery copy, and do not recover `~` files, which wacryptolib does. They
+request no commit other than the two of section 11.1, and write no Extended JSON document.
 
 ## 12. Test vectors
 

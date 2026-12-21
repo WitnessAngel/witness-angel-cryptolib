@@ -2,7 +2,9 @@
 
 Status: draft of the command-line protocol shared by the host tools of the flightbox ports, written 2026-12-20. It is
 taken from the C tools, which are the reference, and from the tools of the other ports. The differences between ports are
-listed in section 7 (informative) and the open decisions in section 8.
+listed in section 7 (informative) and the open decisions in section 8. The flightbox file output (`--format
+flightbox`, `--output-flightbox`) was specified on 2026-12-21 by the OpenSpec change `generalize-flightbox-file-format`,
+before the tools implement it.
 
 Every port that has a native or WebAssembly build for a host computer ships two command-line tools:
 
@@ -38,6 +40,7 @@ Sources of truth (in this repository):
 | Go tools | `ports/reimplementations/go/cmd/wa_flightbox_encrypt_file_cli/`, `cmd/wa_flightbox_test_driver/`, `internal/hosttools/` |
 | Java tools (over the native Rust library) | `ports/bindings/java/flightbox-host-tools/` |
 | Swift tools (over the native Rust library, macOS and Linux) | `ports/bindings/swift/host_tools/` (`Sources/FlightboxHostTools/`) |
+| Flightbox files (`--format flightbox`, `--output-flightbox`) | `docs/specifications/flightbox_file_format.md`, sections 5.1 and 11; OpenSpec change `generalize-flightbox-file-format` |
 | Node.js launchers of the `wasm32-wasip1` Rust tools | `ports/bindings/typescript/interop/` (`wasi_launcher.mjs`, `*.mjs`) |
 | Interoperability suite | `ports/reimplementations/c-language/tests/interop/` (`c_flightbox_interop_support.py`, `test_c_flightbox_cli_files.py`, `test_c_flightbox_rejections.py`) |
 | Requirements of each port | `openspec/specs/c-flightbox-encryptor/spec.md` ("Host command-line tool"), `openspec/specs/rust-flightbox-encryptor/spec.md` and `openspec/specs/go-flightbox-encryptor/spec.md` ("Host command-line tools"), the Java spec of the change `add-java-swift-flightbox-bindings` ("Java host tools in the interop suite"), the Swift spec of the change `add-swift-flightbox-cli` ("Swift file encryption tool" and the following requirements) |
@@ -172,13 +175,15 @@ the operating system and the system clock.
 | `-p`, `--profile` | file, or `-` | required | device profile, a WA-CBOR document (device profile specification) |
 | `-o`, `--output-basename` | name | `INPUT_FILE` | basename of the output files (section 3.3); required when `INPUT_FILE` is `-` |
 | `-m`, `--metadata` | file, or `-` | none | cryptainer metadata, a WA-CBOR document holding a map (encryptor specification, section 5.4) |
-| `--format` | `json` or `cbor`, in any letter case | `json` when the build has Extended JSON, else `cbor` | document format of the cryptainer, also used as the key ciphertext format `F` of its layers |
-| `--bundle` | | off | embed the payload ciphertext in the cryptainer, instead of offloading it into `<cryptainer file>.payload` |
+| `--format` | `json`, `cbor` or `flightbox`, in any letter case | `json` when the build has Extended JSON, else `cbor` | document format of the cryptainer, also used as the key ciphertext format `F` of its layers; `flightbox` writes a flightbox file, whose documents are WA-CBOR (`docs/specifications/flightbox_file_format.md`) |
+| `--bundle` | | off | embed the payload ciphertext in the cryptainer, instead of offloading it into `<cryptainer file>.payload`; no effect with `--format flightbox` (section 3.7) |
 | `--chunk-size` | decimal number of bytes, 1 to 1073741824 (1 GiB) | 1048576 | bytes read from the input and given to the encryptor at a time |
 | `--force` | | off | replace existing output files, once the new ones are complete (section 3.6) |
 | `-h`, `--help` | | | print the usage on stdout and exit 0 |
 
-The usage text ends with a line `Formats of this build: json cbor` listing the formats of the build.
+The usage text ends with a line `Formats of this build: json cbor flightbox` listing the formats of the build. A build
+has the `flightbox` format exactly when it has the `cbor` one: `flightbox` is not a document format, and `build-info`
+does not list it (section 4.4).
 
 ### 3.2 Argument parsing
 
@@ -201,13 +206,13 @@ Then, once every argument is read (the last two rules excepted, checked in step 
 - `-o` is required when `INPUT_FILE` is `-`;
 - `--chunk-size` MUST be made of ASCII digits only (leading zeros allowed, `007` is 7): a sign, white space, a hex
   prefix, an empty value, zero, and values above 1 GiB (also beyond 64 bits) are refused;
-- `--format` MUST be `json` or `cbor`.
+- `--format` MUST be `json`, `cbor` or `flightbox`.
 
 Each violation is a usage error (exit 2), with one of these lines before the usage:
 
 ```
 Error: option <option> needs a value
-Error: unknown format <value> (json or cbor)
+Error: unknown format <value> (json, cbor or flightbox)
 Error: invalid chunk size <value>
 Error: unknown option <argument>
 Error: unexpected argument <argument>
@@ -217,24 +222,30 @@ Error: an output basename (-o) is required when the input is stdin
 ```
 
 A format that the build does not have is not a usage error: it gives
-`Error: this build does not support the <json|cbor> format` and exit 1.
+`Error: this build does not support the <json|cbor|flightbox> format` and exit 1, before anything is read (for
+`flightbox`: `Error: this build does not support the flightbox format`, in builds without WA-CBOR).
 
 ### 3.3 Output names
 
 The output names follow those of `flightbox encrypt` (OpenSpec capability `cryptainer-file-naming`):
 
 1. The basename is the `-o` value, or else `INPUT_FILE`.
-2. A trailing `.crypt.json`, `.crypt.cbor` or `.crypt`, in any letter case, is removed, once. Only ASCII letters are
-   folded.
+2. A trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any letter case, is removed, once, whatever
+   the format. Only ASCII letters are folded.
 3. If nothing is left, or what is left ends with `/` or `\`, the tool fails with `Error: invalid output basename`
    (exit 1).
-4. The **cryptainer file** is what is left followed by the lowercase suffix of the format: `.crypt.json` or
-   `.crypt.cbor`.
+4. The **cryptainer file** is what is left followed by the lowercase suffix of the format: `.crypt.json`,
+   `.crypt.cbor`, or `.flightbox` for the flightbox file.
 5. The **payload file** is the cryptainer file followed by `.payload`. It is written unless `--bundle` is given, but
-   its name is used in both cases (sections 3.5 and 3.7).
+   its name is used in both cases (sections 3.5 and 3.7). With `--format flightbox`, there is no payload file, and its
+   name is not used.
+6. With `--format flightbox`, the **temporary file** is the flightbox file followed by `~`. The file is written under
+   this name, then renamed (section 3.6).
 
 Examples: `recording.bin` with `cbor` gives `recording.bin.crypt.cbor` and `recording.bin.crypt.cbor.payload`;
-`-o Clip.CRYPT` with `cbor` gives `Clip.crypt.cbor`; `-o clip.crypt.json` with `cbor` gives `clip.crypt.cbor`.
+`-o Clip.CRYPT` with `cbor` gives `Clip.crypt.cbor`; `-o clip.crypt.json` with `cbor` gives `clip.crypt.cbor`;
+`recording.bin` with `flightbox` gives `recording.bin.flightbox`, written as `recording.bin.flightbox~`;
+`-o Clip.FLIGHTBOX` with `flightbox` gives `Clip.flightbox`; `-o clip.flightbox` with `cbor` gives `clip.crypt.cbor`.
 
 The rest of the basename is kept as typed, directories included. Paths are relative to the current directory.
 
@@ -271,6 +282,30 @@ before step 7 is allowed. A tool runs these steps in order, and stops at the fir
 The payload file is always written, and committed, before the cryptainer file, so that a cryptainer never refers to a
 missing payload file.
 
+**With `--format flightbox`**, the library writes the file as it encrypts (`docs/specifications/flightbox_file_format.md`,
+section 11), and the steps become:
+
+1. to 6. As above, with the flightbox file and the temporary file as outputs: step 3 checks the flightbox file, then
+   the temporary file; step 4 refuses an existing flightbox file, then an existing temporary file.
+7. Open the input file, and create the encryptor (context `cryptainer creation failed`). The creation writes the label
+   and the head, then asks for a commit. The temporary file is only created by this first write: with `--force`, a
+   leftover temporary file is deleted (a symbolic link is removed, not followed), then the temporary file is created
+   exclusively, as without `--force`. So a creation which fails its checks neither creates nor deletes any file. Each commit
+   asked by the library is a flush of the file to its storage device; a failure to create, write or flush the file is
+   reported by the library as `WA_STATUS_SINK_WRITE_FAILURE`, in the context of the step.
+8. Read the input in chunks of `--chunk-size` bytes until its end, giving each non-empty chunk to the encryptor
+   (context `payload encryption failed`), which writes at most one chunk of the file per call.
+9. Finalize the encryptor (context `finalization failed`), which writes the last chunk and the tail, then asks for a
+   commit.
+10. Close the temporary file. A failure gives `Error: cannot write <temporary file>`.
+11. Rename the temporary file to the flightbox file (section 3.6).
+12. Flush the directory of the flightbox file (POSIX systems, section 3.6, step 7).
+13. Print the path of the flightbox file (section 3.8) and exit with 0.
+
+On any failure from step 7 on, the temporary file, when it was created, is closed and deleted, and an existing
+flightbox file is left as it was. A failure of step 12 comes after the rename, and keeps the flightbox file. The tool
+keeps no recovery copy: Python's `flightbox` CLI is the tool that keeps and reads unfinished recordings.
+
 ### 3.5 Existing outputs and inputs
 
 **Outputs being inputs.** An output path (the cryptainer file, or the payload file even with `--bundle`) that names
@@ -297,6 +332,11 @@ overwritten: `Error: cannot create <path> (existing file?)`.
 Existence is that of the target of a symbolic link, every port following links: a link to nothing is not an existing
 output, so the run reads and encrypts, then fails at the exclusive creation with the line above. With `--force
 --bundle`, such a link at the payload path is neither moved aside nor deleted.
+
+**Flightbox outputs.** With `--format flightbox`, the outputs are the flightbox file and its temporary file: both are
+checked against the input files, and, without `--force`, both are refused when they exist, with the message above. An
+existing temporary file is the leftover of an unfinished recording, which wacryptolib lists and can still decrypt; it
+is only deleted with `--force`. The temporary file is created exclusively, with or without `--force`.
 
 ### 3.6 Replacing outputs (`--force`)
 
@@ -345,6 +385,23 @@ after the commit, and leaves the new outputs in place.
 
 Without `--force`, the outputs are written at their final paths directly, and step 7 applies too.
 
+**Flightbox files.** With `--format flightbox`, there is a single output, written under its temporary name with or
+without `--force` (section 3.4), and none of the `.tmp-NNN` and `.old-NNN` names above is used: the rename of the
+temporary file is the commit, and needs no rollback.
+
+- **Without `--force`**, the rename MUST NOT replace a file: it is done with `renameat2()` and `RENAME_NOREPLACE` on
+  Linux, `renamex_np()` and `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
+  `MOVEFILE_REPLACE_EXISTING` on Windows, or else `link()` then `unlink()`. Where none of them is available (a file
+  system without hard links), the tool checks that the flightbox file does not exist, then renames. A flightbox file
+  which appeared during the run gives `Error: <path> already exists (use --force to overwrite it)`, and is left as it
+  is.
+- **With `--force`**, steps 2 (permissions of a replaced regular file) and 3 (read-only flightbox file, Windows) apply
+  to the temporary file and the flightbox file, and the rename replaces an existing flightbox file (`rename()`, or
+  `MoveFileExW()` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). A failure gives
+  `Error: cannot replace <path>`.
+- Any other failure of the rename gives `Error: cannot rename <temporary file> to <path>`. In every case, the
+  temporary file is then deleted (section 3.4), and step 7 (durability) follows a successful rename.
+
 ### 3.7 `--bundle` and a leftover payload file
 
 With `--bundle`, the cryptainer holds its payload ciphertext, and no payload file is written. A payload file left next
@@ -355,10 +412,15 @@ to it by an earlier offloaded cryptainer of the same name would pass for its pay
   (section 3.6, steps 4 to 6);
 - if that file is one of the input files, it is refused (section 3.5), and never deleted.
 
+With `--format flightbox`, `--bundle` has no effect, as in wacryptolib's `flightbox encrypt`: the flightbox file holds
+its ciphertext anyway. A payload file next to it, `<flightbox file>.payload`, is neither refused nor deleted, since
+readers of flightbox files ignore it.
+
 ### 3.8 Results and messages
 
 On success, stdout holds the cryptainer path, then, unless `--bundle` was given, the payload path, one per line, as
-built in section 3.3. On failure, stdout is empty.
+built in section 3.3. With `--format flightbox`, it holds the path of the flightbox file alone. On failure, stdout is
+empty.
 
 On failure, stderr holds at least one `Error:` line. A rejected input (an invalid profile or metadata, a refused
 cryptainer creation) gives exactly one line, a status error line (section 2.4).
@@ -384,8 +446,11 @@ Error: cannot read the metadata <path>
 Error: cannot open the input file <path>
 Error: cannot read the input file <path>
 Error: cannot write <path>
+Error: cannot rename <temporary file> to <path>
 Error: out of memory
 ```
+
+`Error: cannot rename <temporary file> to <path>` only occurs with `--format flightbox` (section 3.6).
 
 ---
 
@@ -455,7 +520,7 @@ or nonce), `hpke-seal` (the public key) and `ml-kem-encapsulate`. An unreadable 
 |---|---|---|---|
 | `implementation` | string | no (`"c"` when absent) | `"rust"`, `"go"`, `"java"`, `"swift"`; C prints none |
 | `backend` | string | yes | `"MBEDTLS"`, `"WOLFCRYPT"`, `"RUSTCRYPTO"`, `"GO_CRYPTO"` |
-| `document_formats` | array of strings | yes | the formats of the build, among `"json"` and `"cbor"`, in this order |
+| `document_formats` | array of strings | yes | the formats of the build, among `"json"` and `"cbor"`, in this order; never `"flightbox"`, a layout available exactly when `"cbor"` is |
 | `target_architecture` | string | no (`"native"` when absent) | `"wasm32"` for the `wasm32-wasip1` Rust build |
 | `subcommands` | array of strings | no (all of section 4.3, `batch` excepted, when absent) | the subcommands offered by a restricted driver, `"batch"` included when it has batch mode |
 | `status` | string | yes | `"WA_STATUS_OK"` |
@@ -472,10 +537,14 @@ build).
 ```
 encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]
                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+                   [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
 ```
 
-Options come in pairs, in any order; each one takes a value. `--profile`, `--input` and `--output-cryptainer` are
-required. Unlike the encryption tool, this subcommand reads whole files into memory, has no overwrite protection, and
+Options come in pairs, in any order; each one takes a value. `--profile`, `--input`, and either `--output-cryptainer`
+or `--output-flightbox`, are required. `--output-flightbox` with `--output-cryptainer` or `--output-payload`, or with a
+`--format` other than `cbor`, is a usage error; in a build without WA-CBOR, `--output-flightbox` gives
+`Error: this build does not support the cbor format`, as a `--format cbor` would. Unlike the encryption tool, this subcommand reads whole files into memory, has no overwrite protection, and
 runs on a deterministic platform, so that every port produces the same bytes from the same arguments.
 
 | Option | Default | Meaning |
@@ -484,6 +553,7 @@ runs on a deterministic platform, so that every port produces the same bytes fro
 | `--input FILE` | required | payload file |
 | `--output-cryptainer FILE` | required | cryptainer file, created or truncated |
 | `--output-payload FILE` | none: inline ciphertext | offloads the payload ciphertext into this file, created or truncated |
+| `--output-flightbox FILE` | none | writes a flightbox file instead (`docs/specifications/flightbox_file_format.md`), created or truncated, with WA-CBOR documents |
 | `--format` | the build default (section 3.1) | document format |
 | `--metadata FILE` | none | metadata, a WA-CBOR document |
 | `--chunk-size N` | 0 | chunk size; 0, or a size above the payload length, gives the whole payload in one chunk. An empty payload gives one chunk of 0 bytes |
@@ -498,6 +568,13 @@ specification (section 6.8):
   value is drawn by adding `0x9e3779b97f4a7c15` to the state, then mixing the new state
   `z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9; z = (z ^ (z >> 27)) * 0x94d049bb133111eb; z ^ (z >> 31)`, all modulo 2^64;
 - the clock returns its current value, then adds 1 to it, at each call.
+
+**Flightbox output.** With `--output-flightbox`, the driver creates a flightbox file encryptor over an in-memory
+destination whose commits do nothing, gives it the payload in chunk calls of `--chunk-size` bytes, as above, and writes
+the file directly at `FILE`, without a temporary name nor commits. The random draws, and so `random_call_count`, are
+those of an offloaded run with `--format cbor` and the same arguments, whose cryptainer file is the tail of the
+flightbox file and whose payload file holds its chunks (section 11.1 of the format specification). Batch mode (section
+4.6) carries the option unchanged.
 
 **Output.** The files are written only when the status is `WA_STATUS_OK`, the payload file first. Then the driver
 prints:
@@ -602,7 +679,21 @@ How the suite uses the tools, which ports MUST support:
   replaced, the leftover payload file of `--bundle`, files locked or read-only on Windows, permissions kept on POSIX
   systems, and names outside ASCII; the rejection tests (`test_c_flightbox_rejections.py`) check the status error line
   of each rejected input, an empty stdout, no output file and a non-zero exit;
-- the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte.
+- the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte;
+- the flightbox file tests run on the builds with `cbor` (section 11.4 of `docs/specifications/flightbox_file_format.md`):
+  1. the `--output-flightbox` files of every pair of builds are identical, for each corpus profile, with several chunk
+     sizes, 1 and sizes which are not multiples of 16 included;
+  2. in each build, the tail of the flightbox file equals the `--output-cryptainer` file of the same arguments with
+     `--format cbor` and `--output-payload`, its chunks hold the bytes of that payload file, and `random_call_count`
+     is the same;
+  3. wacryptolib loads each flightbox file as `FINISHED`, with no finding, its head equals its tail with the late
+     fields reset, and it decrypts to the payload;
+  4. each file cut at every item boundary before the tail, saved as `<name>.flightbox~`, loads as `STARTED` with no
+     finding;
+  5. `wa_flightbox_encrypt_file_cli --format flightbox` follows sections 3.2 to 3.8: output names (`.flightbox`
+     typed in any case), a leftover temporary file refused without `--force` and replaced with it, an existing
+     flightbox file kept by a failed forced run, no temporary file left by a failure, `--bundle` without effect, and
+     the refusal of builds without `cbor`.
 
 ---
 
@@ -626,7 +717,7 @@ As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C
 | Java and Swift metadata check | the Java and Swift CLIs decode metadata through a test-support function of the native library |
 | `build-info` | Rust adds `implementation: "rust"` (and `target_architecture: "wasm32"` for WASI); Go adds `implementation`, `fips140_enabled`, `fips140_version`, `go_version`; Java and Swift add `implementation` and `subcommands` |
 | Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |
-| Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line. It prints compact JSON with sorted keys (`{"backend":…,"document_formats":…,"implementation":"swift","status":…,"subcommands":…}`), not the C layout |
+| Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line, so the parity tests, the flightbox file tests based on `--output-flightbox`, and the rejection tests skip the Swift build; its `wa_flightbox_encrypt_file_cli` is checked against the Rust one by the Swift build script. It prints compact JSON with sorted keys (`{"backend":…,"document_formats":…,"implementation":"swift","status":…,"subcommands":…}`), not the C layout |
 | `encrypt-cryptainer` output | Rust and Go print `status`, `location`, `random_call_count`; Java prints `status` and `location` only |
 | Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
 | Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |

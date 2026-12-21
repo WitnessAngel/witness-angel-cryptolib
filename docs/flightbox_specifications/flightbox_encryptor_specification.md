@@ -1031,9 +1031,12 @@ the stream is interrupted before finalization.
   single append-only file, `<basename>.flightbox~`, renamed to `<basename>.flightbox` after finalization.
   The `STARTED` cryptainer (the head) is written and committed to the storage device before the first
   ciphertext chunk, each chunk of ciphertext is appended as it is produced, and the `FINISHED` cryptainer
-  (the tail) is appended at finalization. Only CPython writes this layout for now; the rules, and what an
-  encryptor of another implementation must expose to write it, are in
-  `docs/specifications/flightbox_file_format.md` (sections 5 and 11).
+  (the tail) is appended at finalization. Its rules are in `docs/specifications/flightbox_file_format.md`
+  (section 5). wacryptolib writes it, and so do the C, Rust and Go libraries and, through the Rust library,
+  the bindings, following the profile of section 11 of that document: a third creation call writing to a
+  destination that commits, at most one chunk per chunk call and one at finalization, WA-CBOR documents
+  only, the same random draws as an offloaded encryptor, and the `~` name and the rename left to the layer
+  owning the file (§10.2 to §10.5).
 
 ---
 
@@ -1133,9 +1136,10 @@ fields unchanged. `key_ciphertext_format` is not allowed in cryptoconfs.
 - **Flightbox file**: a third layout, where the cryptainer documents, with the offloaded marker above, and
   the raw ciphertext are held together in a single file named `<basename>.flightbox` (e.g.
   `20261111_184000_video.mp4.flightbox`), a CBOR sequence made of a label, the `STARTED` cryptainer, the
-  ciphertext in chunks, then the `FINISHED` cryptainer. Its last complete document is the cryptainer. Only
-  CPython writes and reads this layout for now; it is specified in
-  `docs/specifications/flightbox_file_format.md`.
+  ciphertext in chunks, then the `FINISHED` cryptainer. Its last complete document is the cryptainer. It is
+  specified in `docs/specifications/flightbox_file_format.md`. wacryptolib writes and reads this layout; the
+  C, Rust and Go libraries and the bindings write it (section 11 of that document), and leave reading it to
+  wacryptolib. Its documents are always WA-CBOR.
 
 `payload_ciphertext_struct` MUST NOT stay null in a persisted cryptainer.
 
@@ -1254,7 +1258,12 @@ footprint), with:
 - document formats chosen at compile time (Extended JSON, WA-CBOR, or both), with one format per
   cryptainer: the cryptainer file format and the key ciphertext format `F` of every layer are the
   same, so WA-CBOR cryptainers carry `key_ciphertext_format: "cbor"` on every payload layer and
-  symmetric key layer (§2). A WA-CBOR-only build is a single-serialization device, as §2 allows.
+  symmetric key layer (§2). A WA-CBOR-only build is a single-serialization device, as §2 allows;
+- in builds with WA-CBOR, the flightbox file layout (§9.2) through
+  `wa_cryptainer_encryptor_create_flightbox_file()`, writing to a `wa_flightbox_file_sink_t` whose `write`
+  and `commit` callbacks are both required: the library commits after the label and head, and after the
+  tail, and frames each chunk without a buffer of the chunk size. Naming the file (`~`, rename) is left to
+  the caller, as the host tool does (section 11 of `docs/specifications/flightbox_file_format.md`).
 
 ### 10.3 Rust profile
 
@@ -1275,7 +1284,12 @@ device profile, with the same validation rules and error names. What differs:
 - lifecycle errors of the C API (a chunk after finalization, a missing payload sink) made impossible
   at compile time; allocation failures of small internal buffers abort instead of being reported,
   only caller-sized buffers (inline ciphertexts, decoded inputs) returning an out-of-memory error;
-- a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default).
+- a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default);
+- in builds with the WA-CBOR feature, the flightbox file layout (§9.2) through
+  `CryptainerEncryptor::create_flightbox_file()`, writing to a `CommittingSink` (an `OutputSink` with a
+  `commit` operation) of the `no_std` core; as for the other layouts, a chunk after finalization does not
+  compile, and dropping the encryptor writes no tail. The host tools name the file (section 11 of
+  `docs/specifications/flightbox_file_format.md`).
 
 ### 10.4 Go profile
 
@@ -1303,7 +1317,11 @@ names. What differs:
 - secrets cleared after use as far as the runtime allows: the states of standard library ciphers
   can't be wiped, except under `GOEXPERIMENT=runtimesecret` on `linux/amd64` and `linux/arm64`;
   AES is constant-time only on cores with AES instructions;
-- a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default).
+- a key cipher nesting cap and an RSA size limit set at run time (8 and 4096 bits by default);
+- the flightbox file layout (§9.2) through `NewFlightboxFileEncryptor()`, writing to an `io.Writer` with a
+  `Sync() error` method, which an `*os.File` is; the file helper `EncryptToFiles()` writes it, with the
+  `FlightboxFileLayout`, under the `~` name and renames it without replacing any file (section 11 of
+  `docs/specifications/flightbox_file_format.md`).
 
 ### 10.5 Bindings over the Rust library
 
@@ -1320,6 +1338,11 @@ Deno and Bun. What differs from the Rust profile:
 - outputs are returned by each call: a chunk call returns the payload ciphertext it produced, as a new
   `Uint8Array`, and finalization returns the rest of it and the cryptainer document; a Web Streams adapter and a
   Node.js file helper are built on these calls;
+- a flightbox file (§9.2) is made the same way: `createFlightboxFile()` gives the label and head bytes
+  (`flightboxFileHead`), each chunk call the bytes of at most one chunk, and finalization the bytes of the last
+  chunk and the tail (`remainingFileBytes`); the caller writes them and commits the file after the head and after
+  the tail. The Node.js helper does so (`FileHandle.sync()`); the Web Streams adapter gives the bytes in order but
+  commits nothing, which its documentation states;
 - all randomness comes from `crypto.getRandomValues` and the clock from `Date.now()`; nothing in the release
   module takes random bytes, a seed or a time;
 - metadata is a `CryptainerMetadata`, made from WA-CBOR bytes or from a tree of JavaScript values, and refused
@@ -1343,6 +1366,11 @@ or later). What differs from the Rust profile:
 - outputs are produced by each call, as for TypeScript: a chunk call gives the payload ciphertext it made, and
   finalization the rest of it and the cryptainer document; the Java layer returns them as `byte[]`, the Swift layer
   hands them to a closure or writes them to a `FileHandle`;
+- a flightbox file (§9.2) is written to a destination that commits: a `FlightboxFileOutput` in Java (ready-made
+  over a `FileChannel`, committed with `force(true)`), a `FileHandle` (committed with `synchronize()`) or a write
+  closure and a commit closure in Swift. The native library returns the bytes of each call, and the language layer
+  writes and commits the label and head before `createFlightboxFile` (Java) or `init(flightboxFile:)` (Swift)
+  returns, and the last chunk and the tail at finalization;
 - all randomness comes from the operating system (`getrandom`, or `CCRandomGenerateBytes` and `getentropy` on Apple
   platforms) and the clock from the system time; no release library takes random bytes, a seed or a time, a
   deterministic generator existing only in a separate test build, which the release builds are checked not to
@@ -1377,6 +1405,7 @@ points where implementations have to decide:
 | Randomness | a CSPRNG for every draw (§3.1) | any draw order | §6.8 order, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook |
 | UUID0 prefix | 80 random bits | zero prefix without a clock (§3.2) | zero prefix when the clock hook is absent or fails | zero prefix when the clock hook returns none | zero prefix when the clock hook reports no time |
 | Payload | inline or offloaded (§9.2), identical streamed and one-shot output | any chunk size, including 0 | both, chunks of any size | both, chunks of any size | both, writes of any size |
+| Layouts | inline or offloaded (§9.2); a flightbox file writer follows section 11 of `docs/specifications/flightbox_file_format.md` | the flightbox file layout, WA-CBOR only | inline, offloaded, and flightbox file in builds with WA-CBOR; file naming left to the caller | inline, offloaded, and flightbox file with the WA-CBOR feature; file naming left to the caller | inline, offloaded, flightbox file; file naming by `EncryptToFiles()` |
 | Errors | no finished cryptainer, no partial file after a failure (§7.3) | any error representation and precedence | status codes of §5.5, failed state | error kinds named after the C status codes, failed state | error kinds named after the C status codes, failed state |
 | Secrets | in memory only (rule 12 of §11.1) | — | wiped through a platform hook | wiped when dropped (`zeroize`) | cleared after use; runtime copies wiped only under `runtime/secret` |
 
@@ -1408,19 +1437,32 @@ is updated in the same change as any operation it names.
 | Options | `wa_cryptainer_encryptor_options_t` (`document_format`, `platform_hooks`) | `EncryptorOptions` (`document_format`, `payload_processing_slice_size`) | `EncryptorOptions` (`DocumentFormat`, `PayloadProcessingSliceSize`, `Hooks`, `MaxInlineCiphertextSize`) | `documentFormat`, `payloadProcessingSliceSize` | `EncryptorOptions` (`withDocumentFormat`, `withPayloadProcessingSliceSize`) | `EncryptorOptions` (`documentFormat`, `payloadProcessingSliceSize`) |
 | Create, inline | `wa_cryptainer_encryptor_create_inline` | `CryptainerEncryptor::create_inline` | `NewInlineEncryptor` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor(inline:)` |
 | Create, offloaded | `wa_cryptainer_encryptor_create_offloaded` (payload sink) | `CryptainerEncryptor::create_offloaded` (sink) | `NewOffloadedEncryptor` (`io.Writer`) | `CryptainerEncryptor.createOffloaded` | `CryptainerEncryptor.createOffloaded` (`OutputStream`) | `CryptainerEncryptor(offloaded:)` (closure or `FileHandle`) |
+| Create, flightbox file | `wa_cryptainer_encryptor_create_flightbox_file` | `CryptainerEncryptor::create_flightbox_file` | `NewFlightboxFileEncryptor` | `CryptainerEncryptor.createFlightboxFile` | `CryptainerEncryptor.createFlightboxFile` | `CryptainerEncryptor(flightboxFile:)` |
+| Flightbox file destination | `wa_flightbox_file_sink_t` (`write`, `commit`) | `CommittingSink` (`write`, `commit`) | `io.Writer` with `Sync() error` (an `*os.File`) | none: bytes returned, `flightboxFileHead` at creation | `FlightboxFileOutput` (`write`, `commit`), ready-made over a `FileChannel` | `FileHandle` (`synchronize()`), or a write closure and a commit closure |
 | Encrypt a chunk | `wa_cryptainer_encryptor_encrypt_chunk` | `encrypt_chunk` | `Write`, `ReadFrom` | `encryptChunk` | `encryptChunk` | `encrypt(chunk:)` |
 | Getters | `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded` | `document_format()`, `is_offloaded()` | `DocumentFormat()`, `IsOffloaded()` | `documentFormat`, `isOffloaded` | `getDocumentFormat()`, `isOffloaded()` | `documentFormat`, `isOffloaded` |
+| Is a flightbox file | `wa_cryptainer_encryptor_is_flightbox_file` | `is_flightbox_file()` | `IsFlightboxFile()` | `isFlightboxFile` | `isFlightboxFile()` | `isFlightboxFile` |
 | Finalize | `wa_cryptainer_encryptor_finalize_cryptainer` | `finalize_cryptainer` | `FinalizeCryptainer` | `finalizeCryptainer()` | `finalizeCryptainer()` | `finalizeCryptainer()` |
 | Finished cryptainer document | `wa_cryptainer_encryptor_write_cryptainer` | `FinishedCryptainer::write_to` | `FinishedCryptainer.WriteTo` | `document` | `toByteArray()`, `writeTo(OutputStream)` | `document`, `write(to:)` |
 | Its format and suffix | `wa_cryptainer_encryptor_get_document_format`, `wa_document_format_get_cryptainer_suffix` | `document_format()`, `cryptainer_suffix()` | `DocumentFormat()`, `CryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` | `getDocumentFormat()`, `getCryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` |
 | Payload ciphertext left at finalization | pushed to the sink | pushed to the sink | written to the writer | `remainingPayloadCiphertext` | written to the stream | given to the closure or written to the file |
+| Flightbox file bytes left at finalization (last chunk and tail) | pushed to the sink, then committed | pushed to the sink, then committed | written to the writer, then synced | `remainingFileBytes` | written to the output, then committed | written to the handle or closure, then committed |
 | Release | `wa_cryptainer_encryptor_destroy`, `wa_device_profile_destroy` | drop | `Close` (encryptor) | `close()` | `close()` | `close()` |
 | One call | `wa_cryptainer_encrypt_payload_in_one_call` | `encrypt_payload_in_one_call` | `EncryptPayloadInOneCall` | `encryptPayloadInOneCall` | `CryptainerEncryptor.encryptPayloadInOneCall` | `CryptainerEncryptor.encryptPayloadInOneCall` |
 | File helper | — | — | `EncryptToFiles` | `encryptToFiles` (`./node`) | `CryptainerFiles.encryptToFiles` | `CryptainerFiles.encryptToFiles` |
+| Layout of the file helper | — | — | `CryptainerLayout`: `InlineLayout`, `OffloadedLayout`, `FlightboxFileLayout` | `layout`: `"inline"`, `"offloaded"`, `"flightboxFile"` | `CryptainerLayout`: `INLINE`, `OFFLOADED`, `FLIGHTBOX_FILE` | `CryptainerLayout`: `.inline`, `.offloaded`, `.flightboxFile` |
 | Basename helpers | — | — | `NormalizeCryptainerBasename`, `CryptainerFileName` | `normalizeCryptainerBasename`, `cryptainerFileName` | `CryptainerFiles.normalizeCryptainerBasename`, `CryptainerFiles.cryptainerFileName` | `CryptainerFiles.normalizedCryptainerBasename`, `CryptainerFiles.cryptainerFileName` |
+| Flightbox file name | — | — | `FlightboxFileName` | `flightboxFileName` | `CryptainerFiles.flightboxFileName` | `CryptainerFiles.flightboxFileName` |
 | Payload file suffix | `WA_OFFLOADED_PAYLOAD_SUFFIX` | `OFFLOADED_PAYLOAD_SUFFIX` | `OffloadedPayloadSuffix` | `OFFLOADED_PAYLOAD_SUFFIX` | `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` | `offloadedPayloadSuffix` |
+| Flightbox file and temporary suffixes | `WA_FLIGHTBOX_FILE_SUFFIX`, `WA_TEMPORARY_FILE_SUFFIX` | `FLIGHTBOX_FILE_SUFFIX`, `TEMPORARY_FILE_SUFFIX` | `FlightboxFileSuffix`, `TemporaryFileSuffix` | `FLIGHTBOX_FILE_SUFFIX`, `TEMPORARY_FILE_SUFFIX` | `CryptainerEncryptor.FLIGHTBOX_FILE_SUFFIX`, `CryptainerEncryptor.TEMPORARY_FILE_SUFFIX` | `flightboxFileSuffix`, `temporaryFileSuffix` |
 | Version | `WA_FLIGHTBOX_VERSION` | `VERSION` | `Version` | `FLIGHTBOX_VERSION` | `FlightboxLibrary.getVersion()` | `FlightboxLibrary.version` |
 | Build information | `wa_flightbox_get_build_information()` | `build_information::<B>()` | `GetBuildInformation()` | `getBuildInformation()` | `FlightboxLibrary.getBuildInformation()` | `FlightboxLibrary.buildInformation` |
+
+A flightbox file encryptor reports the WA-CBOR document format, and `isOffloaded` as true, since its documents carry
+the offloaded marker; its finished cryptainer gives the tail as its document, and `.flightbox` as its cryptainer
+suffix. `normalizeCryptainerBasename` also strips a trailing `.flightbox`, in any letter case, and
+`flightboxFileName` appends `.flightbox` to the normalized basename. The C and Rust libraries have no file helper:
+their host tools name the files (`docs/flightbox_specifications/flightbox_cli_specification.md`, section 3).
 
 The build information holds at least `implementation` (`c`, `rust`, `go`, `typescript`, `java` or `swift`),
 `version`, `backend`, `document_formats` and `test_support`, in the casing of each language; the bindings add the
@@ -1517,6 +1559,11 @@ validate if missed:
 27. The output fields of a cryptainer (`key_ciphertext`, `key_ciphertext_format`, `payload_macs`,
     `payload_digest_value`, `payload_signature_struct`, root identifiers and state) are not allowed in
     a cryptoconf, which is validated with unknown keys rejected.
+28. A flightbox file writer (§9.2) commits the label and head before accepting any ciphertext, writes at
+    most one chunk per chunk call and one at finalization, each header in its shortest form and announcing
+    exactly the bytes that follow, makes no random draw that an offloaded WA-CBOR encryptor would not make,
+    checks the sizes of the head and the tail before writing anything, and writes nothing after a failure
+    (section 11.1 of `docs/specifications/flightbox_file_format.md`).
 
 ### 11.2 Key and parameter constraints per algorithm
 
@@ -1648,3 +1695,20 @@ follows; a new implementation SHOULD run the same checks, in both file formats i
    (one trustee's keys withheld);
 5. rejected inputs (§5.5) give the expected error category and leave no output file;
 6. with several crypto libraries or backends, a deterministic RNG gives identical bytes (§6.8).
+
+### 12.3 Flightbox file checklist
+
+An implementation which writes flightbox files (§9.2) SHOULD also run the checks of section 11.4 of
+`docs/specifications/flightbox_file_format.md`, which the C interop suites run on every build with WA-CBOR:
+
+1. a deterministic RNG gives identical flightbox files across builds and implementations, for several chunk
+   sizes, 1 and sizes which are not multiples of 16 included;
+2. the tail equals the offloaded WA-CBOR cryptainer made under the same RNG, the chunks hold its payload file,
+   and the numbers of random draws are equal;
+3. wacryptolib's `load_cryptainer_from_filesystem()` loads the file as `FINISHED` with no finding in its
+   `operation_report`, the head equals the tail with its late fields reset, and decryption gives the payload
+   back;
+4. the file cut at each item boundary before the tail, saved as `<name>.flightbox~`, loads as `STARTED` with
+   no finding;
+5. its command-line tool follows the output names and overwrite rules of section 3 of the command-line
+   specification for `--format flightbox`.

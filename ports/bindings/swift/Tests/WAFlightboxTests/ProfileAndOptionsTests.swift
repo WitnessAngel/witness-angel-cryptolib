@@ -180,7 +180,18 @@ extension WAFlightboxTests {
             }
             #expect(throws: wrongState) {
                 try CryptainerFiles.encryptToFiles(
-                    profile: profile, offloaded: true, directory: directory, basename: "clip"
+                    profile: profile, layout: .offloaded, directory: directory, basename: "clip"
+                ) { nil }
+            }
+            // A flightbox file encryptor writes nothing then
+            let writeCount = ByteCollector()
+            #expect(throws: wrongState) {
+                try CryptainerEncryptor(flightboxFile: profile, write: { writeCount.append($0) }, commit: {})
+            }
+            #expect(writeCount.calls == 0)
+            #expect(throws: wrongState) {
+                try CryptainerFiles.encryptToFiles(
+                    profile: profile, layout: .flightboxFile, directory: directory, basename: "clip"
                 ) { nil }
             }
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["payload"])

@@ -49,7 +49,7 @@ SWIFT_CLI_ENVIRONMENT_VARIABLE = "WA_SWIFT_ENCRYPT_FILE_CLI"
 CLI_NAME = "wa_flightbox_encrypt_file_cli"
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
 FLIGHTBOX_FILE_SUFFIX = ".flightbox"
-FLIGHTBOX_CLI_IMPLEMENTATIONS = ("rust",)  # The command-line tools writing flightbox files, checked here
+FLIGHTBOX_CLI_IMPLEMENTATIONS = ("rust", "swift")  # The command-line tools writing flightbox files, checked here
 
 if str(INTEROP_DIR) not in sys.path:
     sys.path.insert(0, str(INTEROP_DIR))
@@ -299,6 +299,12 @@ def test_check_fails_on_a_wrong_payload_digest(tmp_path):
         ["-p", "input.bin", "input.bin"],
         ["-p", "input.bin", "-o", ".crypt", "input.bin"],
         ["-p", "input.bin", "-o", "missing/out", "input.bin"],
+        # The flightbox format
+        ["-p", "profile.cbor", "--format", "flightbox ", "input.bin"],
+        ["-p", "input.bin", "--format", "FlightBox", "input.bin"],
+        ["-p", "input.bin", "--format", "flightbox", "--bundle", "--force", "input.bin"],
+        ["-p", "input.bin", "-o", ".FLIGHTBOX", "--format", "flightbox", "input.bin"],
+        ["-p", "input.bin", "-o", "missing/out.flightbox", "--format", "flightbox", "input.bin"],
     ],
     ids=lambda arguments: repr(arguments)[1:-1] or "none",
 )

@@ -56,6 +56,13 @@ public enum DocumentFormat: UInt32, Sendable, CaseIterable {
 /// The suffix appended to a cryptainer file name to name its offloaded payload file, `.payload`.
 public let offloadedPayloadSuffix: String = stringOfNativeLibrary(wa_ffi_offloaded_payload_suffix())
 
+/// The suffix of a flightbox file name, `.flightbox` (`docs/specifications/flightbox_file_format.md`).
+public let flightboxFileSuffix: String = stringOfNativeLibrary(wa_ffi_flightbox_file_suffix())
+
+/// The suffix appended to the name of a flightbox file to name the file while it is written, `~`: the file is renamed
+/// to its final name once complete and committed (section 5.1 of the flightbox file format specification).
+public let temporaryFileSuffix: String = stringOfNativeLibrary(wa_ffi_temporary_file_suffix())
+
 /// The options of an encryptor. `init()` gives the defaults of the native layer (Extended JSON, 4096), which checks
 /// the slice size when an encryptor is created.
 public struct EncryptorOptions: Sendable, Equatable {

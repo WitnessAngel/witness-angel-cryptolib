@@ -17,9 +17,10 @@
 #   6. swift test under the Thread Sanitizer;
 #   7. the host tools (host_tools/, OpenSpec change add-swift-flightbox-cli): their build, refusing any warning, and
 #      their tests; their directory is written to <build root>/interop_build_dirs.txt;
-#   8. when the Python interpreter has wacryptolib's dependencies, the wacryptolib decryption of the cryptainers of the
-#      Swift tests and of the command-line tool, its messages compared with those of the Rust tool
-#      (ports/bindings/tests/test_binding_outputs_decryption.py), and the interoperability suite over the host tools;
+#   8. when the Python interpreter has wacryptolib's dependencies, the wacryptolib decryption of the cryptainers and
+#      flightbox files of the Swift tests and of the command-line tool (--format flightbox included), its messages
+#      compared with those of the Rust tool (ports/bindings/tests/test_binding_outputs_decryption.py), and the
+#      interoperability suite over the host tools, flightbox files included (test_flightbox_file_interop.py);
 #   9. on macOS only, xcodebuild: the tests on an iOS simulator, and the link of the tests for an iOS device.
 # Linux is where the layer is developed and tested, not a platform it is delivered for (design, Implementation
 # notes of the Swift layer). Every step passes on macOS 27.3 with Xcode 27.3 (2026-12-19).

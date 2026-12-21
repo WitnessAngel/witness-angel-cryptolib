@@ -12,23 +12,38 @@ import Glibc
 
 /// The files written by `CryptainerFiles.encryptToFiles`.
 public struct EncryptedFiles: Sendable, Equatable {
-    /// The cryptainer file.
+    /// The cryptainer file, or the flightbox file.
     public let cryptainerFile: URL
-    /// The payload file of an offloaded cryptainer, nil for an inline one.
+    /// The payload file of an offloaded cryptainer, nil for an inline one and for a flightbox file.
     public let payloadFile: URL?
+}
+
+/// The files that `CryptainerFiles.encryptToFiles` writes.
+public enum CryptainerLayout: Sendable, CaseIterable {
+    /// A cryptainer file holding the payload ciphertext: `<basename>.crypt.json` or `<basename>.crypt.cbor`.
+    case inline
+    /// A cryptainer file and its payload file, holding the payload ciphertext: `<basename>.crypt.cbor` and
+    /// `<basename>.crypt.cbor.payload`, or the same in Extended JSON.
+    case offloaded
+    /// A single flightbox file, `<basename>.flightbox`, written under the temporary name `<basename>.flightbox~` and
+    /// renamed once finished (section 5.1 of `docs/specifications/flightbox_file_format.md`). Its documents are
+    /// WA-CBOR, whatever the document format of the options.
+    case flightboxFile
 }
 
 /// Cryptainer files following sections 7.3, 9 and 11.1 (rule 14) of the encryptor specification (design D14):
 /// suffix normalization, exclusive creation, the payload file synchronized before the cryptainer file is created,
-/// and the removal of the files created when anything fails.
+/// and the removal of the files created when anything fails; flightbox files following sections 5.1 and 11.3 of the
+/// flightbox file format specification.
 public enum CryptainerFiles {
-    private static let cryptainerSuffixesToStrip = [".crypt.json", ".crypt.cbor", ".crypt"]
+    private static let cryptainerSuffixesToStrip = [".crypt.json", ".crypt.cbor", ".crypt", ".flightbox"]
 
     /// The default size of the reads of a payload file handle, 1 MiB.
     public static let defaultReadChunkSize = 1 << 20
 
-    /// The basename without a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any letter case, removed once:
-    /// `Clip.CRYPT.JSON` gives `Clip`, `Clip.crypt.crypt` gives `Clip.crypt`, and `Clip.mp4` is unchanged.
+    /// The basename without a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any letter case,
+    /// removed once: `Clip.CRYPT.JSON` and `Clip.FlightBox` give `Clip`, `Clip.crypt.crypt` gives `Clip.crypt`, and
+    /// `Clip.mp4` is unchanged.
     public static func normalizedCryptainerBasename(_ basename: String) -> String {
         let basenameBytes = Array(basename.utf8)
         for suffix in cryptainerSuffixesToStrip {
@@ -50,9 +65,18 @@ public enum CryptainerFiles {
         normalizedCryptainerBasename(basename) + format.cryptainerSuffix
     }
 
-    /// Encrypt the chunks returned by `nextChunk`, until it returns nil, into a cryptainer file of `directory`
-    /// named `cryptainerFileName(basename:format:)`, and its payload file, the same name followed by `.payload`,
-    /// when `offloaded`. The result names both files.
+    /// The flightbox file name of a basename: the normalized basename (`normalizedCryptainerBasename(_:)`) followed
+    /// by `flightboxFileSuffix`. `Clip`, `Clip.CRYPT` and `Clip.FlightBox` all give `Clip.flightbox`. The basename is
+    /// not checked to be a file name; `encryptToFiles` checks it.
+    public static func flightboxFileName(basename: String) -> String {
+        normalizedCryptainerBasename(basename) + flightboxFileSuffix
+    }
+
+    /// Encrypt the chunks returned by `nextChunk`, until it returns nil, into files of `directory`, in `layout`:
+    /// - `.inline`: a cryptainer file named `cryptainerFileName(basename:format:)`;
+    /// - `.offloaded`: the same, and its payload file, the same name followed by `.payload`;
+    /// - `.flightboxFile`: a flightbox file named `flightboxFileName(basename:)`, in WA-CBOR.
+    /// The result names the files.
     ///
     /// Existing files are never overwritten: they are refused with the POSIX `EEXIST` error (an `NSError` of the
     /// `NSPOSIXErrorDomain` domain) before anything is encrypted, and every file is created exclusively. The payload
@@ -60,11 +84,23 @@ public enum CryptainerFiles {
     /// removed and the error is thrown: an error of `nextChunk` or of a file unchanged, the error of a file that
     /// cannot be created in the `NSPOSIXErrorDomain` domain, a basename that is not a file name as the
     /// invalid-argument error, a closed profile as the wrong-state error.
+    ///
+    /// A flightbox file is written as `<name>.flightbox~` (`temporaryFileSuffix`), which is refused too when it exists
+    /// (the leftover of an unfinished recording, left unchanged). That temporary file is created exclusively by the
+    /// first write of the encryptor, so that a creation failing its checks creates no file; it is synchronized after
+    /// the label and the head, before `nextChunk` is first called, and after the tail. It is then renamed to
+    /// `<name>.flightbox` without replacing a file of that name, which another program may have created meanwhile
+    /// (the `EEXIST` error, that file being left unchanged): `renamex_np` with `RENAME_EXCL` on Apple systems, and a
+    /// hard link to the final name, which fails if it exists, then the removal of the temporary name, on Linux and
+    /// where `renamex_np` is not supported. On a file system without hard links, the absence of the final file is
+    /// checked, then the file renamed: a file created there between both steps would be replaced. The directory is
+    /// then synchronized. An error of the temporary file is thrown unchanged, as for the other layouts, rather than
+    /// as the sink write failure error of the encryptor.
     public static func encryptToFiles(
         profile: DeviceProfile,
         metadata: CryptainerMetadata? = nil,
         options: EncryptorOptions = EncryptorOptions(),
-        offloaded: Bool,
+        layout: CryptainerLayout,
         directory: URL,
         basename: String,
         nextChunk: () throws -> Data?
@@ -73,10 +109,18 @@ public enum CryptainerFiles {
         guard !stem.isEmpty, stem != ".", stem != "..", !stem.contains("/"), !stem.contains("\0") else {
             throw FlightboxError(status: .invalidArgument, location: "basename")
         }
+        if layout == .flightboxFile {
+            return try encryptToFlightboxFile(
+                profile: profile, metadata: metadata, options: options,
+                flightboxFile: directory.appendingPathComponent(flightboxFileName(basename: basename)),
+                nextChunk: nextChunk
+            )
+        }
         // From the basename, not the stem: the suffix is removed once (clip.crypt.json.crypt names clip.crypt.json)
         let fileName = cryptainerFileName(basename: basename, format: options.documentFormat)
         let cryptainerFile = directory.appendingPathComponent(fileName)
-        let payloadFile = offloaded ? directory.appendingPathComponent(fileName + offloadedPayloadSuffix) : nil
+        let payloadFile = layout == .offloaded
+            ? directory.appendingPathComponent(fileName + offloadedPayloadSuffix) : nil
         for file in [payloadFile, cryptainerFile].compactMap({ $0 }) {
             // An early refusal only: the exclusive creation below is what guarantees that nothing is overwritten
             if FileManager.default.fileExists(atPath: file.path) {
@@ -123,13 +167,13 @@ public enum CryptainerFiles {
     }
 
     /// Encrypt what `source` reads until its end, in reads of `readChunkSize` bytes, as
-    /// `encryptToFiles(profile:metadata:options:offloaded:directory:basename:nextChunk:)` does. The source is not
+    /// `encryptToFiles(profile:metadata:options:layout:directory:basename:nextChunk:)` does. The source is not
     /// closed.
     public static func encryptToFiles(
         profile: DeviceProfile,
         metadata: CryptainerMetadata? = nil,
         options: EncryptorOptions = EncryptorOptions(),
-        offloaded: Bool,
+        layout: CryptainerLayout,
         directory: URL,
         basename: String,
         source: FileHandle,
@@ -139,7 +183,7 @@ public enum CryptainerFiles {
             throw FlightboxError(status: .invalidArgument, location: "readChunkSize")
         }
         return try encryptToFiles(
-            profile: profile, metadata: metadata, options: options, offloaded: offloaded, directory: directory,
+            profile: profile, metadata: metadata, options: options, layout: layout, directory: directory,
             basename: basename
         ) {
             guard let chunk = try source.read(upToCount: readChunkSize), !chunk.isEmpty else {
@@ -149,8 +193,57 @@ public enum CryptainerFiles {
         }
     }
 
+    /// The flightbox file layout of `encryptToFiles`, whose basename is checked.
+    private static func encryptToFlightboxFile(
+        profile: DeviceProfile,
+        metadata: CryptainerMetadata?,
+        options: EncryptorOptions,
+        flightboxFile: URL,
+        nextChunk: () throws -> Data?
+    ) throws -> EncryptedFiles {
+        let temporaryFile = URL(fileURLWithPath: flightboxFile.path + temporaryFileSuffix)
+        for file in [flightboxFile, temporaryFile] where pathIsTaken(file) {
+            // An early refusal only: the exclusive creation and the renaming are what guarantee that nothing is
+            // overwritten
+            throw posixError(EEXIST, file: file)
+        }
+        let output = TemporaryFlightboxFile(file: temporaryFile)
+        do {
+            let encryptor = try CryptainerEncryptor(
+                flightboxFile: profile, metadata: metadata, options: options,
+                write: { bytes in try output.write(bytes) },
+                commit: { try output.commit() }
+            )
+            defer { encryptor.close() }
+            while let chunk = try nextChunk() {
+                try encryptor.encrypt(chunk: chunk)
+            }
+            _ = try encryptor.finalizeCryptainer()
+            try output.close()
+            try renameWithoutReplacement(temporaryFile, to: flightboxFile)
+            output.markRenamed()
+            do {
+                try synchronizeDirectory(of: flightboxFile)
+            } catch {
+                // No file is left under the final name by a failure (section 5.1)
+                try? FileManager.default.removeItem(at: flightboxFile)
+                throw error
+            }
+            return EncryptedFiles(cryptainerFile: flightboxFile, payloadFile: nil)
+        } catch {
+            output.discard()
+            // The errors of the temporary file, given to the encryptor, as those of the other layouts
+            if let flightboxError = error as? FlightboxError, flightboxError.status == .sinkWriteFailure,
+                let underlyingError = flightboxError.underlyingError
+            {
+                throw underlyingError
+            }
+            throw error
+        }
+    }
+
     /// A new file opened for writing, created with `O_EXCL`, which refuses any existing file or symbolic link.
-    private static func createFileExclusively(_ file: URL) throws -> FileHandle {
+    fileprivate static func createFileExclusively(_ file: URL) throws -> FileHandle {
         let (fileDescriptor, openErrorCode) = file.withUnsafeFileSystemRepresentation { path -> (Int32, Int32) in
             guard let path else { return (-1, EINVAL) }
             let fileDescriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
@@ -162,11 +255,140 @@ public enum CryptainerFiles {
         return FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: true)
     }
 
-    private static func posixError(_ code: Int32, file: URL) -> NSError {
+    /// Whether anything is at the path of `file`, a symbolic link being that thing (dangling or not).
+    private static func pathIsTaken(_ file: URL) -> Bool {
+        file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            var information = stat()
+            return lstat(path, &information) == 0
+        }
+    }
+
+    /// Rename `source` to `destination`, throwing the POSIX `EEXIST` error when something exists there, which is left
+    /// as it is (section 11.3 of the flightbox file format specification): `renamex_np` with `RENAME_EXCL` on Apple
+    /// systems; a hard link to the new name, which fails if it exists, then the removal of the old name, on Linux
+    /// (whose `renameat2` the Swift Glibc module does not declare) and where `renamex_np` is not supported; and
+    /// where hard links cannot be made, a check of the destination, then a renaming.
+    private static func renameWithoutReplacement(_ source: URL, to destination: URL) throws {
+        try source.withUnsafeFileSystemRepresentation { sourcePath in
+            try destination.withUnsafeFileSystemRepresentation { destinationPath in
+                guard let sourcePath, let destinationPath else {
+                    throw posixError(EINVAL, file: destination)
+                }
+                #if canImport(Darwin)
+                if renamex_np(sourcePath, destinationPath, UInt32(RENAME_EXCL)) == 0 {
+                    return
+                }
+                let renameErrorCode = errno
+                // A file system without the exclusive renaming gives ENOTSUP or EINVAL: the hard link below then
+                guard renameErrorCode == ENOTSUP || renameErrorCode == EINVAL else {
+                    throw posixError(renameErrorCode, file: destination)
+                }
+                #endif
+                if link(sourcePath, destinationPath) == 0 {
+                    guard unlink(sourcePath) == 0 else {
+                        let unlinkErrorCode = errno
+                        // Undone: the file is left under its temporary name only, deleted by the caller
+                        _ = unlink(destinationPath)
+                        throw posixError(unlinkErrorCode, file: source)
+                    }
+                    return
+                }
+                let linkErrorCode = errno
+                if linkErrorCode == EEXIST || pathIsTaken(destination) {
+                    throw posixError(EEXIST, file: destination)
+                }
+                // No hard link on this file system: a file created at the destination between the check above and
+                // this renaming would be replaced
+                guard rename(sourcePath, destinationPath) == 0 else {
+                    throw posixError(errno, file: destination)
+                }
+            }
+        }
+    }
+
+    /// Have the operating system write the directory of `file`, hence a renaming in it, to its storage device; a file
+    /// system that cannot synchronize a directory (`EINVAL`) is accepted.
+    private static func synchronizeDirectory(of file: URL) throws {
+        let directory = file.deletingLastPathComponent()
+        let (fileDescriptor, openErrorCode) = directory.withUnsafeFileSystemRepresentation { path -> (Int32, Int32) in
+            guard let path else { return (-1, EINVAL) }
+            let fileDescriptor = open(path, O_RDONLY | O_CLOEXEC)
+            return (fileDescriptor, fileDescriptor >= 0 ? 0 : errno)
+        }
+        guard fileDescriptor >= 0 else {
+            throw posixError(openErrorCode, file: directory)
+        }
+        let synchronizationErrorCode = fsync(fileDescriptor) == 0 ? 0 : errno
+        _ = close(fileDescriptor)
+        guard synchronizationErrorCode == 0 || synchronizationErrorCode == EINVAL else {
+            throw posixError(synchronizationErrorCode, file: directory)
+        }
+    }
+
+    fileprivate static func posixError(_ code: Int32, file: URL) -> NSError {
         NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: file.path])
     }
 
     private static func asciiLowercased(_ byte: UInt8) -> UInt8 {
         (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte + 32 : byte
+    }
+}
+
+/// The temporary file of a flightbox file written by `CryptainerFiles.encryptToFiles`, the destination of its
+/// encryptor: created exclusively at the first write, synchronized at each commit.
+///
+/// `@unchecked Sendable`, which the closures of the encryptor require: the helper calls the encryptor, hence these
+/// closures, on its own thread only.
+private final class TemporaryFlightboxFile: @unchecked Sendable {
+    let file: URL
+    private var fileHandle: FileHandle?
+    /// The file at `file` was created by this helper, and is deleted on failure
+    private var isCreated = false
+
+    init(file: URL) {
+        self.file = file
+    }
+
+    func write(_ bytes: Data) throws {
+        let fileHandle = try self.fileHandle ?? createFile()
+        try fileHandle.write(contentsOf: bytes)
+    }
+
+    private func createFile() throws -> FileHandle {
+        let fileHandle = try CryptainerFiles.createFileExclusively(file)
+        self.fileHandle = fileHandle
+        isCreated = true
+        return fileHandle
+    }
+
+    /// Commit the bytes written to the storage device.
+    func commit() throws {
+        guard let fileHandle else {
+            // The encryptor writes before it commits
+            throw CryptainerFiles.posixError(EBADF, file: file)
+        }
+        try fileHandle.synchronize()
+    }
+
+    func close() throws {
+        let closing = fileHandle
+        fileHandle = nil
+        try closing?.close()
+    }
+
+    /// The file is now under its final name: it is no longer this temporary file.
+    func markRenamed() {
+        isCreated = false
+    }
+
+    /// Close the file, and delete it if created by this helper and not renamed.
+    func discard() {
+        try? fileHandle?.close()
+        fileHandle = nil
+        if isCreated {
+            try? FileManager.default.removeItem(at: file)
+            isCreated = false
+        }
     }
 }

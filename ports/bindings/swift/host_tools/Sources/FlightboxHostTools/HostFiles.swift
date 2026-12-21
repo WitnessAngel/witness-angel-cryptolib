@@ -29,9 +29,10 @@ func openForReading(_ path: String) -> Int32? {
     return fileDescriptor >= 0 ? fileDescriptor : nil
 }
 
-/// A file descriptor of a new file, nil when anything exists at this path or when the file cannot be created.
-func createNewFile(_ path: String) -> Int32? {
-    let fileDescriptor = retryingInterruptions { open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666) }
+/// A file descriptor of a new file, with the permissions `mode` narrowed by the umask, nil when anything exists at this
+/// path or when the file cannot be created.
+func createNewFile(_ path: String, mode: mode_t = 0o666) -> Int32? {
+    let fileDescriptor = retryingInterruptions { open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode) }
     return fileDescriptor >= 0 ? fileDescriptor : nil
 }
 
@@ -96,6 +97,12 @@ func fileExists(_ path: String) -> Bool {
     fileInformation(path) != nil
 }
 
+/// Whether anything is at this path, a symbolic link being that thing (dangling or not).
+func pathIsTaken(_ path: String) -> Bool {
+    var information = stat()
+    return lstat(path, &information) == 0
+}
+
 /// Whether both paths lead to the same existing file, under any name (relative paths, links).
 func filesAreSame(_ pathA: String, _ pathB: String) -> Bool {
     guard let informationA = fileInformation(pathA), let informationB = fileInformation(pathB) else { return false }
@@ -110,6 +117,39 @@ func deleteFile(_ path: String) -> Bool {
 /// Move a complete file to its final path, replacing what is there; whether it succeeded.
 func replaceFile(_ sourcePath: String, _ destinationPath: String) -> Bool {
     rename(sourcePath, destinationPath) == 0
+}
+
+/// Give the file at `destinationPath` the other name `sourcePath` too, failing when anything exists there: 0, or the
+/// `errno` of the failure.
+func linkFile(_ sourcePath: String, _ destinationPath: String) -> Int32 {
+    link(sourcePath, destinationPath) == 0 ? 0 : errno
+}
+
+/// Give the file at `path` the permissions of the regular file at `modelPath`, if that is one (a symbolic link is
+/// not); whether it succeeded.
+func copyPermissionsOfRegularFile(from modelPath: String, to path: String) -> Bool {
+    var information = stat()
+    guard lstat(modelPath, &information) == 0, (information.st_mode & S_IFMT) == S_IFREG else { return true }
+    return chmod(path, information.st_mode & 0o7777) == 0
+}
+
+/// Have the operating system write the directory of the file at `path`, hence a creation or a renaming in it, to its
+/// storage device; a file system that cannot synchronize a directory (`EINVAL`) is accepted. Whether it succeeded.
+func synchronizeDirectory(ofFile path: String) -> Bool {
+    var directoryBytes = Array(path.utf8)
+    // The bytes before the last slash, without the slashes ending them: "." for a name alone, "/" at the root
+    while let lastByte = directoryBytes.last, lastByte != UInt8(ascii: "/") {
+        directoryBytes.removeLast()
+    }
+    let isAbsolute = directoryBytes.first == UInt8(ascii: "/")
+    while directoryBytes.last == UInt8(ascii: "/") {
+        directoryBytes.removeLast()
+    }
+    let directoryPath = directoryBytes.isEmpty
+        ? (isAbsolute ? "/" : ".") : String(decoding: directoryBytes, as: UTF8.self)
+    guard let fileDescriptor = openForReading(directoryPath) else { return false }
+    defer { closeQuietly(fileDescriptor) }
+    return retryingInterruptions { fsync(fileDescriptor) } == 0 || errno == EINVAL
 }
 
 /// Create a new file next to `finalPath`, named after it with `label` and a number: its descriptor and its path.
@@ -189,6 +229,12 @@ final class BufferedOutputFile {
         let isWritten = buffer.withUnsafeBytes { writeFully(fileDescriptor, $0) }
         buffer.removeAll(keepingCapacity: true)
         return isWritten
+    }
+
+    /// Write what is still buffered, and have the operating system write the file to its storage device, keeping it
+    /// open: after a success, the content written so far survives a power loss.
+    func commit() -> Bool {
+        flush() && synchronize(fileDescriptor)
     }
 
     /// Write what is still buffered, have the operating system write the file to its storage device, and close it:

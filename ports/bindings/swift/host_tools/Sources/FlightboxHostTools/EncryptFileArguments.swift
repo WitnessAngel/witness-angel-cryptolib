@@ -15,7 +15,10 @@ struct EncryptFileArguments: Equatable {
     var metadataPath: String?
     /// Nil: the input path
     var outputBasename: String?
+    /// WA-CBOR for a flightbox file
     var documentFormat = DocumentFormat.extendedJson
+    /// `--format flightbox`
+    var isFlightboxFile = false
     var isBundle = false
     var isForced = false
     var chunkSize = defaultChunkSize
@@ -35,17 +38,22 @@ let encryptFileUsage = """
     Options:
       -p, --profile FILE          device profile (WA-CBOR), required
       -o, --output-basename NAME  basename of the output files (default: INPUT_FILE); a trailing
-                                  .crypt, .crypt.json or .crypt.cbor suffix, in any case, is stripped
+                                  .crypt, .crypt.json, .crypt.cbor or .flightbox suffix, in any case, is
+                                  stripped
       -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)
-      --format json|cbor          cryptainer format, also used for its key ciphertexts (default: json)
+      --format json|cbor|flightbox
+                                  cryptainer format, also used for its key ciphertexts (default: json);
+                                  flightbox writes a single <basename>.flightbox file, in WA-CBOR, through
+                                  <basename>.flightbox~, which must not exist either
       --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded
-                                  into <cryptainer file>.payload, which must not exist then either)
+                                  into <cryptainer file>.payload, which must not exist then either); no
+                                  effect with --format flightbox
       --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: \(defaultChunkSize))
       --force                     replace existing output files, once the new ones are complete (with
                                   --bundle, an existing payload file is removed)
       -h, --help                  show this help
 
-    Formats of this build: json cbor
+    Formats of this build: json cbor flightbox
 
     """
 
@@ -85,10 +93,15 @@ func parseCommandLine(_ arguments: [String]) -> ParsedCommandLine {
             case "-m", "--metadata":
                 parsed.metadataPath = value
             case "--format":
-                guard let documentFormat = parseDocumentFormat(value) else {
-                    return .usageError("unknown format \(value) (json or cbor)")
+                if isFlightboxFormatName(value) {
+                    parsed.documentFormat = .cbor
+                    parsed.isFlightboxFile = true
+                } else if let documentFormat = parseDocumentFormat(value) {
+                    parsed.documentFormat = documentFormat
+                    parsed.isFlightboxFile = false
+                } else {
+                    return .usageError("unknown format \(value) (json, cbor or flightbox)")
                 }
-                parsed.documentFormat = documentFormat
             default:
                 guard let chunkSize = parseChunkSize(value) else {
                     return .usageError("invalid chunk size \(value)")

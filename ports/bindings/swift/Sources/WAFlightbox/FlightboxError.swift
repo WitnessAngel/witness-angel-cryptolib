@@ -38,16 +38,26 @@ public enum FlightboxStatus: Int32, Sendable, CaseIterable {
 }
 
 /// The only error type of the library's own failures. Errors thrown by a caller's file handle, closure or payload
-/// source are propagated unchanged instead.
+/// source are propagated unchanged instead, except those of the destination of a flightbox file encryptor, which are
+/// the sink write failure error with the caller's error as `underlyingError`.
 public struct FlightboxError: Error, LocalizedError, CustomStringConvertible, Sendable, Equatable {
     /// The error category.
     public let status: FlightboxStatus
     /// The location of the faulty item in the device profile or the metadata, empty when there is none.
     public let location: String
+    /// The error thrown by the destination of a flightbox file encryptor (its file handle, or its write or commit
+    /// closure), which this sink write failure error reports; nil for every other error. Errors are equal when their
+    /// status and location are, whatever their underlying errors.
+    public let underlyingError: (any Error)?
 
-    public init(status: FlightboxStatus, location: String = "") {
+    public init(status: FlightboxStatus, location: String = "", underlyingError: (any Error)? = nil) {
         self.status = status
         self.location = location
+        self.underlyingError = underlyingError
+    }
+
+    public static func == (left: FlightboxError, right: FlightboxError) -> Bool {
+        left.status == right.status && left.location == right.location
     }
 
     /// The error of a native status that is not success; an unknown value gives the internal error.
@@ -68,7 +78,7 @@ public struct FlightboxError: Error, LocalizedError, CustomStringConvertible, Se
     /// followed by ` (at <location>)` when there is a location, such as
     /// `WA_STATUS_UNSUPPORTED_FORMAT: <description> (at device_profile_format)`. The `: <detail>` part of that layout
     /// never appears: errors of a caller's closure, file handle or payload source are propagated unchanged instead
-    /// of being wrapped.
+    /// of being wrapped, and the one wrapped by a flightbox file encryptor is given by `underlyingError` only.
     public var description: String {
         let text = "\(statusName): \(statusDescription)"
         return location.isEmpty ? text : "\(text) (at \(location))"

@@ -18,6 +18,9 @@ extension WAFlightboxTests {
                 ("clip.Crypt.Json", "clip"),
                 ("clip.crypt.CBOR", "clip"),
                 ("clip.crypt.json.crypt", "clip.crypt.json"),
+                ("Clip.FlightBox", "Clip"),
+                ("clip.flightbox.crypt", "clip.flightbox"),
+                ("clip.flightbox~", "clip.flightbox~"),
                 ("clip.crypt.xml", "clip.crypt.xml"),
                 ("clip.json", "clip.json"),
                 ("clipcrypt", "clipcrypt"),
@@ -54,7 +57,7 @@ extension WAFlightboxTests {
             var cryptainerSeenDuringReads = false
             var payloadFileSeenDuringReads = true
             let files = try CryptainerFiles.encryptToFiles(
-                profile: profile, offloaded: true, directory: directory, basename: "IMG_0001.MOV"
+                profile: profile, layout: .offloaded, directory: directory, basename: "IMG_0001.MOV"
             ) {
                 cryptainerSeenDuringReads = cryptainerSeenDuringReads
                     || FileManager.default.fileExists(atPath: expectedCryptainer.path)
@@ -84,7 +87,7 @@ extension WAFlightboxTests {
             defer { try? source.close() }
             let files = try CryptainerFiles.encryptToFiles(
                 profile: profile, metadata: ["sequence": 3], options: EncryptorOptions(documentFormat: .cbor),
-                offloaded: false, directory: directory, basename: "Clip.CRYPT", source: source, readChunkSize: 3000
+                layout: .inline, directory: directory, basename: "Clip.CRYPT", source: source, readChunkSize: 3000
             )
             #expect(files.cryptainerFile.lastPathComponent == "Clip.crypt.cbor")
             #expect(files.payloadFile == nil)
@@ -106,7 +109,7 @@ extension WAFlightboxTests {
             for basename in ["a", "b"] {
                 let error = #expect(throws: NSError.self, "\(basename)") {
                     try CryptainerFiles.encryptToFiles(
-                        profile: profile, offloaded: true, directory: directory, basename: basename
+                        profile: profile, layout: .offloaded, directory: directory, basename: basename
                     ) {
                         sourceWasRead = true
                         return nil
@@ -132,7 +135,7 @@ extension WAFlightboxTests {
             var chunkCount = 0
             let error = #expect(throws: NSError.self) {
                 try CryptainerFiles.encryptToFiles(
-                    profile: profile, options: EncryptorOptions(documentFormat: .cbor), offloaded: true,
+                    profile: profile, options: EncryptorOptions(documentFormat: .cbor), layout: .offloaded,
                     directory: directory, basename: "late"
                 ) {
                     chunkCount += 1
@@ -159,7 +162,7 @@ extension WAFlightboxTests {
             )
             #expect(throws: NSError.self) {
                 try CryptainerFiles.encryptToFiles(
-                    profile: profile, offloaded: false, directory: directory, basename: "link"
+                    profile: profile, layout: .inline, directory: directory, basename: "link"
                 ) { nil }
             }
             #expect(!FileManager.default.fileExists(atPath: target.path))
@@ -169,11 +172,11 @@ extension WAFlightboxTests {
             let profile = try TestFixtures.singleLayerProfile()
             let directory = try TestFixtures.makeTemporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            for offloaded in [true, false] {
+            for layout in CryptainerLayout.allCases {
                 var chunkCount = 0
                 #expect(throws: SourceFailure()) {
                     try CryptainerFiles.encryptToFiles(
-                        profile: profile, offloaded: offloaded, directory: directory, basename: "clip"
+                        profile: profile, layout: layout, directory: directory, basename: "clip"
                     ) {
                         chunkCount += 1
                         if chunkCount == 4 {
@@ -190,13 +193,15 @@ extension WAFlightboxTests {
             let profile = try TestFixtures.singleLayerProfile()
             let directory = try TestFixtures.makeTemporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            #expect(throws: FlightboxError.self) {
-                try CryptainerFiles.encryptToFiles(
-                    profile: profile, metadata: ["$uuid": "0123"], offloaded: true, directory: directory,
-                    basename: "clip"
-                ) { nil }
+            for layout in [CryptainerLayout.offloaded, .flightboxFile] {
+                #expect(throws: FlightboxError.self) {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, metadata: ["$uuid": "0123"], layout: layout, directory: directory,
+                        basename: "clip"
+                    ) { nil }
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
             }
-            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
         }
 
         @Test func basenamesThatAreNotFileNamesAreRefused() throws {
@@ -206,14 +211,14 @@ extension WAFlightboxTests {
             for basename in ["", ".crypt", ".", "..", "sub/clip", "nul\0byte", "../clip"] {
                 let error = #expect(throws: FlightboxError.self, "\(basename)") {
                     try CryptainerFiles.encryptToFiles(
-                        profile: profile, offloaded: true, directory: directory, basename: basename
+                        profile: profile, layout: .offloaded, directory: directory, basename: basename
                     ) { nil }
                 }
                 #expect(error?.status == .invalidArgument)
             }
             let error = #expect(throws: FlightboxError.self) {
                 try CryptainerFiles.encryptToFiles(
-                    profile: profile, offloaded: true, directory: directory, basename: "clip",
+                    profile: profile, layout: .offloaded, directory: directory, basename: "clip",
                     source: FileHandle.nullDevice, readChunkSize: 0
                 )
             }
@@ -225,14 +230,134 @@ extension WAFlightboxTests {
             let profile = try TestFixtures.singleLayerProfile()
             let directory = try TestFixtures.makeTemporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
+            for layout in CryptainerLayout.allCases {
+                let error = #expect(throws: NSError.self, "\(layout)") {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, layout: layout, directory: directory.appendingPathComponent("missing"),
+                        basename: "clip"
+                    ) { nil }
+                }
+                #expect(error?.domain == NSPOSIXErrorDomain)
+                #expect(error?.code == Int(ENOENT))
+            }
+        }
+
+        @Test func flightboxFileIsWrittenUnderItsTemporaryNameThenRenamed() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let payload = TestFixtures.generatedPayload(count: 70001)
+            let flightboxFile = directory.appendingPathComponent("IMG_0001.MOV.flightbox")
+            let temporaryFile = directory.appendingPathComponent("IMG_0001.MOV.flightbox~")
+            var offset = 0
+            var temporaryFileSizes: [Int] = []
+            var flightboxFileSeenDuringReads = false
+            // The documents are WA-CBOR whatever the format of the options
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, options: EncryptorOptions(documentFormat: .extendedJson), layout: .flightboxFile,
+                directory: directory, basename: "IMG_0001.MOV.FlightBox"
+            ) {
+                flightboxFileSeenDuringReads = flightboxFileSeenDuringReads
+                    || FileManager.default.fileExists(atPath: flightboxFile.path)
+                // The label and the head are written before the first read
+                temporaryFileSizes.append((try? Data(contentsOf: temporaryFile))?.count ?? -1)
+                guard offset < payload.count else { return nil }
+                let end = min(offset + 4099, payload.count)
+                defer { offset = end }
+                return payload[offset..<end]
+            }
+            #expect(files == EncryptedFiles(cryptainerFile: flightboxFile, payloadFile: nil))
+            #expect(!flightboxFileSeenDuringReads)
+            #expect((temporaryFileSizes.first ?? -1) > flightboxFileLabel.count)
+            #expect(temporaryFileSizes == temporaryFileSizes.sorted())
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["IMG_0001.MOV.flightbox"])
+            let file = try Data(contentsOf: flightboxFile)
+            #expect(file.prefix(flightboxFileLabel.count) == flightboxFileLabel)
+            #expect(file.count > payload.count)
+        }
+
+        @Test func existingFlightboxFilesAndLeftoversAreRefused() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let existingContent = Data("existing".utf8)
+            let existingNames = ["a.flightbox", "b.flightbox~"]
+            for existingName in existingNames {
+                try existingContent.write(to: directory.appendingPathComponent(existingName))
+            }
+            var sourceWasRead = false
+            for basename in ["a", "b"] {
+                let error = #expect(throws: NSError.self, "\(basename)") {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, layout: .flightboxFile, directory: directory, basename: basename
+                    ) {
+                        sourceWasRead = true
+                        return nil
+                    }
+                }
+                #expect(error?.domain == NSPOSIXErrorDomain)
+                #expect(error?.code == Int(EEXIST))
+            }
+            #expect(!sourceWasRead)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == existingNames)
+            for existingName in existingNames {
+                #expect(try Data(contentsOf: directory.appendingPathComponent(existingName)) == existingContent)
+            }
+            // A neighbouring payload file of another layout is neither refused nor touched
+            let payloadFile = directory.appendingPathComponent("c.crypt.cbor.payload")
+            try existingContent.write(to: payloadFile)
+            _ = try CryptainerFiles.encryptToFiles(
+                profile: profile, layout: .flightboxFile, directory: directory, basename: "c.crypt.cbor"
+            ) { nil }
+            #expect(try Data(contentsOf: payloadFile) == existingContent)
+            #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("c.flightbox").path))
+        }
+
+        @Test func flightboxFileAppearingDuringTheRecordingIsNotReplaced() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let flightboxFile = directory.appendingPathComponent("late.flightbox")
+            let lateContent = Data("created by someone else".utf8)
+            var chunkCount = 0
             let error = #expect(throws: NSError.self) {
                 try CryptainerFiles.encryptToFiles(
-                    profile: profile, offloaded: true, directory: directory.appendingPathComponent("missing"),
-                    basename: "clip"
-                ) { nil }
+                    profile: profile, layout: .flightboxFile, directory: directory, basename: "late"
+                ) {
+                    chunkCount += 1
+                    if chunkCount == 2 {
+                        try lateContent.write(to: flightboxFile)
+                        return nil
+                    }
+                    return Data(count: 5000)
+                }
             }
             #expect(error?.domain == NSPOSIXErrorDomain)
-            #expect(error?.code == Int(ENOENT))
+            #expect(error?.code == Int(EEXIST))
+            // The temporary file is removed, the other file is left as it was
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["late.flightbox"])
+            #expect(try Data(contentsOf: flightboxFile) == lateContent)
+        }
+
+        @Test func danglingSymbolicLinksAreNotFollowedByTheFlightboxLayout() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let target = directory.appendingPathComponent("target-not-created")
+            for linkName in ["final.flightbox", "temporary.flightbox~"] {
+                try FileManager.default.createSymbolicLink(
+                    at: directory.appendingPathComponent(linkName), withDestinationURL: target
+                )
+            }
+            for basename in ["final", "temporary"] {
+                let error = #expect(throws: NSError.self, "\(basename)") {
+                    try CryptainerFiles.encryptToFiles(
+                        profile: profile, layout: .flightboxFile, directory: directory, basename: basename
+                    ) { nil }
+                }
+                #expect(error?.code == Int(EEXIST))
+            }
+            #expect(!FileManager.default.fileExists(atPath: target.path))
         }
     }
 }

@@ -29,6 +29,78 @@ struct HostToolsTests {
         #expect(buildPayloadPath("clip.crypt.cbor") == "clip.crypt.cbor.payload")
     }
 
+    @Test func flightboxFilePathsFollowTheNamingOfTheSpecification() {
+        for (basename, path) in [
+            ("clip.mp4", "clip.mp4.flightbox"),
+            ("Clip.FLIGHTBOX", "Clip.flightbox"),
+            ("dir/clip.crypt.json", "dir/clip.flightbox"),
+            ("clip.Crypt", "clip.flightbox"),
+            ("clip.flightbox.flightbox", "clip.flightbox.flightbox"),
+            ("clip.flightbox~", "clip.flightbox~.flightbox"),
+        ] {
+            #expect(buildFlightboxFilePath(basename) == path)
+        }
+        for basename in ["", ".flightbox", "dir/", "dir\\", "dir/.FlightBox"] {
+            #expect(buildFlightboxFilePath(basename) == nil)
+        }
+        #expect(buildTemporaryFilePath("clip.flightbox") == "clip.flightbox~")
+        // The suffix is stripped for the other formats too
+        #expect(buildCryptainerPath("clip.FlightBox", documentFormat: .cbor) == "clip.crypt.cbor")
+    }
+
+    @Test func flightboxFormatIsParsedInAnyCase() {
+        var flightboxArguments = EncryptFileArguments(inputPath: "in", profilePath: "p")
+        flightboxArguments.documentFormat = .cbor
+        flightboxArguments.isFlightboxFile = true
+        for name in ["flightbox", "FlightBox", "FLIGHTBOX"] {
+            #expect(parseCommandLine(["--format", name, "-p", "p", "in"]) == .arguments(flightboxArguments))
+            #expect(isFlightboxFormatName(name))
+        }
+        // The last format given is the one
+        #expect(parseCommandLine(["--format", "flightbox", "--format", "json", "-p", "p", "in"])
+            == .arguments(.init(inputPath: "in", profilePath: "p")))
+        for invalid in ["flightbox ", "flightboxes", "fli\u{121}htbox", ""] {
+            #expect(!isFlightboxFormatName(invalid))
+            #expect(parseCommandLine(["--format", invalid, "-p", "p", "in"])
+                == .usageError("unknown format \(invalid) (json, cbor or flightbox)"))
+        }
+        #expect(parseDocumentFormat("flightbox") == nil)
+        #expect(encryptFileUsage.hasSuffix("\nFormats of this build: json cbor flightbox\n"))
+    }
+
+    @Test func flightboxFileOperations() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let temporaryPath = directory.path + "/clip.flightbox~"
+        let finalPath = directory.path + "/clip.flightbox"
+        closeQuietly(try #require(createNewFile(temporaryPath, mode: 0o600)))
+        #expect(!pathIsTaken(finalPath))
+        #expect(pathIsTaken(temporaryPath))
+        // A dangling symbolic link takes its path
+        try FileManager.default.createSymbolicLink(atPath: directory.path + "/link", withDestinationPath: "missing")
+        #expect(pathIsTaken(directory.path + "/link"))
+        #expect(!fileExists(directory.path + "/link"))
+        #expect(linkFile(temporaryPath, finalPath) == 0)
+        #expect(linkFile(temporaryPath, finalPath) == EEXIST)
+        #expect(linkFile(temporaryPath, directory.path + "/link") == EEXIST)
+        #expect(filesAreSame(temporaryPath, finalPath))
+        #expect(deleteFile(finalPath))
+        // Permissions are copied from a regular file only
+        closeQuietly(try #require(createNewFile(finalPath)))
+        #expect(chmod(finalPath, 0o640) == 0)
+        #expect(copyPermissionsOfRegularFile(from: finalPath, to: temporaryPath))
+        #expect(try FileManager.default.attributesOfItem(atPath: temporaryPath)[.posixPermissions] as? Int == 0o640)
+        #expect(copyPermissionsOfRegularFile(from: directory.path + "/link", to: temporaryPath))
+        #expect(copyPermissionsOfRegularFile(from: directory.path + "/missing", to: temporaryPath))
+        #expect(try FileManager.default.attributesOfItem(atPath: temporaryPath)[.posixPermissions] as? Int == 0o640)
+        #expect(synchronizeDirectory(ofFile: finalPath))
+        #expect(synchronizeDirectory(ofFile: directory.path + "//clip.flightbox"))
+        #expect(synchronizeDirectory(ofFile: "clip.flightbox"))
+        #expect(synchronizeDirectory(ofFile: "/clip.flightbox"))
+        #expect(!synchronizeDirectory(ofFile: directory.path + "/missing/clip.flightbox"))
+    }
+
     @Test func formatsAndNumbersAreParsedAsTheOtherToolsDo() {
         #expect(parseDocumentFormat("JSON") == .extendedJson)
         #expect(parseDocumentFormat("cbor") == .cbor)

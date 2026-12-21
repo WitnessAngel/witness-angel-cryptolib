@@ -17,6 +17,13 @@ import WAFlightbox
 // the storage device, and together: when one of them cannot be replaced, the other one is put back. `--bundle` refuses
 // an existing payload file too, and removes it with `--force`. Output files that are one of the input files are always
 // refused.
+//
+// With `--format flightbox`, the output is a flightbox file (`docs/specifications/flightbox_file_format.md`), which
+// the encryptor writes as it encrypts, into `<flightbox file>~`: created by its first write, flushed to the storage
+// device at each commit it asks for, and renamed to the flightbox file once finished (section 3 of
+// `docs/flightbox_specifications/flightbox_cli_specification.md`). Without `--force`, the renaming never replaces a
+// file: it is a hard link followed by the deletion of the temporary name, or, where hard links fail, a check that
+// nothing exists followed by a renaming.
 
 private func printStatusError(_ context: String, _ status: FlightboxStatus, location: String = "") {
     let suffix = location.isEmpty ? "" : " at \(location)"
@@ -29,6 +36,8 @@ private func status(of error: any Error) -> FlightboxStatus {
 }
 
 private struct PayloadFileWriteError: Error {}
+
+private struct FlightboxFileWriteError: Error {}
 
 /// An output file. Without `--force` it is created exclusively at its final path; with `--force` it is written to a new
 /// temporary file next to it, renamed over the final path only once complete (see `commitOutputs`), so that a failure
@@ -110,34 +119,120 @@ private final class CliOutput: @unchecked Sendable {
     }
 }
 
-/// Step 2 over the whole input, and its end; nil after an error, already reported. The payload output, if any, is
-/// created once the encryptor is, which validates the metadata and the options.
-private func encryptPayload(
+/// The output of `--format flightbox`: the destination of the encryptor, written under the temporary name of the
+/// flightbox file, and renamed to it once finished (section 3.4 of the command-line specification).
+///
+/// `@unchecked Sendable`, which the closures of an encryptor require: the tool has one thread, and the closures are
+/// called on it.
+private final class FlightboxFileOutput: @unchecked Sendable {
+    let finalPath: String
+    let temporaryPath: String
+    private let isForced: Bool
+    /// From the first write of the encryptor on
+    private var file: BufferedOutputFile?
+    /// The temporary file was created by this run, and is deleted on failure
+    private var isCreated = false
+
+    init(finalPath: String, isForced: Bool) {
+        self.finalPath = finalPath
+        temporaryPath = buildTemporaryFilePath(finalPath)
+        self.isForced = isForced
+    }
+
+    /// Create the temporary file, exclusively: with `--force`, a leftover one is deleted first (a symbolic link
+    /// itself, not its target). It has the permissions `0644` narrowed by the umask. Whether it succeeded.
+    private func create() -> Bool {
+        if isForced, pathIsTaken(temporaryPath), !deleteFile(temporaryPath) {
+            return false
+        }
+        guard let fileDescriptor = createNewFile(temporaryPath, mode: 0o644) else { return false }
+        isCreated = true
+        file = BufferedOutputFile(fileDescriptor: fileDescriptor)
+        return true
+    }
+
+    /// The write closure of the encryptor: the temporary file is created by the first write.
+    func write(_ bytes: Data) throws {
+        if file == nil, !create() {
+            throw FlightboxFileWriteError()
+        }
+        guard file?.write(bytes) == true else { throw FlightboxFileWriteError() }
+    }
+
+    /// The commit closure of the encryptor: what is buffered, then the file, to its storage device.
+    func commit() throws {
+        guard file?.commit() == true else { throw FlightboxFileWriteError() }
+    }
+
+    /// Step 10: flush and close the temporary file; whether it succeeded.
+    func close() -> Bool {
+        defer { file = nil }
+        return file?.finish() ?? false
+    }
+
+    /// Step 11: rename the closed temporary file to the flightbox file, replacing it only with `--force`; whether it
+    /// succeeded, the error being reported.
+    func rename() -> Bool {
+        if isForced {
+            // Section 3.6, steps 2 and 3, for a replaced regular file
+            guard copyPermissionsOfRegularFile(from: finalPath, to: temporaryPath),
+                replaceFile(temporaryPath, finalPath)
+            else {
+                printError("Error: cannot replace \(finalPath)")
+                return false
+            }
+        } else {
+            let linkErrorCode = linkFile(temporaryPath, finalPath)
+            if linkErrorCode == 0 {
+                guard deleteFile(temporaryPath) else {
+                    // Back to the state before the renaming, the temporary file being deleted afterwards
+                    _ = deleteFile(finalPath)
+                    printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
+                    return false
+                }
+            } else if linkErrorCode == EEXIST || pathIsTaken(finalPath) {
+                printError("Error: \(finalPath) already exists (use --force to overwrite it)")
+                return false
+            } else if !replaceFile(temporaryPath, finalPath) {
+                // No hard links here: checked, then renamed
+                printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
+                return false
+            }
+        }
+        // Now the flightbox file
+        isCreated = false
+        return true
+    }
+
+    /// Close, and delete the temporary file if created by this run and not renamed.
+    func discard() {
+        file = nil
+        if isCreated {
+            _ = deleteFile(temporaryPath)
+            isCreated = false
+        }
+    }
+}
+
+/// Step 2 over the whole input, and its end, with the encryptor created by `createEncryptor`; nil after an error,
+/// already reported. `openPayloadOutput` is called once the encryptor is created, which validates the metadata and the
+/// options, before any chunk is given to it; it reports its errors.
+private func encryptInput(
     _ arguments: EncryptFileArguments,
-    profile: DeviceProfile,
-    metadata: CryptainerMetadata?,
-    payloadOutput: CliOutput?,
+    createEncryptor: () throws -> CryptainerEncryptor,
+    openPayloadOutput: () -> Bool,
     inputFileDescriptor: Int32,
     chunk: UnsafeMutableRawBufferPointer
 ) -> FinishedCryptainer? {
-    let options = EncryptorOptions(documentFormat: arguments.documentFormat)
     let encryptor: CryptainerEncryptor
     do {
-        if let payloadOutput {
-            encryptor = try CryptainerEncryptor(offloaded: profile, metadata: metadata, options: options) { bytes in
-                guard payloadOutput.write(bytes) else { throw PayloadFileWriteError() }
-            }
-        } else {
-            encryptor = try CryptainerEncryptor(inline: profile, metadata: metadata, options: options)
-        }
+        encryptor = try createEncryptor()
     } catch {
         printStatusError("cryptainer creation failed", status(of: error))
         return nil
     }
     defer { encryptor.close() }
-    if let payloadOutput, !payloadOutput.create(isForced: arguments.isForced) {
-        return nil
-    }
+    guard openPayloadOutput() else { return nil }
     while true {
         guard let readCount = readFully(inputFileDescriptor, into: chunk) else {
             printError("Error: cannot read the input file \(arguments.inputPath)")
@@ -211,15 +306,10 @@ private func commitOutputs(
     return false
 }
 
-/// Run the encryption proper: the payload file first and the cryptainer last (also renamed in that order with
-/// `--force`). Whether it succeeded.
-private func encrypt(
+/// Run `body` with the input file and a buffer of a chunk; false after an error, already reported.
+private func withInput(
     _ arguments: EncryptFileArguments,
-    profile: DeviceProfile,
-    metadata: CryptainerMetadata?,
-    cryptainerOutput: CliOutput,
-    payloadOutput: CliOutput?,
-    payloadPath: String
+    _ body: (_ inputFileDescriptor: Int32, _ chunk: UnsafeMutableRawBufferPointer) -> Bool
 ) -> Bool {
     let isStandardInput = arguments.inputPath == "-"
     guard let inputFileDescriptor = isStandardInput ? STDIN_FILENO : openForReading(arguments.inputPath) else {
@@ -237,13 +327,39 @@ private func encrypt(
         return false
     }
     defer { free(chunkStart) }
-    guard
-        let finished = encryptPayload(
-            arguments, profile: profile, metadata: metadata, payloadOutput: payloadOutput,
+    return body(inputFileDescriptor, UnsafeMutableRawBufferPointer(start: chunkStart, count: arguments.chunkSize))
+}
+
+/// Run the encryption proper: the payload file first and the cryptainer last (also renamed in that order with
+/// `--force`). Whether it succeeded.
+private func encrypt(
+    _ arguments: EncryptFileArguments,
+    profile: DeviceProfile,
+    metadata: CryptainerMetadata?,
+    cryptainerOutput: CliOutput,
+    payloadOutput: CliOutput?,
+    payloadPath: String
+) -> Bool {
+    var encryptionResult: FinishedCryptainer?
+    let isEncrypted = withInput(arguments) { inputFileDescriptor, chunk in
+        let options = EncryptorOptions(documentFormat: arguments.documentFormat)
+        encryptionResult = encryptInput(
+            arguments,
+            createEncryptor: {
+                guard let payloadOutput else {
+                    return try CryptainerEncryptor(inline: profile, metadata: metadata, options: options)
+                }
+                return try CryptainerEncryptor(offloaded: profile, metadata: metadata, options: options) { bytes in
+                    guard payloadOutput.write(bytes) else { throw PayloadFileWriteError() }
+                }
+            },
+            openPayloadOutput: { payloadOutput?.create(isForced: arguments.isForced) ?? true },
             inputFileDescriptor: inputFileDescriptor,
-            chunk: UnsafeMutableRawBufferPointer(start: chunkStart, count: arguments.chunkSize)
+            chunk: chunk
         )
-    else {
+        return encryptionResult != nil
+    }
+    guard isEncrypted, let finished = encryptionResult else {
         return false
     }
     if let payloadOutput, !payloadOutput.finish() {
@@ -288,23 +404,26 @@ private func checkOutputIsNotAnInput(_ arguments: EncryptFileArguments, outputPa
     return true
 }
 
-/// Everything after the parsing of the command line; whether it succeeded.
-private func run(_ arguments: EncryptFileArguments, cryptainerOutput: CliOutput, payloadOutput: CliOutput?) -> Bool {
-    // Output names, refused early (nothing is generated then) when existing, or when one of the input files. The payload
-    // file too when the cryptainer is inline: a file there would pass for the payload of the cryptainer, so it is
-    // refused, or removed with `--force`
-    let payloadPath = buildPayloadPath(cryptainerOutput.finalPath)
-    let outputPaths = [cryptainerOutput.finalPath, payloadPath]
+/// Refuse output paths that are input files, and, without `--force`, existing ones (`isTaken` telling); whether none
+/// was refused, a refusal being reported.
+private func checkOutputs(
+    _ arguments: EncryptFileArguments, outputPaths: [String], isTaken: (String) -> Bool
+) -> Bool {
     guard outputPaths.allSatisfy({ checkOutputIsNotAnInput(arguments, outputPath: $0) }) else { return false }
-    if !arguments.isForced, let existingPath = outputPaths.first(where: fileExists) {
+    if !arguments.isForced, let existingPath = outputPaths.first(where: isTaken) {
         printError("Error: \(existingPath) already exists (use --force to overwrite it)")
         return false
     }
+    return true
+}
 
-    // Profile and metadata
+/// Steps 5 and 6: the device profile and the metadata; nil after an error, already reported.
+private func loadProfileAndMetadata(
+    _ arguments: EncryptFileArguments
+) -> (profile: DeviceProfile, metadata: CryptainerMetadata?)? {
     guard let profileBytes = readFile(arguments.profilePath) else {
         printError("Error: cannot read the profile \(arguments.profilePath)")
-        return false
+        return nil
     }
     let profile: DeviceProfile
     do {
@@ -313,24 +432,77 @@ private func run(_ arguments: EncryptFileArguments, cryptainerOutput: CliOutput,
         printStatusError(
             "invalid device profile", status(of: error), location: (error as? FlightboxError)?.location ?? ""
         )
-        return false
+        return nil
     }
     var metadata: CryptainerMetadata?
     if let metadataPath = arguments.metadataPath {
         guard let metadataBytes = readFile(metadataPath) else {
             printError("Error: cannot read the metadata \(metadataPath)")
-            return false
+            return nil
         }
         if let failure = metadataDecodingFailure(profileBytes: profileBytes, metadataBytes: metadataBytes) {
             printStatusError("invalid metadata", failure)
-            return false
+            return nil
         }
         metadata = CryptainerMetadata(waCbor: metadataBytes)
+    }
+    return (profile, metadata)
+}
+
+/// Everything after the parsing of the command line; whether it succeeded.
+private func run(_ arguments: EncryptFileArguments, cryptainerOutput: CliOutput, payloadOutput: CliOutput?) -> Bool {
+    // Output names, refused early (nothing is generated then) when existing, or when one of the input files. The payload
+    // file too when the cryptainer is inline: a file there would pass for the payload of the cryptainer, so it is
+    // refused, or removed with `--force`
+    let payloadPath = buildPayloadPath(cryptainerOutput.finalPath)
+    guard
+        checkOutputs(arguments, outputPaths: [cryptainerOutput.finalPath, payloadPath], isTaken: fileExists),
+        case let (profile, metadata)? = loadProfileAndMetadata(arguments)
+    else {
+        return false
     }
     return encrypt(
         arguments, profile: profile, metadata: metadata, cryptainerOutput: cryptainerOutput,
         payloadOutput: payloadOutput, payloadPath: payloadPath
     )
+}
+
+/// Everything after the parsing of the command line, with `--format flightbox`; whether it succeeded.
+private func runFlightboxFile(_ arguments: EncryptFileArguments, output: FlightboxFileOutput) -> Bool {
+    guard
+        checkOutputs(arguments, outputPaths: [output.finalPath, output.temporaryPath], isTaken: pathIsTaken),
+        case let (profile, metadata)? = loadProfileAndMetadata(arguments)
+    else {
+        return false
+    }
+    let isEncrypted = withInput(arguments) { inputFileDescriptor, chunk in
+        encryptInput(
+            arguments,
+            createEncryptor: {
+                try CryptainerEncryptor(
+                    flightboxFile: profile, metadata: metadata, options: EncryptorOptions(documentFormat: .cbor),
+                    write: { bytes in try output.write(bytes) },
+                    commit: { try output.commit() }
+                )
+            },
+            openPayloadOutput: { true },
+            inputFileDescriptor: inputFileDescriptor,
+            chunk: chunk
+        ) != nil
+    }
+    guard isEncrypted else { return false }
+    guard output.close() else {
+        printError("Error: cannot write \(output.temporaryPath)")
+        return false
+    }
+    guard output.rename() else { return false }
+    // The renaming is with the directory
+    guard synchronizeDirectory(ofFile: output.finalPath) else {
+        printError("Error: cannot synchronize the directory of \(output.finalPath)")
+        return false
+    }
+    printOutput(output.finalPath)
+    return true
 }
 
 /// Run `wa_flightbox_encrypt_file_cli`: its exit status. Nil arguments are ones that are not valid UTF-8.
@@ -348,6 +520,17 @@ public func runEncryptFileCommandLine(_ commandLine: [String]?) -> Int32 {
         arguments = parsed
     }
     let basename = arguments.outputBasename ?? arguments.inputPath
+    if arguments.isFlightboxFile {
+        guard let flightboxFilePath = buildFlightboxFilePath(basename) else {
+            printError("Error: invalid output basename")
+            return exitFailure
+        }
+        let output = FlightboxFileOutput(finalPath: flightboxFilePath, isForced: arguments.isForced)
+        let isSuccessful = runFlightboxFile(arguments, output: output)
+        // On failure, delete the temporary file if this run created it
+        output.discard()
+        return isSuccessful ? exitSuccess : exitFailure
+    }
     guard let cryptainerPath = buildCryptainerPath(basename, documentFormat: arguments.documentFormat) else {
         printError("Error: invalid output basename")
         return exitFailure

@@ -166,7 +166,8 @@ Development
     `FLIGHTBOX_FILE`) instead of the `offloaded` boolean
   - Swift: `CryptainerEncryptor(flightboxFile:metadata:options:fileHandle:)`, committed with `synchronize()`, and
     `CryptainerEncryptor(flightboxFile:metadata:options:write:commit:)`, `isFlightboxFile`,
-    `CryptainerFiles.flightboxFileName(basename:)`, `flightboxFileSuffix` and `temporaryFileSuffix`; **BREAKING**
+    `CryptainerFiles.flightboxFileName(basename:)`, `flightboxFileSuffix` and `temporaryFileSuffix`, and
+    `FlightboxError.underlyingError`, the error of the destination behind a sink write failure; **BREAKING**
     (unpublished): `CryptainerFiles.encryptToFiles()` takes `layout:` (`.inline`, `.offloaded`, `.flightboxFile`)
     instead of `offloaded:`
   - the native library of the Java and Swift bindings: `wa_ffi_encryptor_create_flightbox_file()`, which lends the

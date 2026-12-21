@@ -6,7 +6,7 @@ import Foundation
 import Testing
 import WAFlightbox
 
-// The example of README.md, without its import lines, which a test compares with the README
+// The examples of README.md, without their import lines, which a test compares with the README
 
 // README example start
 func encryptRecording(profileBytes: Data, chunks: [Data], payloadFile: FileHandle,
@@ -26,6 +26,23 @@ func encryptRecording(profileBytes: Data, chunks: [Data], payloadFile: FileHandl
 }
 // README example end
 
+// README flightbox example start
+func recordFlightboxFile(profileBytes: Data, chunks: [Data], directory: URL) throws -> URL {
+    let profile = try DeviceProfile(cbor: profileBytes)
+    var remainingChunks = chunks.makeIterator()
+    let files = try CryptainerFiles.encryptToFiles(
+        profile: profile,
+        metadata: ["device_id": "fb-07"],
+        layout: .flightboxFile,  // WA-CBOR documents
+        directory: directory,
+        basename: "recording"
+    ) {
+        remainingChunks.next()
+    }
+    return files.cryptainerFile  // .../recording.flightbox
+}
+// README flightbox example end
+
 extension WAFlightboxTests {
     @Suite struct ReadmeExampleTests {
         static func linesBetween(_ text: String, start: String, end: String) -> [String] {
@@ -38,16 +55,16 @@ extension WAFlightboxTests {
             return Array(lines[(startIndex + 1)..<endIndex])
         }
 
-        @Test func readmeExampleIsTheCodeOfThisFile() throws {
+        @Test(arguments: [("## Usage", "README example"), ("### Flightbox files", "README flightbox example")])
+        func readmeExampleIsTheCodeOfThisFile(sectionTitle: String, marker: String) throws {
             let swiftDirectory = TestFixtures.repositoryDirectory.appendingPathComponent("ports/bindings/swift")
             let readme = try String(contentsOf: swiftDirectory.appendingPathComponent("README.md"), encoding: .utf8)
-            let usageSection = try #require(readme.components(separatedBy: "## Usage").dropFirst().first)
-            let readmeExample = Self.linesBetween(usageSection, start: "```swift", end: "```")
+            let section = try #require(readme.components(separatedBy: "\n" + sectionTitle + "\n").dropFirst().first)
+            let readmeExample = Self.linesBetween(section, start: "```swift", end: "```")
                 .filter { !$0.hasPrefix("import ") }
                 .drop { $0.isEmpty }
             let thisFile = try String(contentsOf: URL(fileURLWithPath: #filePath), encoding: .utf8)
-            let testedExample = Self.linesBetween(thisFile, start: "// README example start",
-                                                  end: "// README example end")
+            let testedExample = Self.linesBetween(thisFile, start: "// \(marker) start", end: "// \(marker) end")
             #expect(!testedExample.isEmpty)
             #expect(Array(readmeExample) == testedExample)
         }
@@ -71,6 +88,19 @@ extension WAFlightboxTests {
             try cryptainerHandle.close()
             #expect(try Data(contentsOf: payloadFile).count >= 5003)
             #expect((try #require(try Data(contentsOf: cryptainerFile).first)) >> 5 == 5)
+        }
+
+        @Test func readmeFlightboxExampleRuns() throws {
+            let goldenCase = try #require(TestFixtures.goldenCases.first)
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let file = try recordFlightboxFile(
+                profileBytes: goldenCase.profileCbor, chunks: [Data(count: 5000), Data(), Data(count: 3)],
+                directory: directory
+            )
+            #expect(file == directory.appendingPathComponent("recording.flightbox"))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["recording.flightbox"])
+            #expect(try Data(contentsOf: file).prefix(4) == Data([0xd9, 0xd9, 0xf8, 0xda]))
         }
     }
 }

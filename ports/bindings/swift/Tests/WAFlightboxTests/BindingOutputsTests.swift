@@ -185,7 +185,7 @@ extension WAFlightboxTests {
             var offset = 0
             let offloadedFiles = try CryptainerFiles.encryptToFiles(
                 profile: singleLayerProfile, metadata: CryptainerMetadata(TestFixtures.nonAsciiMetadataTree),
-                offloaded: true, directory: directory, basename: "IMG_0001.MOV"
+                layout: .offloaded, directory: directory, basename: "IMG_0001.MOV"
             ) {
                 guard offset < payload.count else { return nil }
                 let end = min(offset + 65536, payload.count)
@@ -202,12 +202,54 @@ extension WAFlightboxTests {
             let source = try FileHandle(forReadingFrom: sourceFile)
             defer { try? source.close() }
             let inlineFiles = try CryptainerFiles.encryptToFiles(
-                profile: singleLayerProfile, options: EncryptorOptions(documentFormat: .cbor), offloaded: false,
+                profile: singleLayerProfile, options: EncryptorOptions(documentFormat: .cbor), layout: .inline,
                 directory: directory, basename: "Clip.CRYPT", source: source
             )
             #expect(inlineFiles.cryptainerFile.lastPathComponent == "Clip.crypt.cbor")
             writer.record(name: "file_helper_inline", profileName: singleLayerProfileName,
                           cryptainerName: "Clip.crypt.cbor", offloaded: false, metadataName: nil, payload: payload)
+
+            // Flightbox files: every golden profile through closures, with the non-ASCII metadata; a file handle; an
+            // empty payload; and the file helper, which renames its temporary file
+            for goldenCase in TestFixtures.goldenProfileCases {
+                let profile = try DeviceProfile(cbor: goldenCase.profileCbor)
+                let file = ByteCollector()
+                let encryptor = try CryptainerEncryptor(
+                    flightboxFile: profile, metadata: CryptainerMetadata(TestFixtures.nonAsciiMetadataTree),
+                    write: { file.append($0) }, commit: {}
+                )
+                try encryptInChunks(encryptor, payload: payload, chunkSize: 4099)
+                let finished = try encryptor.finalizeCryptainer()
+                let name = "\(goldenCase.profileName)_flightbox"
+                let cryptainerName = name + finished.cryptainerSuffix
+                try file.bytes.write(to: directory.appendingPathComponent(cryptainerName))
+                writer.record(name: name, profileName: goldenCase.profileName, cryptainerName: cryptainerName,
+                              offloaded: false, metadataName: "non_ascii", payload: payload)
+            }
+            for (name, flightboxPayload) in [("file_handle_flightbox", largePayload), ("empty_flightbox", Data())] {
+                let cryptainerName = name + flightboxFileSuffix
+                let fileHandle = try writer.newFileHandle(named: cryptainerName)
+                let encryptor = try CryptainerEncryptor(
+                    flightboxFile: singleLayerProfile, metadata: CryptainerMetadata(TestFixtures.asciiMetadataTree),
+                    fileHandle: fileHandle
+                )
+                try encryptInChunks(encryptor, payload: flightboxPayload, chunkSize: 65536)
+                _ = try encryptor.finalizeCryptainer()
+                try fileHandle.close()
+                writer.record(name: name, profileName: singleLayerProfileName, cryptainerName: cryptainerName,
+                              offloaded: false, metadataName: "ascii", payload: flightboxPayload)
+            }
+            try source.seek(toOffset: 0)
+            let flightboxFiles = try CryptainerFiles.encryptToFiles(
+                profile: singleLayerProfile, layout: .flightboxFile, directory: directory, basename: "Clip.FlightBox",
+                source: source, readChunkSize: 10000
+            )
+            #expect(flightboxFiles == EncryptedFiles(
+                cryptainerFile: directory.appendingPathComponent("Clip.flightbox"), payloadFile: nil
+            ))
+            #expect(!fileManager.fileExists(atPath: directory.appendingPathComponent("Clip.flightbox~").path))
+            writer.record(name: "file_helper_flightbox", profileName: singleLayerProfileName,
+                          cryptainerName: "Clip.flightbox", offloaded: false, metadataName: nil, payload: payload)
 
             try writer.writeManifest()
         }

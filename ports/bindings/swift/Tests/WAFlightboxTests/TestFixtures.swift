@@ -114,6 +114,9 @@ struct GoldenCase: Decodable, Sendable, CustomTestStringConvertible {
     let startTime: UInt64
     let cryptainerBase64: String
     let payloadCiphertextBase64: String
+    /// The whole flightbox file, for a flightbox file case; its cryptainer is then the tail, and its payload
+    /// ciphertext the content of the chunks.
+    let flightboxFileHex: String?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -129,6 +132,7 @@ struct GoldenCase: Decodable, Sendable, CustomTestStringConvertible {
         case startTime = "start_time"
         case cryptainerBase64 = "cryptainer_base64"
         case payloadCiphertextBase64 = "payload_ciphertext_base64"
+        case flightboxFileHex = "flightbox_file_hex"
     }
 
     var testDescription: String { name }
@@ -141,6 +145,7 @@ struct GoldenCase: Decodable, Sendable, CustomTestStringConvertible {
     var cryptainer: Data { Data(base64Encoded: cryptainerBase64) ?? Data() }
     var payloadCiphertext: Data { Data(base64Encoded: payloadCiphertextBase64) ?? Data() }
     var metadataCbor: Data? { metadataCborBase64.flatMap { Data(base64Encoded: $0) } }
+    var flightboxFile: Data? { flightboxFileHex.flatMap { Data(hexadecimal: $0) } }
 
     var options: EncryptorOptions {
         EncryptorOptions(documentFormat: documentFormat == "cbor" ? .cbor : .extendedJson)
@@ -263,6 +268,64 @@ func deterministicEncryptor(
             encryptorOut, location, capacity
         )
     }
+}
+
+/// Flightbox file encryptor creation with the deterministic generator and clock of the test drivers (test-support
+/// library).
+func deterministicFlightboxFileEncryptor(
+    profile: DeviceProfile,
+    metadata: CryptainerMetadata? = nil,
+    options: EncryptorOptions = EncryptorOptions(),
+    destination: FlightboxFileDestination,
+    seed: UInt64,
+    startTime: UInt64 = UInt64(WA_FFI_TEST_DEFAULT_START_TIME)
+) throws -> CryptainerEncryptor {
+    try CryptainerEncryptor(
+        profile: profile,
+        metadata: metadata,
+        options: options,
+        flightboxFileDestination: destination
+    ) { profile, metadataCbor, metadataCborLength, hasMetadata, options, encryptorOut, head, headLength, location,
+        capacity in
+        wa_ffi_test_encryptor_create_flightbox_file_deterministic(
+            profile, metadataCbor, metadataCborLength, hasMetadata, options, seed, startTime, encryptorOut, head,
+            headLength, location, capacity
+        )
+    }
+}
+
+/// The label of a flightbox file, `D9 D9 F8 DA 57 41 43 53 43 42 4F 52` (section 2 of the format specification).
+let flightboxFileLabel = Data([0xd9, 0xd9, 0xf8, 0xda, 0x57, 0x41, 0x43, 0x53, 0x43, 0x42, 0x4f, 0x52])
+
+/// The content of a chunk item of a flightbox file (a CBOR byte string of definite length, in its shortest form),
+/// nil for no bytes; an issue is recorded for anything else.
+func chunkItemContent(_ bytes: Data) -> Data? {
+    let bytes = Data(bytes)
+    guard let initialByte = bytes.first else { return nil }
+    guard initialByte >> 5 == 2 else {
+        Issue.record("a chunk item starts with \(initialByte), not a byte string")
+        return nil
+    }
+    let additionalInformation = Int(initialByte & 0x1f)
+    var headerLength = 1
+    var contentLength = additionalInformation
+    if additionalInformation >= 24 {
+        guard additionalInformation <= 27 else {
+            Issue.record("a chunk item has the additional information \(additionalInformation)")
+            return nil
+        }
+        headerLength = 1 + (1 << (additionalInformation - 24))
+        guard bytes.count >= headerLength else {
+            Issue.record("a chunk item of \(bytes.count) bytes has a header of \(headerLength) bytes")
+            return nil
+        }
+        contentLength = bytes[1..<headerLength].reduce(0) { $0 << 8 | Int($1) }
+        let shortestLimit = [24, 256, 65536, 1 << 32][additionalInformation - 24]
+        #expect(contentLength >= shortestLimit, "the length of a chunk item is not in its shortest form")
+    }
+    #expect(contentLength > 0, "an empty chunk item")
+    #expect(bytes.count == headerLength + contentLength, "a chunk call gives one whole chunk item")
+    return bytes.count == headerLength + contentLength ? Data(bytes[headerLength...]) : nil
 }
 
 /// A thread-safe byte accumulator, for payload closures.

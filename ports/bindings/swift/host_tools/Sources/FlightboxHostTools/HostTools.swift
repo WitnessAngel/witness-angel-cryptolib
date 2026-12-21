@@ -46,24 +46,52 @@ func validatedArguments(count: Int, pointers: UnsafeMutablePointer<UnsafeMutable
     return arguments
 }
 
+/// The UTF-8 bytes of a name with the letters of ASCII lowercased, and those only: the long s would pass for an "s" in a
+/// comparison of characters.
+private func asciiLowercasedBytes(_ name: String) -> [UInt8] {
+    name.utf8.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 + 32 : $0 }
+}
+
 /// `json` or `cbor`, in any case; nil for anything else.
 func parseDocumentFormat(_ name: String) -> DocumentFormat? {
-    // Letters of ASCII only: the long s would pass for an "s" in a comparison of characters
-    let lowercasedBytes = name.utf8.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 + 32 : $0 }
+    let lowercasedBytes = asciiLowercasedBytes(name)
     if lowercasedBytes == Array("json".utf8) {
         return .extendedJson
     }
     return lowercasedBytes == Array("cbor".utf8) ? .cbor : nil
 }
 
-/// The path of the cryptainer file of an output basename: a trailing `.crypt`, `.crypt.json` or `.crypt.cbor`, in any
-/// case, is replaced by the lowercase suffix of the format. Nil when nothing is left to name the file.
-func buildCryptainerPath(_ basename: String, documentFormat: DocumentFormat) -> String? {
+/// Whether the format is `flightbox`, in any case.
+func isFlightboxFormatName(_ name: String) -> Bool {
+    asciiLowercasedBytes(name) == Array("flightbox".utf8)
+}
+
+/// An output basename without its trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any case
+/// (section 3.3 of the command-line specification); nil when nothing is left to name a file.
+private func outputStem(_ basename: String) -> String? {
     let stem = CryptainerFiles.normalizedCryptainerBasename(basename)
     guard let lastByte = stem.utf8.last, lastByte != UInt8(ascii: "/"), lastByte != UInt8(ascii: "\\") else {
         return nil
     }
-    return stem + documentFormat.cryptainerSuffix
+    return stem
+}
+
+/// The path of the cryptainer file of an output basename: a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
+/// `.flightbox`, in any case, is replaced by the lowercase suffix of the format. Nil when nothing is left to name the
+/// file.
+func buildCryptainerPath(_ basename: String, documentFormat: DocumentFormat) -> String? {
+    outputStem(basename).map { $0 + documentFormat.cryptainerSuffix }
+}
+
+/// The path of the flightbox file of an output basename, named as a cryptainer file is (see `buildCryptainerPath`);
+/// nil when nothing is left to name the file.
+func buildFlightboxFilePath(_ basename: String) -> String? {
+    outputStem(basename).map { $0 + flightboxFileSuffix }
+}
+
+/// The temporary name of a flightbox file being written: `<flightbox file>~`.
+func buildTemporaryFilePath(_ flightboxFilePath: String) -> String {
+    flightboxFilePath + temporaryFileSuffix
 }
 
 /// The path of the offloaded payload file of a cryptainer file.

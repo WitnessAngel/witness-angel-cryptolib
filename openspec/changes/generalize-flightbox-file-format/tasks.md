@@ -83,15 +83,15 @@
 
 ## 9. Swift binding
 
-- [ ] 9.1 Add `init(flightboxFile:)` over a `FileHandle` and over a pair of closures, plus `isFlightboxFile`, the constants and the basename helpers. Verify with Swift tests for the scenarios of the `swift-flightbox-bindings` delta, on Linux in WSL.
-- [ ] 9.2 Add the flightbox layout to the Swift file helper, with the rename without replacement of D8 (`renamex_np` on Apple systems, `renameat2` or `link`/`unlink` on Linux). Verify with Swift helper tests on Linux.
-- [ ] 9.3 Add `--format flightbox` to the Swift tool, and compare it with the Rust tool in the Swift build script. Verify that `build_and_test_swift_bindings.sh` passes on Linux. Record the Apple platform runs as not done in the Swift README if they cannot be made.
-- [ ] 9.4 Replay the golden flightbox cases, and document the flightbox layout in the Swift README. Verify with `tox -e swift_flightbox` where it runs.
+- [x] 9.1 Add `init(flightboxFile:)` over a `FileHandle` and over a pair of closures, plus `isFlightboxFile`, the constants and the basename helpers. Verify with Swift tests for the scenarios of the `swift-flightbox-bindings` delta, on Linux in WSL.
+- [x] 9.2 Add the flightbox layout to the Swift file helper, with the rename without replacement of D8 (`renamex_np` on Apple systems, `renameat2` or `link`/`unlink` on Linux). Verify with Swift helper tests on Linux.
+- [x] 9.3 Add `--format flightbox` to the Swift tool, and compare it with the Rust tool in the Swift build script. Verify that `build_and_test_swift_bindings.sh` passes on Linux. Record the Apple platform runs as not done in the Swift README if they cannot be made.
+- [x] 9.4 Replay the golden flightbox cases, and document the flightbox layout in the Swift README. Verify with `tox -e swift_flightbox` where it runs.
 
 ## 10. Integration checks
 
 - [x] 10.1 Update `ports/README.md` and `ports/bindings/README.md`: the flightbox layout of every port, and the output convention with its commit points. Verify that the bindings README names the commit points of TypeScript, Java and Swift, and promises no API that does not exist.
-- [ ] 10.2 Add the CHANGELOG entry. Verify that it names the new calls of each language, the CLI options and the interop checks.
+- [x] 10.2 Add the CHANGELOG entry. Verify that it names the new calls of each language, the CLI options and the interop checks.
 - [ ] 10.3 Compare the documents of group 1 with the implementations: each deviation found during groups 2 to 9 is either fixed in the code, or written into the documents with the maintainer's agreement. Verify with the diff of `docs/` since the review of 1.5, reviewed by the maintainer.
 - [ ] 10.4 Run every tox environment of the ports (`rust_flightbox`, `go_flightbox`, `typescript_flightbox`, `java_flightbox`, `swift_flightbox`; `c_flightbox` in CI), the main Python suite, and the interop suite against every build. Verify that all pass, and list in the pull request description those that could not run on this machine.
 - [ ] 10.5 Run `openspec validate generalize-flightbox-file-format --strict`, and list each scenario of the deltas with the test that covers it. Verify that the list is in the pull request description, and that no scenario lacks a test.

@@ -40,6 +40,57 @@ func TestCryptainerPathsFollowTheNamingOfTheSpecification(t *testing.T) {
 	}
 }
 
+// "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD)
+const (
+	nfcCafe = "Caf\u00e9"
+	nfdCafe = "Cafe\u0301"
+)
+
+func TestNamesAreConvertedToNFC(t *testing.T) {
+	for _, names := range [][2]string{
+		{nfdCafe, nfcCafe},
+		{nfcCafe, nfcCafe},
+		{"recording.bin", "recording.bin"},
+		{"", ""},
+		{"\u1112\u1161\u11ab", "\ud55c"}, // Hangul conjoining jamo
+		{"Tie\u0302\u0301ng Vie\u0323\u0302t", "Ti\u1ebfng Vi\u1ec7t"}, // Stacked marks of Vietnamese
+		{"\ufb01le\u00b2", "\ufb01le\u00b2"},                           // NFC, not NFKC
+		// Not valid UTF-8: kept as given, never partially normalized
+		{"Caf\xe9", "Caf\xe9"},
+		{nfdCafe + "\xe9", nfdCafe + "\xe9"},
+		{nfdCafe + "\xed\xb2\x80", nfdCafe + "\xed\xb2\x80"}, // Encoded surrogate
+	} {
+		if name := NFCName(names[0]); name != names[1] {
+			t.Errorf("%q: %q", names[0], name)
+		}
+	}
+}
+
+func TestOnlyTheLastPathComponentIsConvertedToNFC(t *testing.T) {
+	nfdDirectory := "Re\u0301p"
+	backslashedPath := nfdDirectory + "\\" + nfdCafe
+	expectedBackslashedPath := "R\u00e9p\\" + nfcCafe // A backslash is part of a name outside Windows
+	if runtime.GOOS == "windows" {
+		expectedBackslashedPath = nfdDirectory + "\\" + nfcCafe
+	}
+	for _, paths := range [][2]string{
+		{nfdCafe, nfcCafe},
+		{nfdDirectory + "/" + nfdCafe, nfdDirectory + "/" + nfcCafe},
+		{"/abs/" + nfdDirectory + "/x", "/abs/" + nfdDirectory + "/x"},
+		{nfdDirectory + "/", nfdDirectory + "/"},
+		{backslashedPath, expectedBackslashedPath},
+	} {
+		if path := PathWithNFCName(paths[0]); path != paths[1] {
+			t.Errorf("%q: %q", paths[0], path)
+		}
+	}
+	// Normalized first, then the cryptainer suffix is stripped in any letter case
+	if path, ok := BuildCryptainerPath(PathWithNFCName(nfdCafe+".CRYPT"), common.FormatCBOR); !ok ||
+		path != nfcCafe+".crypt.cbor" {
+		t.Errorf("%q", path)
+	}
+}
+
 func TestFormatsHexAndNumbersAreParsedAsTheCToolsDo(t *testing.T) {
 	if format, ok := ParseDocumentFormat("JSON"); !ok || format != common.FormatExtendedJSON {
 		t.Fatal("JSON")

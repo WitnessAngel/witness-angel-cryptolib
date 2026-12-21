@@ -35,7 +35,7 @@
 
 ## 6. Go host tools
 
-- [ ] 6.1 Add `golang.org/x/text` to `go.mod`, and normalize the output basename in `internal/hosttools` with `norm.NFC.String` when `utf8.ValidString` holds. Verify with Go unit tests (NFD, NFC, invalid UTF-8) and `build_and_test_go.sh`.
+- [x] 6.1 Add `golang.org/x/text` to `go.mod`, and normalize the output basename in `internal/hosttools` with `norm.NFC.String` when `utf8.ValidString` holds. Verify with Go unit tests (NFD, NFC, invalid UTF-8) and `build_and_test_go.sh`.
 
 ## 7. Bindings: Java, Swift, TypeScript
 

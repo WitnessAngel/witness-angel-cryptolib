@@ -652,6 +652,8 @@ func main() {
 	if arguments.hasOutputBasename {
 		basename = arguments.outputBasename
 	}
+	// The name of the outputs in Unicode NFC, before the suffix handling; directories and inputs are used as given
+	basename = hosttools.PathWithNFCName(basename)
 	if arguments.isFlightboxFile {
 		flightboxFilePath, ok := hosttools.BuildFlightboxFilePath(basename)
 		if !ok {

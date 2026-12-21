@@ -4,9 +4,9 @@
 
 // Package hosttools is what the two commands share, with the behaviour of the C tools of
 // ports/reimplementations/c-language/tools (wa_tool_common.c), so that the same interoperability tests drive them: file
-// reading and output files, cryptainer file naming (encryptor specification, section 9), the encryption into output
-// files, document format names, hex and decimal arguments. flightbox.EncryptToFiles uses its file naming, output
-// files and encryption into output files too.
+// reading and output files, cryptainer file naming (encryptor specification, section 9) and Unicode normalization of
+// names, the encryption into output files, document format names, hex and decimal arguments. flightbox.EncryptToFiles
+// uses its file naming, output files and encryption into output files too.
 package hosttools
 
 import (
@@ -15,8 +15,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
+	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/common"
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/encoding"
@@ -207,6 +211,27 @@ func BuildCryptainerPath(basename string, format common.DocumentFormat) (string,
 		return "", false
 	}
 	return stem + format.CryptainerSuffix(), true
+}
+
+// NFCName returns the Unicode Normalization Form C of a name (CLI specification section 2.5): e.g. "e" followed by
+// U+0301 becomes U+00E9, so that a name has the same bytes whatever the system which typed it. NFC, not NFKC:
+// compatibility characters such as U+FB01 are kept. A name that is not valid UTF-8 is returned as given, never
+// partially normalized (the commands refuse such arguments anyway).
+func NFCName(name string) string {
+	if !utf8.ValidString(name) {
+		return name
+	}
+	return norm.NFC.String(name)
+}
+
+// PathWithNFCName returns path with its last component (after the last '/', or '/' or '\\' on Windows) converted by
+// NFCName: the directory part designates existing directories, so it is kept as given.
+func PathWithNFCName(path string) string {
+	nameStart := strings.LastIndexByte(path, '/') + 1
+	if runtime.GOOS == "windows" {
+		nameStart = max(nameStart, strings.LastIndexByte(path, '\\')+1)
+	}
+	return path[:nameStart] + NFCName(path[nameStart:])
 }
 
 // BuildFlightboxFilePath returns the path of the flightbox file of an output basename (section 3.3 of the

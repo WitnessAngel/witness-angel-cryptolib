@@ -103,6 +103,8 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.CryptainerSuffix()
 - The payload writer receives the ciphertext as it is produced. Name its file after the cryptainer's with
   `flightbox.OffloadedPayloadSuffix` (".payload") appended, as wacryptolib expects. Write it completely, then the
   cryptainer, which tells a reader that the recording is finished.
+- The library uses file names as given, with no Unicode tables. A host should pass basenames in Unicode NFC (CLI
+  specification section 2.5), as the encrypt-file tool does.
 - `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again;
   `finished.DocumentFormat()` and `finished.CryptainerSuffix()` (".crypt.json" or ".crypt.cbor") give its format.
 - An `Encryptor` is used by one goroutine at a time; a `DeviceProfile` is immutable and shared by any number of
@@ -352,10 +354,11 @@ the build graph may only contain the modules of [`dependency_allowlist.txt`](dep
 | `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause | `chacha20` and `poly1305`, composed into a streamed ChaCha20-Poly1305 (the standard library does not export one) |
 | `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto`; `windows.MoveFileEx` for the write-through renaming of the encrypt-file tool on Windows; `unix.Renameat2` (Linux) and `unix.RenamexNp` (Apple systems), and `windows.MoveFileEx`, for the renaming of flightbox files without replacement |
 | `filippo.io/bigmod` | v0.1.0 | BSD-3-Clause | Constant-time modular exponentiation for the raw RSA operation, a re-export of the standard library's internal `bigmod` |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause | `unicode/norm`, for the Unicode NFC of the output names of the encrypt-file tool; in the tools only, never imported by the `flightbox` package |
 
 `go.sum` is committed; build with `GOFLAGS=-mod=readonly` and `GOTOOLCHAIN=local`.
 
-The Go tree is GPL-2.0-or-later, like the rest of wacryptolib. The Go standard library and the three modules are
+The Go tree is GPL-2.0-or-later, like the rest of wacryptolib. The Go standard library and the four modules are
 BSD-3-Clause, compatible; their copyright notices and licence texts must accompany distributed binaries.
 `go version -m BINARY` lists the modules compiled into a binary; their licence files are found with:
 
@@ -445,6 +448,8 @@ build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightb
 
 For the other formats, it handles its output files as the C tool of the same name does:
 
+- The last component of the output basename (`-o`, or the input path) is converted to Unicode NFC before the
+  suffixes are handled; directories and the paths of the inputs are used as given.
 - Existing outputs are refused without `--force`, and an output that is one of the input files always is. With
   `--bundle`, an existing `<cryptainer file>.payload`, which would pass for the payload of the new cryptainer, is
   refused as well, and deleted with `--force`.

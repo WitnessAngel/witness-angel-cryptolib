@@ -421,6 +421,40 @@ func TestOutputNamesOutsideASCII(t *testing.T) {
 	}
 }
 
+// The last component of the output basename, given with -o or derived from the input, is converted to Unicode NFC
+// before the suffix handling; the input is opened under its given name.
+func TestOutputNamesAreInNFC(t *testing.T) {
+	const nfcCafe, nfdCafe = "Caf\u00e9", "Cafe\u0301"
+	directory := prepareDirectory(t)
+	inputName := nfdCafe + ".bin"
+	writeFile(t, filepath.Join(directory, inputName), bytes.Repeat([]byte("first recording "), 100))
+	if !slices.Contains(listFiles(t, directory), inputName) {
+		t.Skip("file system converting names to another normalization form")
+	}
+	for _, outputArguments := range [][]string{{"-o", nfdCafe + ".CRYPT"}, nil} {
+		basename := nfcCafe
+		if outputArguments == nil {
+			basename = nfcCafe + ".bin"
+		}
+		run := runCommand(t, directory, nil, append([]string{inputName, "-p", "profile.cbor", "--format", "cbor"},
+			outputArguments...)...)
+		if run.exitCode != 0 || run.stdout != basename+".crypt.cbor\n"+basename+".crypt.cbor.payload\n" {
+			t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+		}
+		expectedFiles := []string{inputName, "input.bin", "profile.cbor", basename + ".crypt.cbor",
+			basename + ".crypt.cbor.payload"}
+		slices.Sort(expectedFiles)
+		if files := listFiles(t, directory); !slices.Equal(files, expectedFiles) {
+			t.Fatalf("files %q", files)
+		}
+		for _, name := range []string{basename + ".crypt.cbor", basename + ".crypt.cbor.payload"} {
+			if err := os.Remove(filepath.Join(directory, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // An argument that is not valid Unicode is refused before anything is done: invalid UTF-8 on POSIX systems, and on
 // Windows an unpaired surrogate, which Go gives in WTF-8 (here "\xed\xa0\x80", U+D800, passed to the child process
 // as such), and which would otherwise name another file.

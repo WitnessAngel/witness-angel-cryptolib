@@ -1066,3 +1066,162 @@ def test_trustee_side_check_of_key_struct_metadata(key_ciphertext_format):
             and entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
             for entry in refusal_entries
         )
+
+
+def _decrypt_with_forged_predecrypted_key_structs(cryptainer, keystore_pool, forged_key_structs_by_request_data):
+    """Decrypt a cryptainer as if a gateway had answered with these key structs, without any gateway, and return the
+    result, the operation report and the count of decryptions attempted with trustees."""
+    with mock.patch.object(
+        CryptainerDecryptor, "_get_successful_symkey_decryptions", return_value=[]
+    ), mock.patch.object(
+        CryptainerDecryptor, "_unwrap_predecrypted_symkeys", return_value=forged_key_structs_by_request_data
+    ), mock.patch.object(
+        CryptainerDecryptor,
+        "_decrypt_with_asymmetric_cipher",
+        autospec=True,
+        side_effect=CryptainerDecryptor._decrypt_with_asymmetric_cipher,
+    ) as trustee_decryption_spy:
+        result, operation_report = decrypt_payload_from_cryptainer(
+            cryptainer,
+            keystore_pool=keystore_pool,
+            gateway_urls=DUMMY_GATEWAY_URLS,
+            revelation_requestor_uid=generate_uuid0(),
+        )
+    return result, operation_report, trustee_decryption_spy.call_count
+
+
+@pytest.mark.parametrize("key_ciphertext_format", ["json", "cbor"])
+def test_wrong_predecrypted_key_falls_back_to_trustee_decryption(key_ciphertext_format):
+    # CPY3-8: a wrong predecrypted key (e.g. from a buggy gateway) no longer shadows a trustee able to decrypt
+    from wacryptolib.keygen import generate_symkey
+
+    keystore_pool = InMemoryKeystorePool()
+    dump = {"json": dump_to_json_bytes, "cbor": dump_to_cbor_bytes}[key_ciphertext_format]
+    payload = b"predecrypted or not"
+
+    def _encrypt(key_cipher_layers, payload_cipher_algo="CHACHA20_POLY1305"):
+        cryptoconf = dict(
+            payload_cipher_layers=[
+                dict(
+                    payload_cipher_algo=payload_cipher_algo,
+                    key_cipher_layers=key_cipher_layers,
+                    payload_ciphertext_signatures=[],
+                )
+            ]
+        )
+        cryptainer = encrypt_payload_into_cryptainer(
+            payload,
+            cryptoconf=cryptoconf,
+            cryptainer_metadata={"camera": 1},
+            keystore_pool=keystore_pool,
+            key_ciphertext_format=key_ciphertext_format,
+        )
+        return cryptainer, cryptainer["payload_cipher_layers"][0]["key_ciphertext"]
+
+    def _key_structs(key_ciphertext, *key_bytes_list):
+        request_data = get_revelation_request_data(key_ciphertext, key_ciphertext_format=key_ciphertext_format)
+        return {
+            request_data: [
+                dump(dict(key_bytes=key_bytes, cryptainer_metadata={"camera": 1})) for key_bytes in key_bytes_list
+            ]
+        }
+
+    def _check_messages(operation_report, *expected_messages):
+        all_messages = [entry["entry_message"] for entry in operation_report.get_all_entries()]
+        for expected_message in expected_messages:
+            assert any(expected_message in message for message in all_messages), (expected_message, all_messages)
+
+    wrong_symkey_bytes = dump(generate_symkey("CHACHA20_POLY1305"))
+
+    # A predecrypted key of the right type but of a wrong value fails the MAC check of the payload
+    cryptainer, key_ciphertext = _encrypt([_local_layer("RSA_OAEP")])
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(key_ciphertext, wrong_symkey_bytes)
+    )
+    assert result == payload
+    assert trustee_decryption_count == 1
+    _check_messages(
+        operation_report,
+        "Predecrypted symmetric key found",
+        "Failed decryption authentication CHACHA20_POLY1305 (MAC check failed)",
+        "Predecrypted symmetric key(s) unusable, attempting to decrypt key with asymmetric algorithm RSA_OAEP",
+    )
+
+    # Garbage, then a wrong key: both are tried, in order, before the trustee
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(key_ciphertext, b"garbage", wrong_symkey_bytes)
+    )
+    assert result == payload
+    assert trustee_decryption_count == 1
+    _check_messages(
+        operation_report,
+        "Failed symmetric decryption (CHACHA20_POLY1305)",
+        "Previous predecrypted symmetric key unusable, trying another one (RSA_OAEP)",
+        "Failed decryption authentication CHACHA20_POLY1305 (MAC check failed)",
+    )
+
+    # In a chain of two asymmetric layers, a wrong predecrypted key of the outer layer gives a malformed ciphertext to
+    # the inner one, so that the outer layer is decrypted by its trustee after all
+    cryptainer, key_ciphertext = _encrypt([_local_layer("RSA_OAEP"), _local_layer("ECIES_X25519")])
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(key_ciphertext, b"no key cipherdict of the inner layer")
+    )
+    assert result == payload
+    assert trustee_decryption_count == 2
+    _check_messages(
+        operation_report,
+        "Malformed key cipherdict for algorithm RSA_OAEP",
+        "Predecrypted symmetric key(s) unusable, attempting to decrypt key with asymmetric algorithm ECIES_X25519",
+    )
+
+    # A malformed predecrypted shard is replaced by the decryption of the trustee of that shard
+    shared_secret_layer = dict(
+        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+        key_shared_secret_threshold=1,
+        key_shared_secret_shards=[dict(key_cipher_layers=[_local_layer("ECIES_X25519")])],
+    )
+    cryptainer, key_ciphertext = _encrypt([shared_secret_layer])
+    shard_ciphertext = LOADERS[key_ciphertext_format](key_ciphertext)["shard_ciphertexts"][0]
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(shard_ciphertext, b"no shard")
+    )
+    assert result == payload
+    assert trustee_decryption_count == 1
+    _check_messages(operation_report, "Malformed shared secret shard", "Predecrypted symmetric key(s) unusable")
+
+    # A symmetric key layer whose predecrypted inner key is wrong fails its own decryption, then gets retried
+    symmetric_layer = dict(key_cipher_algo="AES_EAX", key_cipher_layers=[_local_layer("RSA_OAEP")])
+    cryptainer, _key_ciphertext = _encrypt([symmetric_layer])
+    sub_key_ciphertext = cryptainer["payload_cipher_layers"][0]["key_cipher_layers"][0]["key_ciphertext"]
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(sub_key_ciphertext, dump(generate_symkey("AES_EAX")))
+    )
+    assert result == payload
+    assert trustee_decryption_count == 1
+    _check_messages(operation_report, "Error decrypting key with symmetric algorithm AES_EAX")
+
+    # A right predecrypted key is used as before, without any trustee decryption nor error
+    cryptainer, key_ciphertext = _encrypt([_local_layer("RSA_OAEP")])
+    correct_key_bytes = CryptainerDecryptor(keystore_pool=keystore_pool)._decrypt_with_asymmetric_cipher(
+        cipher_algo="RSA_OAEP",
+        keychain_uid=cryptainer["keychain_uid"],
+        cipherdict=LOADERS[key_ciphertext_format](key_ciphertext),
+        trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+        cryptainer_metadata=cryptainer["cryptainer_metadata"],
+        operation_report=OperationReport(),
+        key_ciphertext_format=key_ciphertext_format,
+    )
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, keystore_pool, _key_structs(key_ciphertext, correct_key_bytes, wrong_symkey_bytes)
+    )
+    assert result == payload
+    assert trustee_decryption_count == 0
+    assert not operation_report.get_error_entries(), operation_report.format_entries()
+
+    # When every candidate fails, the payload cipher layer fails as before
+    result, operation_report, trustee_decryption_count = _decrypt_with_forged_predecrypted_key_structs(
+        cryptainer, InMemoryKeystorePool(), _key_structs(key_ciphertext, wrong_symkey_bytes)
+    )
+    assert result is None
+    assert trustee_decryption_count == 1
+    _check_messages(operation_report, "Failed decryption authentication CHACHA20_POLY1305 (MAC check failed)")

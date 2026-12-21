@@ -5,7 +5,7 @@
 import contextlib
 import logging
 from pprint import pformat
-from typing import Optional, Callable
+from typing import Iterator, Optional, Callable
 import uuid
 
 from jsonrpc_requests import JSONRPCError
@@ -719,7 +719,7 @@ class CryptainerDecryptor(CryptainerBase):
 
         key_ciphertext = payload_cipher_layer["key_ciphertext"]  # We start fully encrypted, and unravel it
         key_ciphertext_format = get_key_ciphertext_format(payload_cipher_layer)
-        key_bytes = self._decrypt_key_through_multiple_layers(
+        key_candidates = self._iter_decrypted_keys_through_multiple_layers(
             default_keychain_uid=default_keychain_uid,
             key_ciphertext=key_ciphertext,
             key_ciphertext_format=key_ciphertext_format,
@@ -729,8 +729,13 @@ class CryptainerDecryptor(CryptainerBase):
             operation_report=operation_report,
         )
 
-        if key_bytes is not None:
+        payload_cleartext = None
+        has_key_candidates = False
+        # Usually a single candidate key; a wrong one (e.g. a predecrypted key) is detected by the MAC check or the
+        # padding check, so that the next candidate is tried, if any
+        for key_bytes in key_candidates:
             assert isinstance(key_bytes, bytes), type(key_bytes)
+            has_key_candidates = True
 
             payload_macs = payload_cipher_layer["payload_macs"]  # None only for unfinished cryptainers
             try:
@@ -786,8 +791,11 @@ class CryptainerDecryptor(CryptainerBase):
                     entry_exception=exc,
                 )
                 payload_cleartext = None
-        else:
-            payload_cleartext = None
+
+            if payload_cleartext is not None:
+                break
+
+        if not has_key_candidates:
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.SYMMETRIC_DECRYPTION_ERROR,
                 entry_criticity=DecryptionErrorCriticity.ERROR,
@@ -798,7 +806,7 @@ class CryptainerDecryptor(CryptainerBase):
 
         return payload_cleartext  # Might be None
 
-    def _decrypt_key_through_multiple_layers(
+    def _iter_decrypted_keys_through_multiple_layers(
         self,
         default_keychain_uid: uuid.UUID,
         key_ciphertext: bytes,
@@ -807,27 +815,43 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict] = None,
-    ) -> Optional[bytes]:
-        key_bytes = None
+    ) -> Iterator[bytes]:
+        """Yield the candidate decryptions of a key ciphertext through its key cipher layers, the last layer being
+        undone first, as non-empty bytes.
 
-        for key_cipher_layer in reversed(key_cipher_layers):
-            key_ciphertext = self._decrypt_key_through_single_layer(
+        There is usually at most one candidate; there are more when an asymmetric layer has a predecrypted key (e.g.
+        from a gateway), which may be wrong, and a trustee which may decrypt it too. Each candidate is only computed
+        when the caller asks for it, typically because the previous one failed the next decryption step (MAC check,
+        key or shard sanity check), so that a wrong predecrypted key doesn't prevent local decryption. Candidates are
+        explored depth-first, with a stack of iterators rather than recursion over the layers of a same list."""
+        layers = list(reversed(key_cipher_layers))
+        if not layers:  # Refused by validation, but a validated cryptainer may have been mutated since
+            if key_ciphertext:
+                yield key_ciphertext
+            return
+
+        def _iter_layer_candidates(layer_index, layer_ciphertext):
+            return self._iter_decrypted_keys_through_single_layer(
                 default_keychain_uid=default_keychain_uid,
-                key_ciphertext=key_ciphertext,
+                key_ciphertext=layer_ciphertext,
                 key_ciphertext_format=key_ciphertext_format,
-                key_cipher_layer=key_cipher_layer,
+                key_cipher_layer=layers[layer_index],
                 cryptainer_metadata=cryptainer_metadata,
                 predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                 operation_report=operation_report,
             )
-            if not key_ciphertext:
-                break  # It would too complicated to analyse other cipher_layers without valid key_ciphertext
-        else:
-            key_bytes = key_ciphertext  # Fully decrypted version
 
-        return key_bytes
+        candidate_iterators = [_iter_layer_candidates(0, key_ciphertext)]
+        while candidate_iterators:
+            candidate = next(candidate_iterators[-1], None)
+            if candidate is None:  # This layer has no (other) candidate, so the previous layer may give another one
+                candidate_iterators.pop()
+            elif len(candidate_iterators) == len(layers):
+                yield candidate  # Fully decrypted version
+            else:  # It would be too complicated to analyse further layers without a valid key ciphertext
+                candidate_iterators.append(_iter_layer_candidates(len(candidate_iterators), candidate))
 
-    def _decrypt_key_through_single_layer(
+    def _iter_decrypted_keys_through_single_layer(
         self,
         default_keychain_uid: uuid.UUID,
         key_ciphertext: bytes,
@@ -836,7 +860,7 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict] = None,
-    ) -> Optional[bytes]:
+    ) -> Iterator[bytes]:
         """
         Function called when decryption of a symmetric key is needed. Encryption may be made by shared secret or
         by a asymmetric algorithm.
@@ -846,10 +870,9 @@ class CryptainerDecryptor(CryptainerBase):
         :param key_ciphertext_format: format of the structures serialized in this key ciphertext chain
         :param key_cipher_layer: part of the cryptainer related to this key encryption layer
 
-        :return: deciphered symmetric key
+        :return: iterator over the candidate deciphered symmetric keys, as non-empty bytes (see
+            _iter_decrypted_keys_through_multiple_layers()); no operation section is left open while it is suspended
         """
-        key_bytes = None
-
         assert isinstance(key_ciphertext, bytes), type(key_ciphertext)
 
         key_cipher_algo = key_cipher_layer["key_cipher_algo"]
@@ -870,104 +893,20 @@ class CryptainerDecryptor(CryptainerBase):
                 entry_criticity=DecryptionErrorCriticity.ERROR,
                 entry_exception=exc,
             )
-            return None
+            return
 
         if key_cipher_algo == SHARED_SECRET_ALGO_MARKER:
-            decrypted_shards = []
-            key_shared_secret_shards = key_cipher_layer["key_shared_secret_shards"]
-            key_shared_secret_threshold = key_cipher_layer["key_shared_secret_threshold"]
-
-            shard_ciphertexts = key_cipherdict["shard_ciphertexts"]
-
-            # The cryptainer validation only checked the shard count of readable cipherdicts, not of those revealed by
-            # the decryption of outer layers, and zip() would pair ciphertexts with wrong confs, or drop some
-            if len(shard_ciphertexts) != len(key_shared_secret_shards):
-                operation_report.add_entry(
-                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,  # Like the other shared secret errors
-                    entry_message="Shared secret has %d shard ciphertexts for %d configured shards"
-                    % (len(shard_ciphertexts), len(key_shared_secret_shards)),
-                    entry_criticity=DecryptionErrorCriticity.ERROR,
-                    entry_exception=None,
-                )
-                return None
-
-            with operation_report.operation_section(
-                "Deciphering %d shards of shared secret (threshold: %d)"
-                % (len(shard_ciphertexts), key_shared_secret_threshold)
-            ):
-                for shard_idx, (shard_ciphertext, key_shared_secret_shard_conf) in enumerate(
-                    zip(shard_ciphertexts, key_shared_secret_shards), start=1
-                ):
-                    operation_report.add_information(
-                        "Decrypting shard #%d through %d cipher layer(s)"
-                        % (shard_idx, len(key_shared_secret_shard_conf["key_cipher_layers"]))
-                    )
-
-                    shard_bytes = self._decrypt_key_through_multiple_layers(
-                        default_keychain_uid=default_keychain_uid,
-                        key_ciphertext=shard_ciphertext,
-                        key_ciphertext_format=key_ciphertext_format,  # Shard chains belong to the enclosing chain
-                        key_cipher_layers=key_shared_secret_shard_conf["key_cipher_layers"],
-                        cryptainer_metadata=cryptainer_metadata,
-                        predecrypted_symkey_mapper=predecrypted_symkey_mapper,
-                        operation_report=operation_report,
-                    )  # Recursive structure
-                    if shard_bytes is not None:
-                        try:  # The tuple (idx, payload) of each shard was serialized to become encryptable
-                            shard = _load_untrusted_document_bytes(
-                                shard_bytes,
-                                document_format=key_ciphertext_format,
-                                description="shared secret shard",
-                                sanity_check=lambda shard: _validate_data_tree(shard, SHARED_SECRET_SHARD_SCHEMA),
-                            )
-                        except DecryptionError as exc:
-                            operation_report.add_entry(
-                                entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                                entry_message="Malformed shared secret shard",
-                                entry_criticity=DecryptionErrorCriticity.ERROR,
-                                entry_exception=exc,
-                            )
-                        else:
-                            if any(shard[0] == decrypted_shard[0] for decrypted_shard in decrypted_shards):
-                                operation_report.add_entry(  # Forged, since a writer emits distinct indices
-                                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                                    entry_message="Duplicate shared secret shard index %d" % shard[0],
-                                    entry_criticity=DecryptionErrorCriticity.ERROR,
-                                    entry_exception=None,
-                                )
-                            else:
-                                decrypted_shards.append(shard)
-                    else:
-                        operation_report.add_entry(
-                            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                            entry_message="A previous error prevented decrypting this shard",
-                            entry_exception=None,
-                        )
-
-                    if len(decrypted_shards) == key_shared_secret_threshold:
-                        break
-
-                if len(decrypted_shards) < key_shared_secret_threshold:
-                    operation_report.add_entry(
-                        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                        entry_message="Shared secret failure! %s valid shard(s) missing for reconstitution "
-                        "of symmetric key" % (key_shared_secret_threshold - len(decrypted_shards)),
-                        entry_exception=None,
-                    )
-
-                else:
-                    operation_report.add_information(
-                        "A sufficient number of shared-secret shards (%d) have been decrypted" % len(decrypted_shards)
-                    )
-                    try:
-                        key_bytes = recombine_secret_from_shards(shards=decrypted_shards)
-                    except ValueError as exc:  # E.g. duplicate indices or inconsistent lengths, in forged shards
-                        operation_report.add_entry(
-                            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
-                            entry_message="Shared secret failure! Shards could not be recombined",
-                            entry_criticity=DecryptionErrorCriticity.ERROR,
-                            entry_exception=exc,
-                        )
+            key_bytes = self._decrypt_shared_secret_key(
+                default_keychain_uid=default_keychain_uid,
+                key_cipherdict=key_cipherdict,
+                key_ciphertext_format=key_ciphertext_format,
+                key_cipher_layer=key_cipher_layer,
+                cryptainer_metadata=cryptainer_metadata,
+                predecrypted_symkey_mapper=predecrypted_symkey_mapper,
+                operation_report=operation_report,
+            )
+            if key_bytes:
+                yield key_bytes
 
         elif is_symmetric_key_cipher_layer:
             assert key_cipher_algo in SUPPORTED_CIPHER_ALGOS, key_cipher_algo  # Not a SIGNATURE algo
@@ -980,7 +919,7 @@ class CryptainerDecryptor(CryptainerBase):
                 % (key_cipher_algo, len(key_cipher_layer["key_cipher_layers"]))
             )
 
-            sub_symkey_bytes = self._decrypt_key_through_multiple_layers(
+            sub_symkey_candidates = self._iter_decrypted_keys_through_multiple_layers(
                 default_keychain_uid=default_keychain_uid,
                 key_ciphertext=sub_symkey_ciphertext,
                 key_ciphertext_format=sub_symkey_ciphertext_format,
@@ -990,7 +929,7 @@ class CryptainerDecryptor(CryptainerBase):
                 operation_report=operation_report,
             )  # Recursive structure
 
-            if sub_symkey_bytes:
+            for sub_symkey_bytes in sub_symkey_candidates:
                 try:
                     sub_symkey_dict = _load_untrusted_document_bytes(
                         sub_symkey_bytes,
@@ -1008,6 +947,9 @@ class CryptainerDecryptor(CryptainerBase):
                         entry_criticity=DecryptionErrorCriticity.ERROR,
                         entry_exception=exc,
                     )
+                else:
+                    if key_bytes:
+                        yield key_bytes
 
         else:  # Using asymmetric algorithm
             assert key_cipher_algo in SUPPORTED_ASYMMETRIC_KEY_ALGOS
@@ -1020,11 +962,20 @@ class CryptainerDecryptor(CryptainerBase):
             if "keystore_owner" in trustee:
                 trustee_label += " " + trustee["keystore_owner"]
 
-            with operation_report.operation_section(
-                "Attempting to decrypt key with asymmetric algorithm %s (trustee: %s)"
-                % (key_cipher_algo, trustee_label)
-            ):
-                predecrypted_symmetric_key = self._get_predecrypted_symkey_or_none(
+            def _decrypt_with_trustee():
+                return self._decrypt_with_asymmetric_cipher(
+                    cipher_algo=key_cipher_algo,
+                    keychain_uid=keychain_uid,
+                    cipherdict=key_cipherdict,
+                    trustee=trustee,
+                    cryptainer_metadata=cryptainer_metadata,
+                    operation_report=operation_report,
+                    key_ciphertext_format=key_ciphertext_format,
+                )
+
+            predecrypted_symkeys = (
+                key_bytes
+                for key_bytes in self._iter_predecrypted_symkeys(
                     key_ciphertext,
                     key_ciphertext_format=key_ciphertext_format,
                     key_cipher_algo=key_cipher_algo,
@@ -1032,41 +983,176 @@ class CryptainerDecryptor(CryptainerBase):
                     operation_report=operation_report,
                     cryptainer_metadata=cryptainer_metadata,
                 )
+                if key_bytes
+            )
+
+            key_bytes = None
+            with operation_report.operation_section(
+                "Attempting to decrypt key with asymmetric algorithm %s (trustee: %s)"
+                % (key_cipher_algo, trustee_label)
+            ):
+                predecrypted_symmetric_key = next(predecrypted_symkeys, None)
                 if predecrypted_symmetric_key:
                     operation_report.add_information(
                         "Predecrypted symmetric key found (e.g. coming from remote trustee)"
                     )
-                    key_bytes = predecrypted_symmetric_key
                 else:
                     operation_report.add_information(
                         "No predecrypted symmetric found (e.g. coming from remote trustee)"
                     )
-                    key_bytes = self._decrypt_with_asymmetric_cipher(
-                        cipher_algo=key_cipher_algo,
-                        keychain_uid=keychain_uid,
-                        cipherdict=key_cipherdict,
-                        trustee=trustee,
-                        cryptainer_metadata=cryptainer_metadata,
-                        operation_report=operation_report,
-                        key_ciphertext_format=key_ciphertext_format,
+                    key_bytes = _decrypt_with_trustee()
+
+            # Yields happen outside operation sections, which would else stay open while the caller goes on
+            if predecrypted_symmetric_key:
+                yield predecrypted_symmetric_key
+                # Resumed only if this key failed the next decryption step: it may be wrong (e.g. a gateway bug)
+                for predecrypted_symmetric_key in predecrypted_symkeys:
+                    operation_report.add_information(
+                        "Previous predecrypted symmetric key unusable, trying another one (%s)" % key_cipher_algo
+                    )
+                    yield predecrypted_symmetric_key
+                with operation_report.operation_section(
+                    "Predecrypted symmetric key(s) unusable, attempting to decrypt key with asymmetric algorithm %s "
+                    "(trustee: %s)" % (key_cipher_algo, trustee_label)
+                ):
+                    key_bytes = _decrypt_with_trustee()
+
+            if key_bytes:
+                yield key_bytes
+
+    def _decrypt_shared_secret_key(
+        self,
+        default_keychain_uid: uuid.UUID,
+        key_cipherdict: dict,
+        key_ciphertext_format: str,
+        key_cipher_layer: dict,
+        cryptainer_metadata: Optional[dict],
+        operation_report: OperationReport,
+        predecrypted_symkey_mapper: Optional[dict],
+    ) -> Optional[bytes]:
+        """Decrypt enough shards of a shared secret layer, and recombine them. For each shard, candidate decryptions
+        are tried until one is a valid shard (see _iter_decrypted_keys_through_multiple_layers())."""
+        key_bytes = None
+        decrypted_shards = []
+        key_shared_secret_shards = key_cipher_layer["key_shared_secret_shards"]
+        key_shared_secret_threshold = key_cipher_layer["key_shared_secret_threshold"]
+
+        shard_ciphertexts = key_cipherdict["shard_ciphertexts"]
+
+        # The cryptainer validation only checked the shard count of readable cipherdicts, not of those revealed by
+        # the decryption of outer layers, and zip() would pair ciphertexts with wrong confs, or drop some
+        if len(shard_ciphertexts) != len(key_shared_secret_shards):
+            operation_report.add_entry(
+                entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,  # Like the other shared secret errors
+                entry_message="Shared secret has %d shard ciphertexts for %d configured shards"
+                % (len(shard_ciphertexts), len(key_shared_secret_shards)),
+                entry_criticity=DecryptionErrorCriticity.ERROR,
+                entry_exception=None,
+            )
+            return None
+
+        with operation_report.operation_section(
+            "Deciphering %d shards of shared secret (threshold: %d)"
+            % (len(shard_ciphertexts), key_shared_secret_threshold)
+        ):
+            for shard_idx, (shard_ciphertext, key_shared_secret_shard_conf) in enumerate(
+                zip(shard_ciphertexts, key_shared_secret_shards), start=1
+            ):
+                operation_report.add_information(
+                    "Decrypting shard #%d through %d cipher layer(s)"
+                    % (shard_idx, len(key_shared_secret_shard_conf["key_cipher_layers"]))
+                )
+
+                shard_candidates = self._iter_decrypted_keys_through_multiple_layers(
+                    default_keychain_uid=default_keychain_uid,
+                    key_ciphertext=shard_ciphertext,
+                    key_ciphertext_format=key_ciphertext_format,  # Shard chains belong to the enclosing chain
+                    key_cipher_layers=key_shared_secret_shard_conf["key_cipher_layers"],
+                    cryptainer_metadata=cryptainer_metadata,
+                    predecrypted_symkey_mapper=predecrypted_symkey_mapper,
+                    operation_report=operation_report,
+                )  # Recursive structure
+                has_shard_candidates = False
+                for shard_bytes in shard_candidates:
+                    has_shard_candidates = True
+                    try:  # The tuple (idx, payload) of each shard was serialized to become encryptable
+                        shard = _load_untrusted_document_bytes(
+                            shard_bytes,
+                            document_format=key_ciphertext_format,
+                            description="shared secret shard",
+                            sanity_check=lambda shard: _validate_data_tree(shard, SHARED_SECRET_SHARD_SCHEMA),
+                        )
+                    except DecryptionError as exc:
+                        operation_report.add_entry(
+                            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                            entry_message="Malformed shared secret shard",
+                            entry_criticity=DecryptionErrorCriticity.ERROR,
+                            entry_exception=exc,
+                        )
+                        continue  # Another candidate may give a valid shard
+                    if any(shard[0] == decrypted_shard[0] for decrypted_shard in decrypted_shards):
+                        operation_report.add_entry(  # Forged, since a writer emits distinct indices
+                            entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                            entry_message="Duplicate shared secret shard index %d" % shard[0],
+                            entry_criticity=DecryptionErrorCriticity.ERROR,
+                            entry_exception=None,
+                        )
+                    else:
+                        decrypted_shards.append(shard)
+                    break
+                if not has_shard_candidates:
+                    operation_report.add_entry(
+                        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                        entry_message="A previous error prevented decrypting this shard",
+                        entry_exception=None,
+                    )
+
+                if len(decrypted_shards) == key_shared_secret_threshold:
+                    break
+
+            if len(decrypted_shards) < key_shared_secret_threshold:
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                    entry_message="Shared secret failure! %s valid shard(s) missing for reconstitution "
+                    "of symmetric key" % (key_shared_secret_threshold - len(decrypted_shards)),
+                    entry_exception=None,
+                )
+
+            else:
+                operation_report.add_information(
+                    "A sufficient number of shared-secret shards (%d) have been decrypted" % len(decrypted_shards)
+                )
+                try:
+                    key_bytes = recombine_secret_from_shards(shards=decrypted_shards)
+                except ValueError as exc:  # E.g. duplicate indices or inconsistent lengths, in forged shards
+                    operation_report.add_entry(
+                        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                        entry_message="Shared secret failure! Shards could not be recombined",
+                        entry_criticity=DecryptionErrorCriticity.ERROR,
+                        entry_exception=exc,
                     )
 
         return key_bytes
 
+    @classmethod
+    def _get_predecrypted_symkey_or_none(cls, *args, **kwargs) -> Optional[bytes]:
+        """Return the first candidate of _iter_predecrypted_symkeys(), or None."""
+        return next(cls._iter_predecrypted_symkeys(*args, **kwargs), None)
+
     @staticmethod
-    def _get_predecrypted_symkey_or_none(
+    def _iter_predecrypted_symkeys(
         key_ciphertext: bytes,
         key_ciphertext_format: str,
         key_cipher_algo: str,
         predecrypted_symkey_mapper: Optional[dict],
         operation_report: OperationReport,
         cryptainer_metadata: Optional[dict],
-    ) -> Optional[bytes]:
-        """Return the key bytes of the first remotely decrypted key struct which matches this asymmetric layer, and
-        which is valid in the format of its key ciphertext chain, or None. The metadata of that key struct is checked
-        against `cryptainer_metadata`, the cleartext one."""
+    ) -> Iterator[bytes]:
+        """Yield the key bytes of the remotely decrypted key structs which match this asymmetric layer, and which are
+        valid in the format of its key ciphertext chain, lazily. The metadata of each key struct is checked against
+        `cryptainer_metadata`, the cleartext one."""
         if not predecrypted_symkey_mapper:
-            return None
+            return
 
         # Same request data as sent by gather_decryptable_symkeys(), i.e. Extended JSON whatever the format
         request_data = get_revelation_request_data(key_ciphertext, key_ciphertext_format=key_ciphertext_format)
@@ -1093,9 +1179,7 @@ class CryptainerDecryptor(CryptainerBase):
                 key_cipher_algo=key_cipher_algo,
                 operation_report=operation_report,
             )
-            return key_struct["key_bytes"]
-
-        return None
+            yield key_struct["key_bytes"]
 
     @staticmethod
     def _build_operation_report_entry_______(  # FIXME REMOVE THIS

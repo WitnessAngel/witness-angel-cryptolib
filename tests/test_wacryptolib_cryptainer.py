@@ -6185,6 +6185,26 @@ def test_cryptainer_storage_in_nfd_named_directory(tmp_path):
     assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"inside"
 
 
+
+@pytest.mark.parametrize("cryptainer_file_format", [DocumentFormat.JSON, DocumentFormat.CBOR, FLIGHTBOX_FILE_FORMAT])
+def test_cryptainer_storage_keeps_nfd_metadata(tmp_path, cryptainer_file_format):
+    # Names are converted to NFC, never the strings stored inside cryptainers
+    nfd_metadata = {"place": _NFD_CAFE, _NFD_CAFE: [_NFD_CAFE + " cr\xe8me"]}
+    storage = CryptainerStorage(
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+        default_cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_dir=tmp_path,
+        cryptainer_file_format=cryptainer_file_format,
+    )
+    cryptainer_name = storage.encrypt_file(_NFD_CAFE, payload=b"data", cryptainer_metadata=nfd_metadata)
+    assert _NFC_CAFE in cryptainer_name
+
+    cryptainer = storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=False)
+    assert cryptainer["cryptainer_metadata"] == nfd_metadata
+    assert cryptainer["cryptainer_metadata"]["place"] == "Cafe\u0301"  # Not in NFC
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"data"
+
+
 def _seed_storage_with_legacy_corpus_cryptainer(tmp_path):
     from _compatibility_corpus import CORPUS_DIR, copy_keystore_pool
 

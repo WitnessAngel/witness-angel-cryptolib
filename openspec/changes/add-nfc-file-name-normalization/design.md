@@ -81,3 +81,13 @@ The rule goes into §2 (common conventions) and §3 (naming) of `docs/flightbox_
 ## Migration Plan
 
 No data migration: existing files keep their names, and lookups find them (D6). Roll out CPython first, then the host tools and helpers, with the interop case added once all tools normalize. Rollback is reverting the commits; names written in NFC in the meantime stay valid for every version, since NFC names were always accepted.
+
+## Implementation notes
+
+Adaptations made during implementation, consistent with the spec:
+
+- **CPython helper.** It is `get_nfc_file_name()` in `utilities/os_utils.py`, exported by `wacryptolib.utilities`. It is used both to build names and to compare them.
+- **Storage fast path (D6).** "Exact match" is the existing-file check of the filesystem (`os.path.lexists`), as before this change, not a comparison with the listed names. So case-insensitive filesystems keep resolving other letter cases, and APFS keeps resolving both forms itself. The NFC comparison over the listing (finished and unfinished cryptainers) only runs when that check fails. Ambiguous lookups raise the new `AmbiguousCryptainerNameError` (an `ExistenceError`), which the `cryptainer validate`, `summarize`, `delete` and `decrypt` commands report as usage or command errors.
+- **Same-basename warning (D6).** The storage directory is scanned once per new cryptainer and the NFC forms of the entries are compared. The previous existence check is kept for names that the filesystem matches in another letter case. The warning names the actual file.
+- **CLI audit (task 3.2).** The CLI options that create files are `cryptainer decrypt --output-file` (and its default name, derived from the cryptainer name), `cryptoconf generate-simple --output-file`, and `convert-format --output` (and its default targets, derived from the source name). Each gets its last component in NFC. `authenticator create AUTHENTICATOR_DIR` creates a directory, which is not a file name created from a basename. It is left as given, because later commands designate that directory with the path as typed.
+- **Basenames with directories (host tools).** The C, Rust, Go, Java and Swift tools accept an `-o` value or an `INPUT_FILE` with directories (CLI specification section 3.3). Per requirement "Paths of existing files are used as given", only the last component is converted to NFC: the part after the last `/`, or after the last `/` or `\` on Windows. Directories are kept as given.

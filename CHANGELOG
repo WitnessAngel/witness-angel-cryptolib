@@ -503,6 +503,19 @@ Development
 * `CryptainerEncryptionPipeline` (thus `encrypt_payload_and_stream_cryptainer_to_filesystem()`) and `CryptainerStorage` refuse with `SchemaValidationError`, before any random draw, key generation or file creation, a cryptoconf nested too deeply for their WA-CBOR or flightbox cryptainer files (more than 30 key cipher nesting levels, or 15 with shared secrets), instead of failing after the key generation; `CryptainerStorage` does so in the caller's thread, for background encryptions too; Extended JSON files are unaffected (CPY-7)
 * New `micropython_flightbox` tox environment and CI job, running the tests of the MicroPython flightbox port and its smoke run under MicroPython (the unix port of Ubuntu 24.04); without a MicroPython interpreter, this run is skipped, or fails if `WA_REQUIRE_MICROPYTHON` is set, as in CI (MPY-19)
 * A wrong predecrypted key (e.g. from a buggy or malicious gateway) no longer prevents decryption by the trustee of its asymmetric layer: when the next decryption step fails with it (MAC or padding check of the payload, symmetric key layer, malformed key cipherdict, symkey or shard), the decryptor tries the other predecrypted keys of that layer, then its trustee, lazily, so that nothing changes when the predecrypted key is right; the errors of the failed attempts stay in the operation report (CPY3-8)
+* **BREAKING**: names created from a given or derived string are converted to Unicode NFC (e.g. `Café` given with
+  `e` and a combining U+0301, as some macOS components produce it, gives a name ending with the single U+00E9), so that
+  the same name has the same bytes on every system: cryptainer basenames of `CryptainerStorage` (and of every writer
+  over it, sensors included), `flightbox encrypt -o` and the name derived from its input file, the last component of
+  the `--output-file` of `cryptainer decrypt` and `cryptoconf generate-simple` and of the target of `convert-format`,
+  and the record, tar member and tarfile names of sensors; NFC, not NFKC, so that names read as typed (`ﬁ` and
+  `²` are kept), and names which aren't valid Unicode (undecodable POSIX bytes, unpaired UTF-16) are kept as
+  given; paths of existing files and directories (input files, storage directories, the directory part of output
+  paths) and the strings stored inside cryptainers (metadata included) are used as given; existing cryptainers keep
+  their names: listings return actual names, and a name matching no file exactly is looked up by its NFC form by the
+  storage (loads, decryptions, sanity checks, deletions, and the `cryptainer` commands), several matches raising the
+  new `AmbiguousCryptainerNameError`; the warning about a cryptainer with the same basename in another format compares
+  NFC forms; passphrases keep their treatment (stripped, NFKC, UTF-8)
 
 
 

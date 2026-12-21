@@ -14,11 +14,11 @@
 
 ## 3. CPython CLI and sensors
 
-- [ ] 3.1 In `cli.py` `encrypt`, normalize the output basename, both the `--output-basename` value and the name derived from the input file, before the suffix handling. Open the input file under its given path. Verify with CLI tests: an NFD `--output-basename`, and an NFD-named input file without `--output-basename`, both give an NFC cryptainer name, and the overwrite check uses the NFC name.
-- [ ] 3.2 Normalize the last component, only, of the paths given to the `--output-file` options (`cryptainer decrypt`, `cryptoconf generate-simple`, and any other CLI option that creates a file, found by auditing `cli.py`). Keep STDOUT `-` and the directory part unchanged. Verify with CLI tests for each such option.
-- [ ] 3.3 Normalize sensor and extension names when `sensor.py` builds record, tar member and tarfile names, after the lowercase rule for extensions. Verify with sensor tests: a sensor named `Caméra` (NFD) gives NFC tar member and cryptainer names.
-- [ ] 3.4 Add a test that NFD metadata given to a cryptainer is read back unchanged (requirement "Strings stored in cryptainers are not normalized").
-- [ ] 3.5 Add a CHANGELOG entry for the behaviour change (new names in NFC, lookups of both forms, passphrases unchanged), and verify the full Python suite passes.
+- [x] 3.1 In `cli.py` `encrypt`, normalize the output basename, both the `--output-basename` value and the name derived from the input file, before the suffix handling. Open the input file under its given path. Verify with CLI tests: an NFD `--output-basename`, and an NFD-named input file without `--output-basename`, both give an NFC cryptainer name, and the overwrite check uses the NFC name.
+- [x] 3.2 Normalize the last component, only, of the paths given to the `--output-file` options (`cryptainer decrypt`, `cryptoconf generate-simple`, and any other CLI option that creates a file, found by auditing `cli.py`). Keep STDOUT `-` and the directory part unchanged. Verify with CLI tests for each such option.
+- [x] 3.3 Normalize sensor and extension names when `sensor.py` builds record, tar member and tarfile names, after the lowercase rule for extensions. Verify with sensor tests: a sensor named `Caméra` (NFD) gives NFC tar member and cryptainer names.
+- [x] 3.4 Add a test that NFD metadata given to a cryptainer is read back unchanged (requirement "Strings stored in cryptainers are not normalized").
+- [x] 3.5 Add a CHANGELOG entry for the behaviour change (new names in NFC, lookups of both forms, passphrases unchanged), and verify the full Python suite passes.
 
 ## 4. C host tools
 

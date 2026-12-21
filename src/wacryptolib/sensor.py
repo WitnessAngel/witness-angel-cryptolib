@@ -21,6 +21,7 @@ from wacryptolib.utilities import (
     TaskRunnerStateMachineBase,
     get_utc_now_date,
     catch_and_log_exception,
+    get_nfc_file_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,7 @@ class TarfileRecordAggregator(TimeLimitedAggregatorMixin):
 
     def _build_tarfile_filename(self, from_datetime, to_datetime):
         extension = self.tarfile_extension.lower()  # Extensions of the names built here are lowercase
+        extension = get_nfc_file_name(extension)  # And names are in Unicode NFC
         assert extension.startswith("."), extension
         from_ts = from_datetime.strftime(CRYPTAINER_DATETIME_FORMAT)
         to_ts = to_datetime.strftime(CRYPTAINER_DATETIME_FORMAT)
@@ -131,6 +133,9 @@ class TarfileRecordAggregator(TimeLimitedAggregatorMixin):
     def _build_record_filename(self, sensor_name, from_datetime, to_datetime, extension):
         assert extension.startswith("."), extension
         extension = extension.lower()  # Unlike the configured sensor name, kept as given
+        # Both in Unicode NFC, since tar member names become file names on extraction
+        sensor_name = get_nfc_file_name(sensor_name)
+        extension = get_nfc_file_name(extension)
         from_ts = from_datetime.strftime(CRYPTAINER_DATETIME_FORMAT)
         to_ts = to_datetime.strftime(CRYPTAINER_DATETIME_FORMAT)
         filename = "{from_ts}_to_{to_ts}_{sensor_name}{extension}".format(**locals())
@@ -391,9 +396,10 @@ class PeriodicEncryptionStreamMixin:
     def _build_cryptainer_filename_base(self, from_datetime):
         # FIXME use same format as build_record_filename, less verbose!!!!
         extension = self.record_extension.lower()  # Unlike the configured sensor name, kept as given
+        extension = get_nfc_file_name(extension)  # Both in Unicode NFC
         assert extension.startswith("."), extension
         from_ts = from_datetime.strftime(CRYPTAINER_DATETIME_FORMAT)
-        sensor_name = self.sensor_name
+        sensor_name = get_nfc_file_name(self.sensor_name)
         filename = "{from_ts}_{sensor_name}_cryptainer{extension}".format(**locals())
         assert " " not in filename, repr(filename)
         return filename

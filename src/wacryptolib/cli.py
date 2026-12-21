@@ -59,6 +59,7 @@ from wacryptolib.exceptions import (
     SchemaValidationError,
     KeystoreMetadataDoesNotExist,
     FlightboxFileError,
+    AmbiguousCryptainerNameError,
 )
 from wacryptolib.keystore import FilesystemKeystorePool, ReadonlyFilesystemKeystore
 from wacryptolib.operations import _check_target_authenticator_parameters_validity
@@ -66,6 +67,7 @@ from wacryptolib.utilities import (
     dump_to_json_str,
     get_nice_size,
     is_file_basename,
+    get_nfc_file_name,
     DocumentFormat,
     DOCUMENT_FORMATS,
     DocumentFormatError,
@@ -190,6 +192,16 @@ def _ensure_paths_not_existing(paths, force):
             raise click.UsageError("Target path '%s' is a directory" % path)
         if not force and os.path.lexists(path):
             raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % path)
+
+
+def _get_nfc_output_path(path):
+    """Return an output path with its last component (the name of the file to create) in Unicode NFC, unless it
+    isn't valid Unicode; its directory part designates an existing directory, so it is kept as given, as are "-"
+    (STDIN/STDOUT) and paths without a name."""
+    normalized_name = get_nfc_file_name(path.name)
+    if normalized_name == path.name:
+        return path  # Also e.g. "-", "." or ".."
+    return path.with_name(normalized_name)
 
 
 def _get_click_file_name(file):
@@ -591,13 +603,15 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
     if output_basename:
         if not is_file_basename(output_basename):
             raise click.BadParameter("Output basename must not contain path separators")
+        output_basename = get_nfc_file_name(output_basename)  # Before the handling of ASCII suffixes
         output_basename = normalize_recognized_extension(output_basename)  # E.g. "Clip.CRYPT" -> "Clip.crypt"
         split_output_basename = _split_typed_cryptainer_suffix(output_basename)
         if split_output_basename:
             output_basename = split_output_basename[0]  # Strip premature suffix, of any format
 
-    # The input name is typed too, so e.g. "Conf.JSON" gives the cryptainer "Conf.json.crypt.json"
-    output_basename = output_basename or normalize_recognized_extension(input_file.name)
+    # The input name is typed too, so e.g. "Conf.JSON" gives the cryptainer "Conf.json.crypt.json"; the input file
+    # itself is opened under its given path, whatever the normalization form of its name
+    output_basename = output_basename or normalize_recognized_extension(get_nfc_file_name(input_file.name))
     assert isinstance(output_basename, str), repr(output_basename)
 
     # Both files are checked even when bundling, since a leftover offloaded payload belongs to the same cryptainer
@@ -677,6 +691,7 @@ def generate_simple_cryptoconf(ctx, keychain_uid, output_file, file_format, forc
     # All checks happen before any subcommand gets run
     file_format = file_format.lower() if file_format else None
     if os.fspath(output_file) != "-":
+        output_file = _get_nfc_output_path(output_file)
         output_file = output_file.with_name(normalize_recognized_extension(output_file.name))  # E.g. "conf.cbor"
         extension_format = _get_written_document_format_from_filename(output_file)
         if file_format and extension_format and file_format != extension_format:
@@ -1094,6 +1109,8 @@ def validate_cryptainer(ctx, cryptainer_name):
         logger.info("Cryptainer file '%s' is valid" % cryptainer_name)
     except ValidationError as exc:
         raise click.UsageError("Cryptainer file '%s' is invalid: %r" % (cryptainer_name, exc))
+    except AmbiguousCryptainerNameError as exc:
+        raise click.UsageError(str(exc))
 
 
 @cryptainer_group.command("summarize")
@@ -1103,7 +1120,10 @@ def summarize_cryptainer(ctx, cryptainer_name):
     """Display a summary of a cryptainer structure"""
     cryptainer_storage = _get_cryptainer_storage(ctx)
     # The payload is not needed, so neither the payload file nor the chunks of a flightbox file are read
-    cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=False)
+    try:
+        cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=False)
+    except AmbiguousCryptainerNameError as exc:
+        raise click.UsageError(str(exc))
     text_summary = get_cryptoconf_summary(cryptainer)  # Works with cryptainers too
     click.echo("\n" + text_summary, nl=False)
 
@@ -1114,9 +1134,12 @@ def summarize_cryptainer(ctx, cryptainer_name):
 def delete_cryptainer(ctx, cryptainer_name):
     """Delete a local cryptainer"""
     cryptainer_storage = _get_cryptainer_storage(ctx)
-    if not cryptainer_storage.is_valid_cryptainer_name(cryptainer_name):
-        raise click.UsageError("Invalid cryptainer name %s" % cryptainer_name)
-    cryptainer_storage.delete_cryptainer(cryptainer_name=cryptainer_name)
+    try:
+        if not cryptainer_storage.is_valid_cryptainer_name(cryptainer_name):
+            raise click.UsageError("Invalid cryptainer name %s" % cryptainer_name)
+        cryptainer_storage.delete_cryptainer(cryptainer_name=cryptainer_name)  # Also found by its NFC form
+    except AmbiguousCryptainerNameError as exc:
+        raise click.UsageError(str(exc))
     logger.info("Cryptainer %s successfully deleted" % cryptainer_name)
 
 
@@ -1201,6 +1224,7 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_
 
     if output_file:
         if output_file.name:  # Not e.g. "." or "/", which fail later on as directories
+            output_file = _get_nfc_output_path(output_file)  # Directory part kept as given
             output_file = output_file.with_name(normalize_recognized_extension(output_file.name))  # E.g. "Data.json"
     else:
         split_cryptainer_name = _split_typed_cryptainer_suffix(cryptainer_name)
@@ -1209,7 +1233,7 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_
             output_file_name = split_cryptainer_name[0]
         else:
             output_file_name = cryptainer_name + DECRYPTED_FILE_SUFFIX
-        output_file = Path(output_file_name)  # We output it in current directory...
+        output_file = Path(get_nfc_file_name(output_file_name))  # We output it in current directory...
 
     _ensure_paths_not_existing([output_file], force=force)  # Before any decryption work
     # Exclusive creation in case the file appeared in the meantime; "-" still means STDOUT
@@ -1237,7 +1261,7 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_
             operation_report=operation_report,
             allow_unfinished=allow_unfinished,
         )
-    except OSError as exc:  # E.g. a missing cryptainer or payload file
+    except (OSError, AmbiguousCryptainerNameError) as exc:  # E.g. a missing cryptainer or payload file
         raise click.ClickException("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
     except (ValidationError, DecryptionError) + _DOCUMENT_LOADING_ERRORS as exc:  # Malformed or invalid cryptainer
         raise click.ClickException("Couldn't decrypt cryptainer '%s': %s" % (cryptainer_name, exc))
@@ -1316,7 +1340,7 @@ def _derive_converted_document_path(source, target_format):
         if source_name.endswith(extension):
             source_name = source_name[: -len(extension)]
             break
-    return source.with_name(source_name + _FORMAT_EXTENSIONS[target_format])
+    return _get_nfc_output_path(source.with_name(source_name + _FORMAT_EXTENSIONS[target_format]))
 
 
 def _is_same_existing_file(path1, path2):
@@ -1435,7 +1459,9 @@ def _derive_unpacked_cryptainer_path(source):
     the temporary suffix "~" of a source such as "x.flightbox~" (which then gives "x.crypt.cbor")."""
     source = source.with_name(_get_final_cryptainer_filename(source))
     if get_recognized_extension(source.name) == FLIGHTBOX_FILE_EXTENSION:
-        return source.with_name(source.name[: -len(FLIGHTBOX_FILE_EXTENSION)] + get_cryptainer_suffix(DocumentFormat.CBOR))
+        return _get_nfc_output_path(
+            source.with_name(source.name[: -len(FLIGHTBOX_FILE_EXTENSION)] + get_cryptainer_suffix(DocumentFormat.CBOR))
+        )
     return _derive_converted_document_path(source, target_format=DocumentFormat.CBOR)
 
 
@@ -1564,6 +1590,7 @@ def convert_format(source, target, force):
             target_format = _get_written_document_format_from_filename(target)
         if not target_format:
             raise click.UsageError("Target file '%s' must have a .json, .cbor or .flightbox extension" % target)
+        target = _get_nfc_output_path(target)  # Directory part kept as given
         target = target.with_name(normalize_recognized_extension(target.name))  # E.g. "OTHER.CBOR" -> "OTHER.cbor"
 
     try:

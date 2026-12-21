@@ -3192,3 +3192,221 @@ def test_cli_convert_format_packs_flightbox_files(tmp_path):
         assert result.exit_code == 0, result.stderr
         assert peak < 8 * 1024 * 1024, peak
         assert read_flightbox_file("big.flightbox", include_payload_ciphertext=False).ciphertext_size == 24 * 1024**2
+
+
+# "Cafe" with an acute accent: U+00E9 in NFC, "e" and U+0301 in NFD
+_NFC_CAFE = "Caf\xe9"
+_NFD_CAFE = "Cafe\u0301"
+
+
+def _has_decomposed_name(directory="."):
+    return any("\u0301" in name for name in os.listdir(directory))
+
+
+def _filesystem_distinguishes_normalization_forms(directory):
+    probe_dir = pathlib.Path(directory) / "nfc_probe"
+    probe_dir.mkdir()
+    try:
+        (probe_dir / _NFC_CAFE).write_bytes(b"")
+        (probe_dir / _NFD_CAFE).write_bytes(b"")
+        return len(os.listdir(probe_dir)) == 2
+    finally:
+        shutil.rmtree(probe_dir)
+
+
+def test_cli_encrypt_creates_nfc_names(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.txt").write_bytes(b"some data")
+
+        # NFD output basename, with a premature cryptainer suffix in uppercase
+        result = runner.invoke(
+            cli, base_args + ["encrypt", "data.txt", "-o", _NFD_CAFE + ".CRYPT"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames(cryptainer_storage) == [_NFC_CAFE + ".crypt.json", _NFC_CAFE + ".crypt.json.payload"]
+
+        # The overwrite check uses the NFC name, whatever the form of the given basename
+        for output_basename in (_NFD_CAFE, _NFC_CAFE):
+            result = runner.invoke(cli, base_args + ["encrypt", "data.txt", "-o", output_basename])
+            assert result.exit_code == 2, result.stderr
+            assert "%s.crypt.json' already exists" % _NFC_CAFE in result.stderr
+        result = runner.invoke(
+            cli, base_args + ["encrypt", "data.txt", "-o", _NFD_CAFE, "--force"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert len(_list_filenames(cryptainer_storage)) == 2
+
+        # An NFD-named input file, read under its given name, without output basename
+        nfd_input_name = _NFD_CAFE + ".txt"
+        pathlib.Path(nfd_input_name).write_bytes(b"nfd named data")
+        result = runner.invoke(cli, base_args + ["encrypt", nfd_input_name], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _NFC_CAFE + ".txt.crypt.json" in _list_filenames(cryptainer_storage)
+        assert not _has_decomposed_name(cryptainer_storage)
+
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", _NFC_CAFE + ".txt.crypt.json", "-o", "-"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout_bytes == b"nfd named data"
+
+
+def test_cli_output_files_get_nfc_names(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    distinguishes_forms = _filesystem_distinguishes_normalization_forms(tmp_path)
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.txt").write_bytes(b"some data")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.txt", "-o", "clip"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+
+        # The directory part of an output path designates an existing directory, and is kept as given
+        os.mkdir("out")
+        nfd_dir = "\xc9te\u0301"  # Partly decomposed, unlike its NFC form
+        os.mkdir(nfd_dir)
+
+        # cryptainer decrypt --output-file
+        for output_dir in ("out", nfd_dir):
+            result = runner.invoke(
+                cli,
+                base_args + ["cryptainer", "decrypt", "clip.crypt.json", "-o", os.path.join(output_dir, _NFD_CAFE + ".txt")],
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.stderr
+            assert os.listdir(output_dir) == [_NFC_CAFE + ".txt"]
+            assert pathlib.Path(output_dir, _NFC_CAFE + ".txt").read_bytes() == b"some data"
+        if distinguishes_forms:
+            assert sorted(os.listdir(".")) == sorted(["data.txt", "out", nfd_dir])  # No NFC directory created
+
+        # The overwrite check uses the NFC name
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "clip.crypt.json", "-o", os.path.join("out", _NFD_CAFE + ".txt")]
+        )
+        assert result.exit_code == 2, result.stderr
+        assert "already exists" in result.stderr
+
+        # STDOUT is unaffected
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "clip.crypt.json", "-o", "-"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout_bytes == b"some data"
+
+        # The default output name, derived from the given cryptainer name, is in NFC too
+        result = runner.invoke(
+            cli, base_args + ["encrypt", "data.txt", "-o", _NFC_CAFE + ".bin"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", _NFD_CAFE + ".bin.crypt.json"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path(_NFC_CAFE + ".bin").read_bytes() == b"some data"
+        if distinguishes_forms:
+            assert _NFD_CAFE + ".bin" not in os.listdir(".")
+
+        # cryptoconf generate-simple --output-file
+        for output_dir in ("out", nfd_dir):
+            result = runner.invoke(
+                cli,
+                [
+                    "cryptoconf",
+                    "generate-simple",
+                    "-o",
+                    os.path.join(output_dir, _NFD_CAFE + ".CBOR"),
+                    "add-payload-cipher-layer",
+                    "--sym-cipher-algo",
+                    "aes_eax",
+                    "add-key-cipher-layer",
+                    "--asym-cipher-algo",
+                    "RSA_OAEP",
+                    "--trustee-type",
+                    "local_keyfactory",
+                ],
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.stderr
+            assert _NFC_CAFE + ".cbor" in os.listdir(output_dir)
+            if distinguishes_forms:
+                assert _NFD_CAFE + ".cbor" not in os.listdir(output_dir)
+
+        # convert-format --output, and its default target derived from an NFD source name
+        nfd_source = os.path.join("out", _NFD_CAFE + "-conf.json")
+        dump_to_json_file(nfd_source, SIMPLE_CRYPTOCONF)
+        result = _invoke_convert_format(
+            runner, [nfd_source, "-o", os.path.join(nfd_dir, _NFD_CAFE + "-other.CBOR")], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert _NFC_CAFE + "-other.cbor" in os.listdir(nfd_dir)
+        result = _invoke_convert_format(runner, [nfd_source], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _NFC_CAFE + "-conf.cbor" in os.listdir("out")
+        if distinguishes_forms:  # Only the source, untouched, has an NFD name
+            assert [name for name in os.listdir("out") if "\u0301" in name] == [_NFD_CAFE + "-conf.json"]
+
+        # An unpacked flightbox file, whose default target names are derived from its NFD name
+        result = runner.invoke(
+            cli, base_args + ["encrypt", "data.txt", "-o", "packed", "--format", "flightbox"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        nfd_flightbox = os.path.join("out", _NFD_CAFE + ".flightbox")
+        shutil.copyfile(os.path.join(cryptainer_storage, "packed.flightbox"), nfd_flightbox)
+        result = _invoke_convert_format(runner, [nfd_flightbox], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _NFC_CAFE + ".crypt.cbor" in os.listdir("out")
+        assert _NFC_CAFE + ".crypt.cbor.payload" in os.listdir("out")
+
+
+def test_cli_cryptainer_commands_find_nfd_names(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    storage = CryptainerStorage(cryptainer_storage, keystore_pool=FilesystemKeystorePool(keystore_pool_path), default_cryptoconf=SIMPLE_CRYPTOCONF)
+    storage.encrypt_file("clip", payload=b"nfd content", cryptainer_metadata=None)
+    for suffix in ("", ".payload"):  # Renamed to NFD, as if copied from another system
+        os.rename(cryptainer_storage / ("clip.crypt.json" + suffix), cryptainer_storage / (_NFD_CAFE + ".crypt.json" + suffix))
+
+    nfc_name = _NFC_CAFE + ".crypt.json"
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        result = runner.invoke(cli, base_args + ["cryptainer", "list", "--format", "json"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert [entry["name"] for entry in load_from_json_str(result.stdout)] == [_NFD_CAFE + ".crypt.json"]
+
+        for command in (["validate", nfc_name], ["summarize", nfc_name], ["decrypt", nfc_name, "-o", "-"]):
+            result = runner.invoke(cli, base_args + ["cryptainer"] + command, catch_exceptions=False)
+            assert result.exit_code == 0, (command, result.stderr)
+        assert result.stdout_bytes == b"nfd content"
+
+        result = runner.invoke(cli, base_args + ["cryptainer", "delete", nfc_name], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert _list_filenames(cryptainer_storage) == []
+
+
+def test_cli_cryptainer_commands_with_ambiguous_names(tmp_path):
+    if not _filesystem_distinguishes_normalization_forms(tmp_path):
+        pytest.skip("This filesystem can't hold two names which differ only by their normalization form")
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    nfd_name = "E\u0301te\u0301.crypt.json"
+    nfc_name = "\xc9t\xe9.crypt.json"
+    mixed_name = "\xc9te\u0301.crypt.json"  # Matches neither name exactly
+    storage = CryptainerStorage(cryptainer_storage, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF)
+    for name in (nfd_name, nfc_name):  # Renamed, since new names are in NFC
+        storage.encrypt_file("clip", payload=b"content", cryptainer_metadata=None)
+        for suffix in ("", ".payload"):
+            os.rename(cryptainer_storage / ("clip.crypt.json" + suffix), cryptainer_storage / (name + suffix))
+    filenames = _list_filenames(cryptainer_storage)
+    assert len(filenames) == 4
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        for command in (["validate"], ["summarize"], ["delete"], ["decrypt", "-o", "-"]):
+            result = runner.invoke(cli, base_args + ["cryptainer", command[0], mixed_name] + command[1:])
+            assert result.exit_code in (1, 2), (command, result.stderr)
+            assert "several ones in another Unicode normalization form" in result.stderr, (command, result.stderr)
+            assert repr(nfd_name) in result.stderr and repr(nfc_name) in result.stderr
+        assert _list_filenames(cryptainer_storage) == filenames

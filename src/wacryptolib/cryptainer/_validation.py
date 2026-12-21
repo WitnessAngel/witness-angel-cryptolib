@@ -350,6 +350,36 @@ def check_cryptoconf_sanity(cryptoconf: dict, jsonschema_mode=False):
     _validate_data_tree(data_tree=cryptoconf, validation_schema=schema)
     if jsonschema_mode:
         _check_shared_secret_thresholds_of_extjson_tree(cryptoconf)
+    _check_text_strings_are_unicode_scalar_values(cryptoconf, description="Cryptoconf")
+
+
+def _check_text_strings_are_unicode_scalar_values(data_tree, description: str) -> None:
+    """Reject a data tree holding, as a map key or a value at any depth, a text string which is not a sequence of
+    Unicode scalar values (e.g. a lone surrogate): it can't be written as UTF-8 to a WA-CBOR document, and Extended
+    JSON would write it as an escape (backslash, "udXXX") that other readers refuse."""
+    pending_items = [(data_tree, "<root>")]
+    seen_container_ids = set()
+    while pending_items:  # Iterative, the data tree being already validated (thus bounded) by its schema
+        item, location = pending_items.pop()
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                raise SchemaValidationError(
+                    "%s holds a text string which is not a sequence of Unicode scalar values (e.g. a lone "
+                    "surrogate), at %s" % (description, location)
+                ) from None
+        elif isinstance(item, (dict, list, tuple)):
+            if id(item) in seen_container_ids:  # Shared sub-trees are checked once
+                continue
+            seen_container_ids.add(id(item))
+            if isinstance(item, dict):
+                for key, value in item.items():
+                    key_location = "%s[%s]" % (location, ascii(key))  # Never a lone surrogate in messages
+                    pending_items.append((key, location))
+                    pending_items.append((value, key_location))
+            else:
+                pending_items.extend((value, "%s[%d]" % (location, index)) for index, value in enumerate(item))
 
 
 def check_cryptoconf_fits_cryptainer_file_format(cryptoconf: dict, cryptainer_file_format: str) -> None:

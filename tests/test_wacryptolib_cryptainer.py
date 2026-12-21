@@ -31,6 +31,7 @@ from _test_mockups import FakeTestCryptainerStorage, random_bool, skip_if_fallba
 from wacryptolib import _crypto_backend
 from wacryptolib._crypto_backend import get_random_bytes
 from wacryptolib.cipher import SUPPORTED_CIPHER_ALGOS, encrypt_bytestring
+from wacryptolib.cryptainer._validation import _check_text_strings_are_unicode_scalar_values, ensure_validated_cryptoconf
 from wacryptolib.cryptainer import (
     UNFINISHED_CRYPTAINER_ENTRY_MESSAGE,
     UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE,
@@ -4288,6 +4289,37 @@ def test_cryptoconf_validation_rejects_signature_only_key_cipher_algos(key_ciphe
         cryptoconf = convert_to_extjson(cryptoconf)
     with pytest.raises(ValidationError):
         check_cryptoconf_sanity(cryptoconf=cryptoconf, jsonschema_mode=jsonschema_mode)
+
+
+@pytest.mark.parametrize("jsonschema_mode", [False, True])
+@pytest.mark.parametrize("lone_surrogate_text", ["o\ud800", "\udfff", "\ud83d"])
+def test_cryptoconf_validation_rejects_lone_surrogates(lone_surrogate_text, jsonschema_mode):
+    # Like metadata, all the text of a cryptoconf is copied into cryptainers, which must hold Unicode scalar values
+    trustee = dict(trustee_type="authenticator", keystore_uid=generate_uuid0(), keystore_owner="owner")
+    cryptoconf = copy.deepcopy(SIMPLE_CRYPTOCONF)
+    cryptoconf["payload_cipher_layers"][0]["key_cipher_layers"] = [
+        dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=trustee)
+    ]
+    valid_cryptoconf = convert_to_extjson(cryptoconf) if jsonschema_mode else cryptoconf
+    check_cryptoconf_sanity(cryptoconf=valid_cryptoconf, jsonschema_mode=jsonschema_mode)
+    ensure_validated_cryptoconf(cryptoconf)
+
+    trustee["keystore_owner"] = lone_surrogate_text
+    if jsonschema_mode:
+        cryptoconf = convert_to_extjson(cryptoconf)
+    with pytest.raises(SchemaValidationError, match="not a sequence of Unicode scalar values.*'keystore_owner'"):
+        check_cryptoconf_sanity(cryptoconf=cryptoconf, jsonschema_mode=jsonschema_mode)
+    if not jsonschema_mode:
+        with pytest.raises(SchemaValidationError, match="Unicode scalar values"):
+            ensure_validated_cryptoconf(cryptoconf)
+        with pytest.raises(SchemaValidationError, match="Unicode scalar values"):
+            encrypt_payload_into_cryptainer(
+                keystore_pool=DUMMY_KEYSTORE_POOL, payload=b"abc", cryptoconf=cryptoconf, cryptainer_metadata=None
+            )
+
+    # Map keys are checked too, e.g. those of unknown fields that a lenient schema would let through
+    with pytest.raises(SchemaValidationError, match="Unicode scalar values"):
+        _check_text_strings_are_unicode_scalar_values({"a": [{lone_surrogate_text: 1}]}, description="Tree")
 
 
 @pytest.mark.parametrize("jsonschema_mode", [False, True])

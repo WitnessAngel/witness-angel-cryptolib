@@ -703,9 +703,11 @@ repair of the cleartext root would make such a cryptainer decryptable. Such text
 from outside data (a device or file name, a line read from a UART...) on platforms whose strings don't
 enforce it, like MicroPython, whose `str` accepts `chr(0xD800)` and, from `bytes.decode()`, encoded
 surrogates, overlong forms and code points above U+10FFFF. Checking the UTF-8 bytes of each string strictly
-(table 3-7 of the Unicode standard) works on every platform. wacryptolib currently does so in WA-CBOR mode
-only: in Extended JSON mode it writes a lone surrogate as a `\udXXX` escape, which CPython reads back but
-which can't be converted to WA-CBOR.
+(table 3-7 of the Unicode standard) works on every platform. wacryptolib refuses lone surrogates, whatever
+the document format, in the metadata (`check_cryptainer_metadata_sanity()`) and in every string of the
+cryptoconf, map keys included (`check_cryptoconf_sanity()`), before any random draw; its Extended JSON writer
+itself would write a lone surrogate as a `\udXXX` escape, which CPython reads back but which can't be converted
+to WA-CBOR.
 
 Metadata nesting counts against the WA-CBOR limit of 64 levels, with the metadata map at level 2 both in
 the cryptainer and in key structs: metadata itself MAY nest 63 levels, and an encryptor writing WA-CBOR

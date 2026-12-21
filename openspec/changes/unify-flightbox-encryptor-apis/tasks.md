@@ -95,9 +95,15 @@
 
 ## 7. Java binding
 
-- [ ] 7.1 Rename `CryptainerEncryptor.finish()` to `finalizeCryptainer()` and `CryptainerEncryptor.encryptInOneCall` to `encryptPayloadInOneCall`. Make `CryptainerFiles.encryptToFiles` return a new `EncryptedFiles` (`getCryptainerFile()`, nullable `getPayloadFile()`) and throw `FileAlreadyExistsException` for an existing file. Add `CryptainerFiles.normalizeCryptainerBasename`. Verified by the JUnit tests, the Kotlin usage check (`ReadmeExample.kt`), and the R8 release check of the Android archive, whose consumer rules keep the renamed native.
-- [ ] 7.2 Change the `FlightboxException` message to `WA_STATUS_<NAME>: <description> (at <location>)`, and add `FlightboxLibrary` (`getVersion()`, `getBuildInformation()`). Update `FlightboxTestSupport.buildInformation()` and the two host tools. Verified by unit tests on desktop, and the Android instrumented tests on the API 24 and API 36 16 KB emulators.
-- [ ] 7.3 Update `ports/bindings/java/README.md` and the Kotlin example, and run `check_retired_api_names.py --tree java`. Verified by `kotlin-usage-check` compiling and the check passing.
+- [x] 7.1 Rename `CryptainerEncryptor.finish()` to `finalizeCryptainer()` and `CryptainerEncryptor.encryptInOneCall` to `encryptPayloadInOneCall`. Make `CryptainerFiles.encryptToFiles` return a new `EncryptedFiles` (`getCryptainerFile()`, nullable `getPayloadFile()`) and throw `FileAlreadyExistsException` for an existing file. Add `CryptainerFiles.normalizeCryptainerBasename`. Verified by the JUnit tests, the Kotlin usage check (`ReadmeExample.kt`), and the R8 release check of the Android archive, whose consumer rules keep the renamed native.
+- [x] 7.2 Change the `FlightboxException` message to `WA_STATUS_<NAME>: <description> (at <location>)`, and add `FlightboxLibrary` (`getVersion()`, `getBuildInformation()`). Update `FlightboxTestSupport.buildInformation()` and the two host tools. Verified by unit tests on desktop, and the Android instrumented tests on the API 24 and API 36 16 KB emulators.
+- [x] 7.3 Update `ports/bindings/java/README.md` and the Kotlin example, and run `check_retired_api_names.py --tree java`. Verified by `kotlin-usage-check` compiling and the check passing.
+
+  _2026-12-20, commit 525bed1, every verification passing:_
+  - _Windows, Gradle: `:flightbox:test` 62 tests (also `testOnJdk25` and `testUnderCheckJni`, 62 each, no JNI warning; `testWithReleaseLibrary` 62 with 9 skipped, which need the deterministic generator), `:kotlin-usage-check:test` 6 tests, compiled with warnings as errors, `:flightbox-host-tools:test` 14 tests, `:flightbox-android:check` (Android lint, packaged library checks), and the R8 release build of the test app;_
+  - _emulators `wa_api24` and `wa_api36_16k` (16 KB pages), through `run_android_emulator_tests.sh`: 52 instrumented tests each, `GoldenCaseReplayTest` included; the R8 release app logs a cryptainer and its build information (`"implementation":"java"`, `"test_support":false`); wacryptolib decrypts the four output directories;_
+  - _WSL, `tox -e java_flightbox`: passed, interop suite 1022 passed, 237 skipped; `check_retired_api_names.py --tree java`: 20 files, 0 retired names._
+  - _`FileAlreadyExistsException` is built by reflection, since `java.nio.file` only exists from Android API level 26: a plain `IOException` with the same message below it (design.md, implementation decisions)._
 
 ## 8. Swift binding
 
@@ -117,18 +123,22 @@
 
 ## 9. CPython
 
-- [ ] 9.1 Add `finalize_cryptainer()` to `CryptainerEncryptionPipeline`, holding the current body. Keep `finalize()` as an alias that emits a `DeprecationWarning` naming `finalize_cryptainer()`. Switch its callers (`_shortcuts.py:70`, `sensor.py:479` and `:514`) and the tests to `finalize_cryptainer()`. Leave `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` unchanged (design D9). Verified by a test of the alias (same cryptainer, one warning), and the full pytest suite passing with wacryptolib's `DeprecationWarning`s turned into errors.
-- [ ] 9.2 Add a CHANGELOG entry: the CPython deprecation, and the list of renames of the C, Rust, Go, TypeScript, Java and Swift APIs, old name to new name. Verified by review against the spec's scenarios.
+- [x] 9.1 Add `finalize_cryptainer()` to `CryptainerEncryptionPipeline`, holding the current body. Keep `finalize()` as an alias that emits a `DeprecationWarning` naming `finalize_cryptainer()`. Switch its callers (`_shortcuts.py:70`, `sensor.py:479` and `:514`) and the tests to `finalize_cryptainer()`. Leave `PayloadEncryptionPipeline.finalize()` and `EncryptionNodeBase.finalize()` unchanged (design D9). Verified by a test of the alias (same cryptainer, one warning), and the full pytest suite passing with wacryptolib's `DeprecationWarning`s turned into errors.
+- [x] 9.2 Add a CHANGELOG entry: the CPython deprecation, and the list of renames of the C, Rust, Go, TypeScript, Java and Swift APIs, old name to new name. Verified by review against the spec's scenarios.
+
+  _2026-12-20, commit 2db55df: `test_cryptainer_encryption_pipeline_deprecated_finalize_alias` checks one `DeprecationWarning`, raised at the caller's line, and the same cryptainer skeleton as `finalize_cryptainer()`, both decrypting; the full pytest suite passed (1688 passed, 4 skipped) with the deprecation turned into an error by a `filterwarnings` entry of `pyproject.toml`. The CHANGELOG entry (commit 689e954) lists the renames of every implementation, checked against the spec's scenarios and the Java and Swift reports._
 
 ## 10. Specification and shared documentation
 
-- [ ] 10.1 Add to section 10 of `docs/flightbox_specifications/flightbox_encryptor_specification.md` the cross-language API table (operation × language, as in the spec's scenarios), and update the C, Rust, Go and bindings subsections to the new names. Verified by a grep for retired names in `docs/flightbox_specifications/` finding none.
-- [ ] 10.2 Correct `ports/bindings/README.md`:
+- [x] 10.1 Add to section 10 of `docs/flightbox_specifications/flightbox_encryptor_specification.md` the cross-language API table (operation × language, as in the spec's scenarios), and update the C, Rust, Go and bindings subsections to the new names. Verified by a grep for retired names in `docs/flightbox_specifications/` finding none.
+- [x] 10.2 Correct `ports/bindings/README.md`:
   - the output delivery convention per binding;
   - the removal of the `async` Swift claim (line 79);
   - the common API vocabulary.
 
   Verified by the scenario "Bindings documentation" of the spec.
+
+  _2026-12-21: commit 69c1114. A grep of `docs/flightbox_specifications/` for the retired names of every language finds none (the remaining `ciphertext_location` and `finalize` words are cryptainer fields and CPython payload pipeline names kept by D9); `ports/bindings/README.md` states the common vocabulary and the delivery of payload ciphertext per binding (TypeScript returns it, Java pushes it to the `OutputStream`, Swift to a closure or `FileHandle`, all synchronously), with no `async` claim left._
 
 ## 11. Integration checks
 

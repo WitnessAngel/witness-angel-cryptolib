@@ -605,9 +605,10 @@ def test_periodic_subprocess_stream_recorder_broken_executable(tmp_path):
     time.sleep(6)
     recorder.stop()
     recorder.join()
-    cryptainer_names = cryptainer_storage.list_cryptainer_names()
-    assert len(cryptainer_names) == 2  # Cryptainers are EMPTY but still exist
-    _check_stream_recorder_cryptainer_name(cryptainer_names[0])
+    # Nothing was recorded: the encryption streams are aborted and their savegames deleted, instead of giving empty
+    # cryptainers
+    assert cryptainer_storage.list_cryptainer_names(finished=None) == []
+    assert list(tmp_path.rglob("*.payload*")) == []
 
 
 def test_periodic_subprocess_stream_recorder_doesnt_log_command_arguments(tmp_path):

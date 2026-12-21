@@ -199,7 +199,8 @@ def _add_json_schema_constraints(json_schema, non_empty_fields):
     """Re-inject the constraints that the json_schema() export drops along with "len" and threshold callables.
 
     Only the threshold lower bound and the maximum number of shards are restored, "threshold <= number of shards"
-    can't be expressed in JSON Schema, only python-schema checks it.
+    can't be expressed in JSON Schema: python-schema checks it, and _check_shared_secret_thresholds_of_extjson_tree()
+    after a JSON-schema validation.
     """
     patched_fields = set()
     expected_patched_fields = set(non_empty_fields)

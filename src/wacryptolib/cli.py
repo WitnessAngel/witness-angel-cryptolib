@@ -1279,16 +1279,16 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_
 
 @cryptainer_group.command("purge")
 @click.pass_context
-@click.option("--max-age", type=int, help="Maximum age of cryptainer, in days")
-@click.option("--max-count", type=int, help="Maximum count of cryptainers in storage")
-@click.option("--max-quota", type=int, help="Maximum total size of cryptainers, in MBs")
+@click.option("--max-age", type=click.IntRange(min=0), help="Maximum age of cryptainer, in days")
+@click.option("--max-count", type=click.IntRange(min=0), help="Maximum count of cryptainers in storage")
+@click.option("--max-quota", type=click.IntRange(min=0), help="Maximum total size of cryptainers, in MBs")
 def purge_cryptainers(ctx, max_age, max_count, max_quota):
     """Delete oldest cryptainers per criteria"""
 
     extra_kwargs = dict(
         max_cryptainer_age=(timedelta(days=max_age) if max_age is not None else None),
         max_cryptainer_count=max_count,  # Might be None
-        max_cryptainer_quota=(max_quota * 1024**2 if max_quota else None),  # Actually MiBs here...
+        max_cryptainer_quota=(max_quota * 1024**2 if max_quota is not None else None),  # Actually MiBs here...
     )
 
     extra_kwargs = {k: v for (k, v) in extra_kwargs.items() if v is not None}

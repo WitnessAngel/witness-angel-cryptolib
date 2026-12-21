@@ -15,14 +15,14 @@ def get_memory_rss_bytes():
     return rss
 
 
-def get_nice_size(size):  # FIXME TEST THIS
+def get_nice_size(size):
     """We're actually using KiB/MiB/... here"""
-    filesize_units = ("B", "KB", "MB", "GB", "TB")
-    for unit in filesize_units:
+    filesize_units = ("B", "KB", "MB", "GB", "TB", "PB")
+    for unit in filesize_units[:-1]:
         if size < 1024.0:
             return "%1.0f %s" % (size, unit)
-        size /= 1023.0
-    return size
+        size /= 1024.0
+    return "%1.0f %s" % (size, filesize_units[-1])
 
 
 def is_file_basename(path):

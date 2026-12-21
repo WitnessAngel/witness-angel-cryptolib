@@ -1323,9 +1323,19 @@ def test_cli_cryptainer_storage_list_delete_and_purge(tmp_path):
     assert result.exit_code == 0
     assert " 20430221_152428_rtsp_camera_cryptainer.mp4.crypt.json " in result.stdout
 
-    result = runner.invoke(cli, base_args + ["cryptainer", "purge", "--max-count", "0"], catch_exceptions=False)
+    for negative_option in ("--max-age", "--max-count", "--max-quota"):
+        result = runner.invoke(cli, base_args + ["cryptainer", "purge", negative_option, "-1"])
+        assert result.exit_code == 2  # Usage error, not an AssertionError
+        assert "Invalid value" in result.stderr
+
+    # A zero quota is a quota, which was taken as no criterion at all
+    result = runner.invoke(cli, base_args + ["cryptainer", "purge", "--max-quota", "0"], catch_exceptions=False)
     assert result.exit_code == 0
     assert "Cryptainers successfully deleted: 1" in result.stderr
+
+    result = runner.invoke(cli, base_args + ["cryptainer", "purge", "--max-count", "0"], catch_exceptions=False)
+    assert result.exit_code == 0
+    assert "Cryptainers successfully deleted: 0" in result.stderr
 
     result = runner.invoke(cli, base_args + ["cryptainer", "list"], catch_exceptions=False)
     assert result.exit_code == 0

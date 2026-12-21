@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from subprocess import TimeoutExpired
 
-from wacryptolib.cryptainer import CryptainerStorage, CRYPTAINER_DATETIME_FORMAT
+from wacryptolib.cryptainer import CryptainerStorage, CRYPTAINER_DATETIME_FORMAT, delete_cryptainer_from_filesystem
 from wacryptolib.utilities import (
     dump_to_json_bytes,
     synchronized,
@@ -288,7 +288,8 @@ class PeriodicValuePoller(PeriodicValueMixin, PeriodicTaskHandler):
     @catch_and_log_exception("PeriodicValuePoller._offloaded_run_task")
     def _offloaded_run_task(self):
         """This function is meant to be called by secondary thread, to fetch and store data."""
-        assert self.is_running
+        if not self.is_running:  # Not an assert, which vanishes under "python -O"
+            raise RuntimeError("Sensor %s ran a task while not running" % self.__class__.__name__)
         assert self._task_func  # Sanity check, else _offloaded_run_task() should have been overridden
         result = self._task_func()
         self._offloaded_add_data(result)
@@ -360,7 +361,8 @@ class PeriodicSensorRestarter(PeriodicTaskHandler):
     @synchronized
     @catch_and_log_exception("PeriodicSensorRestarter._offloaded_run_task")
     def _offloaded_run_task(self):
-        assert self.is_running
+        if not self.is_running:  # Not an assert, which vanishes under "python -O"
+            raise RuntimeError("Sensor %s ran a rollover while not running" % self.sensor_name)
         self._rollover_recording()
 
     def _rollover_recording(self):
@@ -456,6 +458,22 @@ class PeriodicSubprocessStreamRecorder(PeriodicEncryptionStreamMixin, PeriodicSe
     def _build_subprocess_command_line(self) -> list:  # pragma: no cover
         raise NotImplementedError("%s -> _handle_post_stop_data" % self.sensor_name)
 
+    @staticmethod
+    def _discard_unused_cryptainer_encryption_stream(cryptainer_encryption_stream):
+        """Abort an encryption stream which received no data, and delete its savegame, instead of finalizing an
+        empty cryptainer; custom stream classes without abort() are finalized, as before."""
+        abort = getattr(cryptainer_encryption_stream, "abort", None)
+        if abort is None:
+            cryptainer_encryption_stream.finalize_cryptainer()
+            return
+        abort()
+        cryptainer_filepath_temp = getattr(cryptainer_encryption_stream, "_cryptainer_filepath_temp", None)
+        if cryptainer_filepath_temp is not None and cryptainer_filepath_temp.exists():
+            try:
+                delete_cryptainer_from_filesystem(cryptainer_filepath_temp)
+            except OSError as exc:
+                logger.warning("Could not delete unused cryptainer %s: %r", cryptainer_filepath_temp.name, exc)
+
     def _launch_and_consume_subprocess(self, command_line, cryptainer_encryption_stream):
         # Only the executable is logged, since arguments may contain secrets (e.g. credentials in RTSP stream urls)
         logger.info(
@@ -475,8 +493,7 @@ class PeriodicSubprocessStreamRecorder(PeriodicEncryptionStreamMixin, PeriodicSe
             )
         except OSError as exc:  # E.g. program binary not found
             logger.error("Failure when calling {} sensor subprocess command: {!r}".format(self.sensor_name, exc))
-            # FIXME here add deletion of empty self._cryptainer_encryption_stream instead of finalizing it?
-            cryptainer_encryption_stream.finalize_cryptainer()
+            self._discard_unused_cryptainer_encryption_stream(cryptainer_encryption_stream)
             return  # Skip the setup of threads below, and let self._subprocess be None
 
         # Do some cleanup to save memory

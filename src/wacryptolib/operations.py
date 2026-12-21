@@ -82,7 +82,7 @@ def create_authenticator(
 
     try:
         for i in range(1, keypair_count + 1):
-            logger.debug("Generating %s keypair %d into directory %s", (key_algo, i, authenticator_dir))
+            logger.debug("Generating %s keypair %d into directory %s", key_algo, i, authenticator_dir)
             new_key_pair = generate_keypair(key_algo=key_algo, passphrase=keystore_passphrase)
             new_keychain_uid = generate_uuid0()
             keychain_uids.append(new_keychain_uid)

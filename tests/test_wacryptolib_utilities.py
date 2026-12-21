@@ -30,6 +30,7 @@ from wacryptolib.utilities import (
     pad_bytes_pkcs7,
     unpad_bytes_pkcs7,
     is_file_basename,
+    get_nice_size,
 )
 
 
@@ -37,6 +38,18 @@ def test_check_datetime_is_tz_aware():
     with pytest.raises(ValueError):
         check_datetime_is_tz_aware(datetime.now())
     check_datetime_is_tz_aware(get_utc_now_date())
+
+
+def test_get_nice_size():
+    assert get_nice_size(0) == "0 B"
+    assert get_nice_size(1023) == "1023 B"
+    assert get_nice_size(1024) == "1 KB"
+    assert get_nice_size(1024**2 - 1) == "1024 KB"  # Rounded
+    assert get_nice_size(1024**2) == "1 MB"  # Units of 1024, not 1023
+    assert get_nice_size(5 * 1024**3) == "5 GB"
+    assert get_nice_size(1024**4) == "1 TB"
+    assert get_nice_size(3 * 1024**5) == "3 PB"
+    assert get_nice_size(2048 * 1024**5) == "2048 PB"  # Always a string
 
 
 def test_pkcs7_padding():

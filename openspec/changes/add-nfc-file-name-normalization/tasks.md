@@ -46,7 +46,7 @@
 
 ## 8. Specifications and cross-port checks
 
-- [ ] 8.1 Add the NFC rule to `docs/flightbox_specifications/flightbox_cli_specification.md` (§2 common conventions, §3 naming, and in §7 the note that the JVM and Swift repair invalid UTF-8 before the tools see it). Add it to the naming rules of `flightbox_encryptor_specification.md` (sections 7.3, 9 and 11.1 rule 14). Verify each rule there matches the spec of this change.
+- [x] 8.1 Add the NFC rule to `docs/flightbox_specifications/flightbox_cli_specification.md` (§2 common conventions, §3 naming, and in §7 the note that the JVM and Swift repair invalid UTF-8 before the tools see it). Add it to the naming rules of `flightbox_encryptor_specification.md` (sections 7.3, 9 and 11.1 rule 14). Verify each rule there matches the spec of this change.
 - [ ] 8.2 Add an interop case in `ports/reimplementations/c-language/tests/interop/` that runs every available encrypt tool (C both backends, Rust, Rust WASI via Node.js, Go, Java, Swift) and `wacryptolib encrypt`. It uses NFD basenames covering Latin (`Café`), Vietnamese (`Tiếng Việt`) and Hangul (`한국어` as conjoining jamo), and asserts byte-identical NFC file names. Remove the NFC workaround of `test_c_flightbox_cli_files.py` if every tool now creates NFC names. Verify the interop suite passes with `WA_FLIGHTBOX_C_BUILD_DIR` listing all builds.
 - [ ] 8.3 Run `openspec validate add-nfc-file-name-normalization --strict` and verify it passes.
 

@@ -157,6 +157,36 @@ The interop suite parses these lines with
 The other error lines start with `Error: ` and are listed in section 3.8. Warning lines start with `Warning: ` and do
 not change the exit code.
 
+### 2.5 Names of created files
+
+So that a name typed on one system gives the same bytes on every system (macOS input methods and some file managers
+type decomposed characters, most others precomposed ones), a tool MUST convert the strings that become the names of
+new files to Unicode Normalization Form C (NFC), and only those:
+
+- **what is converted**: the last path component of the output basename, whether it comes from `-o` or from
+  `INPUT_FILE` (section 3.3). The conversion comes first, before any suffix handling, so that a combining mark is never
+  separated from its base character;
+- **what is used as given**: every path that names an existing file or directory (`INPUT_FILE`, `PROFILE`, `-m`
+  files, driver arguments), and the directory part of the output basename, so that an existing directory with a
+  decomposed (NFD) name stays reachable on file systems that compare names byte for byte. The directory part is what
+  comes before the last `/`, or before the last `/` or `\` on Windows;
+- **names that are not valid Unicode** (bytes that are not valid UTF-8 on POSIX systems, unpaired surrogates in the
+  languages whose strings can hold them) are used as given, whole: a tool MUST NOT normalize part of such a name, nor
+  fail because of it;
+- **NFKC is not used**: compatibility characters such as `ﬁ` or `²` are kept in names. Passphrases, which
+  these tools do not take, are the strings normalized with NFKC in wacryptolib.
+
+For example, `-o Cafe\u0301.CRYPT` (with `e` followed by the combining acute accent U+0301) and `-o Café.CRYPT` (with
+the single code point U+00E9) both give `Café.crypt.json` with U+00E9, in every port. The conversion concerns file
+names only: no string written inside a cryptainer (metadata included) is converted.
+
+The core libraries (C and Rust), which also target microcontrollers, use the names they are given and contain no
+normalization tables; their host tools convert names with the normalizer of the platform (C: `NormalizeString` on
+Windows, CoreFoundation on Apple systems, utf8proc elsewhere; Rust: the `unicode-normalization` crate; Go:
+`golang.org/x/text/unicode/norm`; Java: `java.text.Normalizer`; Swift: `precomposedStringWithCanonicalMapping`).
+Their results are the same for every character assigned in the Unicode versions of these normalizers, by the Unicode
+normalization stability policy.
+
 ---
 
 ## 3. `wa_flightbox_encrypt_file_cli`
@@ -229,9 +259,10 @@ A format that the build does not have is not a usage error: it gives
 
 The output names follow those of `flightbox encrypt` (OpenSpec capability `cryptainer-file-naming`):
 
-1. The basename is the `-o` value, or else `INPUT_FILE`.
-2. A trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any letter case, is removed, once, whatever
-   the format. Only ASCII letters are folded.
+1. The basename is the `-o` value, or else `INPUT_FILE`. Its last path component is converted to Unicode NFC
+   (section 2.5); a basename that is not valid Unicode is used as given.
+2. After this conversion, a trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any letter case, is
+   removed, once, whatever the format. Only ASCII letters are folded.
 3. If nothing is left, or what is left ends with `/` or `\`, the tool fails with `Error: invalid output basename`
    (exit 1).
 4. The **cryptainer file** is what is left followed by the lowercase suffix of the format: `.crypt.json`,
@@ -245,9 +276,12 @@ The output names follow those of `flightbox encrypt` (OpenSpec capability `crypt
 Examples: `recording.bin` with `cbor` gives `recording.bin.crypt.cbor` and `recording.bin.crypt.cbor.payload`;
 `-o Clip.CRYPT` with `cbor` gives `Clip.crypt.cbor`; `-o clip.crypt.json` with `cbor` gives `clip.crypt.cbor`;
 `recording.bin` with `flightbox` gives `recording.bin.flightbox`, written as `recording.bin.flightbox~`;
-`-o Clip.FLIGHTBOX` with `flightbox` gives `Clip.flightbox`; `-o clip.flightbox` with `cbor` gives `clip.crypt.cbor`.
+`-o Clip.FLIGHTBOX` with `flightbox` gives `Clip.flightbox`; `-o clip.flightbox` with `cbor` gives `clip.crypt.cbor`;
+`-o Cafe\u0301.CRYPT` (NFD) with `cbor` gives `Café.crypt.cbor` in NFC.
 
-The rest of the basename is kept as typed, directories included. Paths are relative to the current directory.
+Apart from these rules, the basename is kept as typed, and its directory part is used as given. Paths are relative to
+the current directory. `INPUT_FILE` itself is opened under its exact name, even when the output name derived from it
+is converted.
 
 ### 3.4 Order of operations
 
@@ -688,8 +722,9 @@ How the suite uses the tools, which ports MUST support:
 - the CLI tests (`test_c_flightbox_cli_files.py`) check sections 3.2 to 3.8: chunk sizes accepted and refused, stdin used
   once, outputs being inputs, existing outputs with and without `--force`, rollback when the cryptainer cannot be
   replaced, the leftover payload file of `--bundle`, files locked or read-only on Windows, permissions kept on POSIX
-  systems, and names outside ASCII; the rejection tests (`test_c_flightbox_rejections.py`) check the status error line
-  of each rejected input, an empty stdout, no output file and a non-zero exit;
+  systems, names outside ASCII, and NFC output names, the same in every build (section 2.5); the rejection tests
+  (`test_c_flightbox_rejections.py`) check the status error line of each rejected input, an empty stdout, no output file
+  and a non-zero exit;
 - the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte;
 - the flightbox file tests (`test_flightbox_file_interop.py`) run on the builds with `cbor` (section 11.4 of
   `docs/specifications/flightbox_file_format.md`):
@@ -712,11 +747,13 @@ How the suite uses the tools, which ports MUST support:
 
 ## 7. Differences between ports (informative)
 
-As of 2026-12-20. "C" is the reference; a port not named on a row behaves like C.
+As of 2026-12-21. "C" is the reference; a port not named on a row behaves like C.
 
 | Topic | Differences |
 |---|---|
 | Arguments that cannot be converted to Unicode | C: on Windows, `Error: cannot read the command line` and exit 1, no check on POSIX systems. Rust, Go and Swift (on every system, so they cannot take a non-UTF-8 file name on POSIX): `Error: the arguments are not valid Unicode`, the usage and exit 2. Java: no check, the JVM replacing such characters (by `?` or a best-fit character with the ANSI code page of Windows; non-ASCII names need a UTF-8 locale on POSIX); under WASI, Node.js replaces them before the tool runs. The C driver converts its arguments to UTF-8 on Windows as the C CLI does (`Error: cannot read the command line` and exit 1 when it cannot); the Rust, Go and Swift drivers refuse invalid ones with the usage and exit 2, without an `Error:` line |
+| Names that are not valid Unicode (section 2.5) | C and Go keep such an output basename as given. Rust refuses the argument (exit 2, see the row above), so it never has to convert one. The JVM (on Linux) and Swift's `CommandLine.arguments` repair invalid UTF-8, replacing it by U+FFFD before the tool sees it, so the Java and Swift tools cannot keep such a name as given and create the repaired name; under WASI, Node.js does the same. This is unchanged by the NFC conversion |
+| NFC names on Apple systems and Windows (section 2.5) | The JVM of macOS creates files under NFD names whatever the names it is given, so the Java tool and helper write NFC names that the file system shows decomposed; Swift passes the UTF-8 bytes of the path, not Foundation's file system representation, which would decompose them. On Windows, the java launcher reads its arguments in the ANSI code page, so a combining mark such as U+0301 reaches the Java tool as `?`, and the interop suite skips its NFC check for Java there |
 | Same-file check (Rust, Windows) | Rust uses the `same_file` crate, which opens both paths for reading: an output that cannot be read is never recognised as an input. C opens them without access rights, and Go compares the file indexes of `os.Stat`. On POSIX systems, all three compare the device and inode from `stat` |
 | Formats of the build | Go, Java and Swift always have both formats: the usage always says `(default: json)` and the format check never fails |
 | Usage text | Rust, Java and Swift word the `--bundle` and `--force` lines differently |

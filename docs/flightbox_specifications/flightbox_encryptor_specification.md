@@ -1100,7 +1100,8 @@ the stream is interrupted before finalization.
   further call). A chunk or a finalization refused because the cryptainer is already finished is not
   such a failure: it SHOULD leave the finished cryptainer usable (the C encryptor reports a wrong
   state and can still write it), since its payload ciphertext may already be stored.
-- **Offloaded output**: the payload file is named after the **final** cryptainer file name (§9.2). The
+- **Offloaded output**: the payload file is named after the **final** cryptainer file name (§9.2), whose
+  caller-given part is in Unicode NFC (rule 14 of §11.1). The
   final cryptainer file MUST be written only once the payload file is complete, so that a listed
   cryptainer never points to a partial payload. CPython creates the payload file first, writes an
   optional savegame cryptainer under the final name plus `~` (e.g. `x.crypt.json~`, ignored by
@@ -1201,7 +1202,8 @@ The cryptainer is serialized either with `J()` (§2) into a UTF-8 Extended JSON 
 WA-CBOR (`docs/specifications/wa_cbor_document_format.md`). Writers SHOULD name the file
 `<something>.crypt.json` (Extended JSON) or `<something>.crypt.cbor` (WA-CBOR), with these
 suffixes in lowercase. The legacy `<something>.crypt` suffix of earlier releases (always Extended
-JSON) SHOULD NOT be used for new files. Readers MUST recognize all three suffixes, `.crypt.json`,
+JSON) SHOULD NOT be used for new files. The `<something>` part of a new file name is converted to Unicode NFC
+(rule 14 of §11.1). Readers MUST recognize all three suffixes, `.crypt.json`,
 `.crypt.cbor` and `.crypt`, in any letter case (rule 14 of §11.1), and SHOULD check that the
 content matches the format given by the suffix. The file format says nothing about the key
 ciphertext format: e.g. a `.crypt.json` file may hold `"cbor"` key ciphertexts, and converting a
@@ -1629,6 +1631,22 @@ cryptainer.
     the name untouched (e.g. the output basename `Clip.CRYPT` gives `Clip.crypt.json`, and the
     output file `OTHER.CBOR` is written as `OTHER.cbor`). Library functions given an explicit path
     keep writing to that exact path.
+
+    Unicode form: when a host implementation creates a file whose name comes from a string given by
+    the caller, by a configuration or by the name of an input file, it MUST convert that string to
+    Unicode Normalization Form C (NFC) before building the name, and before the suffix handling
+    above, so that a name has the same bytes on every system (e.g. `Cafe\u0301` in NFD and `Café`
+    with U+00E9 both give `Café.mp4.crypt.json` with U+00E9). Only the last path component of a new
+    file is converted: paths of existing files and directories, the directory part of output paths,
+    and names that are not valid Unicode are used as given, whole. NFKC is not used for names (it is
+    the passphrase form), and no string stored inside a cryptainer, a cryptoconf or a keystore is
+    converted. Listings return actual file names, and readers MUST NOT rename a file because of the
+    normalization form of its name. A cryptainer storage MUST compare names by their NFC forms
+    when a requested name matches no listed file exactly (several matches being an error naming
+    them), and when it looks for the same basename in another format. The C and Rust core
+    libraries, which also target microcontrollers, use the names they are given and contain no
+    normalization tables: their host callers (tools, bindings) pass NFC names (see the flightbox CLI
+    specification, section 2.5).
 15. `key_ciphertext_format` is written next to a `key_ciphertext` only when `F` is `"cbor"`; with
     `F = json`, the cryptainer has no such field at all. An unknown `F` is rejected before any key
     generation.

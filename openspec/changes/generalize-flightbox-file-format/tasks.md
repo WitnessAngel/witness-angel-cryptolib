@@ -52,7 +52,7 @@
 
 - [x] 4.1 Add `NewFlightboxFileEncryptor`, which takes a writer that has `Sync() error`, with the framing, the size check, the document format rules and the failed state. Add the assumption check of 2.1. Verify with Go tests for the scenarios of the `go-flightbox-encryptor` delta, and with `go test -race` in WSL.
 - [x] 4.2 Add the flightbox layout to the public file helper, following D8: the `~` file created exclusively, a sync after the head and after the tail, a rename without replacement (`unix.Renameat2` with `RENAME_NOREPLACE`, `MoveFileEx` without replacement, a `link`/`unlink` fallback), a directory sync, deletion on failure. Add `FlightboxFileName`, and make `NormalizeCryptainerBasename` strip `.flightbox`. Verify with tests of a leftover `~`, of a file appearing during the recording (`fs.ErrExist`), and of a failing source.
-- [ ] 4.3 Document the flightbox layout in the Go README. Verify that `build_and_test_go.sh` passes, cross-builds and `govulncheck` included.
+- [x] 4.3 Document the flightbox layout in the Go README. Verify that `build_and_test_go.sh` passes, cross-builds and `govulncheck` included.
 
 ## 5. Host tools, test drivers and the interoperability suite
 

@@ -680,12 +680,14 @@ How the suite uses the tools, which ports MUST support:
   systems, and names outside ASCII; the rejection tests (`test_c_flightbox_rejections.py`) check the status error line
   of each rejected input, an empty stdout, no output file and a non-zero exit;
 - the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte;
-- the flightbox file tests run on the builds with `cbor` (section 11.4 of `docs/specifications/flightbox_file_format.md`):
+- the flightbox file tests (`test_flightbox_file_interop.py`) run on the builds with `cbor` (section 11.4 of
+  `docs/specifications/flightbox_file_format.md`):
   1. the `--output-flightbox` files of every pair of builds are identical, for each corpus profile, with several chunk
      sizes, 1 and sizes which are not multiples of 16 included;
   2. in each build, the tail of the flightbox file equals the `--output-cryptainer` file of the same arguments with
      `--format cbor` and `--output-payload`, its chunks hold the bytes of that payload file, and `random_call_count`
-     is the same;
+     is the same; the file follows the rules for writers (chunk lengths in their shortest form, no empty chunk,
+     nothing after the tail), which wacryptolib's reader does not check;
   3. wacryptolib loads each flightbox file as `FINISHED`, with no finding, its head equals its tail with the late
      fields reset, and it decrypts to the payload;
   4. each file cut at every item boundary before the tail, saved as `<name>.flightbox~`, loads as `STARTED` with no

@@ -289,8 +289,9 @@ const { document, cryptainerSuffix } = await result; // the adapter has closed t
 
 `encryptToFiles` writes the files of the `layout` it is given, as the Rust command-line tool does: a cryptainer
 file for `"inline"` (the default), with its payload file for `"offloaded"`, or a single flightbox file for
-`"flightboxFile"`. The basename loses a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any
-letter case, and gets the lowercase suffix of the format (`normalizeCryptainerBasename`, `cryptainerFileName` and
+`"flightboxFile"`. The basename is converted to Unicode NFC (CLI specification section 2.5), loses a trailing
+`.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case, and gets the lowercase suffix of the
+format, in the directory given as it is (`normalizeCryptainerBasename`, `cryptainerFileName` and
 `flightboxFileName`, also exported by the main entry point, give these names); existing files are refused before
 anything is encrypted, and never overwritten; the payload file is written and synced before the cryptainer file is
 created; on any error, the files it created are deleted. The payload is `inputPath`, or `input`, an iterable or

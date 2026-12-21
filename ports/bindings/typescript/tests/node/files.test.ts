@@ -6,7 +6,7 @@
 // outputs by wacryptolib is in binding_outputs.test.ts.
 
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -53,6 +53,43 @@ describe("the file helper", () => {
         ]) {
             expect(normalizeCryptainerBasename(given!)).toBe(expected);
         }
+    });
+
+    // "Caf\u00e9" with U+00E9 (NFC), and with "e" followed by U+0301 (NFD)
+    const nfcCafe = "Caf\u00e9";
+    const nfdCafe = "Cafe\u0301";
+
+    it("converts the basename to NFC before dropping its suffix", () => {
+        for (const [given, expected] of [
+            [`${nfdCafe}.CRYPT`, nfcCafe],
+            [nfcCafe, nfcCafe],
+            ["\u1112\u1161\u11ab", "\ud55c"], // Hangul conjoining jamo
+            ["Tie\u0302\u0301ng Vie\u0323\u0302t", "Ti\u1ebfng Vi\u1ec7t"], // Stacked marks of Vietnamese
+            ["\ufb01le\u00b2", "\ufb01le\u00b2"], // NFC, not NFKC
+            [`\ud83d\ude00${nfdCafe}`, `\ud83d\ude00${nfcCafe}`], // A surrogate pair
+            // An unpaired surrogate: not converted, never partially
+            [`${nfdCafe}\ud800.crypt`, `${nfdCafe}\ud800`],
+            [`\udc00${nfdCafe}`, `\udc00${nfdCafe}`],
+        ]) {
+            expect(normalizeCryptainerBasename(given!)).toBe(expected);
+        }
+    });
+
+    it("gives the files NFC names in the directory given", async () => {
+        const nfdDirectory = join(directory, "Re\u0301pertoire");
+        await mkdir(nfdDirectory);
+        const files = await encryptToFiles({
+            profile,
+            input: [generatedPayload(1000)],
+            outputDirectory: nfdDirectory,
+            basename: `${nfdCafe}.CRYPT`,
+            layout: "offloaded",
+            options: { documentFormat: "cbor" },
+        });
+        expect(files.cryptainerPath).toBe(join(nfdDirectory, `${nfcCafe}.crypt.cbor`));
+        expect(files.payloadPath).toBe(join(nfdDirectory, `${nfcCafe}.crypt.cbor.payload`));
+        expect((await readdir(nfdDirectory)).sort()).toEqual([`${nfcCafe}.crypt.cbor`, `${nfcCafe}.crypt.cbor.payload`]);
+        expect(await readdir(directory)).toEqual(["Re\u0301pertoire"]);
     });
 
     it("writes the payload file, complete, before the cryptainer file (spec \"Files written in order\")", async () => {

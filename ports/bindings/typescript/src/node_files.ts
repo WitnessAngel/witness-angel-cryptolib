@@ -4,10 +4,10 @@
 
 /**
  * Cryptainer files for Node.js-compatible runtimes (entry point `./node`, design D6), following sections 7.3, 9 and
- * 11.1 (rule 14) of the encryptor specification as the Rust command-line tool does: suffix normalization, no
- * overwriting, the payload file flushed to storage before the cryptainer file is created, and the removal of the
- * files created when anything fails. Flightbox files follow sections 5.1 and 11.3 of the flightbox file format
- * specification: a temporary name, two commits, and a renaming that replaces no file.
+ * 11.1 (rule 14) of the encryptor specification as the Rust command-line tool does: basenames in Unicode NFC, suffix
+ * normalization, no overwriting, the payload file flushed to storage before the cryptainer file is created, and the
+ * removal of the files created when anything fails. Flightbox files follow sections 5.1 and 11.3 of the flightbox
+ * file format specification: a temporary name, two commits, and a renaming that replaces no file.
  *
  * @module
  */
@@ -44,8 +44,8 @@ export interface EncryptToFilesParameters {
     /** The directory of the files to create, which must exist. */
     outputDirectory: string;
     /**
-     * The file name without suffix; a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any case,
-     * is dropped.
+     * The file name without suffix, converted to Unicode NFC; then a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
+     * `.flightbox`, in any case, is dropped. The directory is used as given.
      */
     basename: string;
     /**

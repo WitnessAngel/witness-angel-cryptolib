@@ -21,15 +21,21 @@ const CRYPTAINER_SUFFIXES: Readonly<Record<DocumentFormat, CryptainerSuffix>> = 
     cbor: ".crypt.cbor",
 });
 
+const UNPAIRED_SURROGATE_PATTERN = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 /**
- * The basename without its trailing cryptainer suffix (`.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`), in
- * any letter case: `Clip.FlightBox` gives `Clip`. Only one suffix is removed.
+ * The basename in Unicode NFC (CLI specification section 2.5), without its trailing cryptainer suffix (`.crypt`,
+ * `.crypt.json`, `.crypt.cbor` or `.flightbox`), in any letter case: `Clip.FlightBox` gives `Clip`. Only one suffix
+ * is removed. "e" followed by U+0301 becomes U+00E9, so that a name has the same bytes whatever the system which
+ * typed it (NFC, not NFKC: compatibility characters such as U+FB01 are kept). A basename holding an unpaired
+ * surrogate is not converted, never partially.
  */
 export function normalizeCryptainerBasename(basename: string): string {
     if (typeof basename !== "string") {
         throw invalidArgument("basename", "a file name is expected");
     }
-    return basename.replace(CRYPTAINER_SUFFIX_PATTERN, "");
+    const name = UNPAIRED_SURROGATE_PATTERN.test(basename) ? basename : basename.normalize("NFC");
+    return name.replace(CRYPTAINER_SUFFIX_PATTERN, "");
 }
 
 /** The cryptainer file name of a basename, normalized, for a document format: `clip` and `"cbor"` give `clip.crypt.cbor`. */

@@ -29,6 +29,10 @@
 //!                                                           deterministic cryptainer (seeded random, clock T in
 //!                                                           1/10000 s incremented per call); offloaded when
 //!                                                           --output-payload is given; N = 0 for one chunk
+//! encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
+//!                    [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
+//!                                                           the same, into a flightbox file written directly,
+//!                                                           without a temporary name nor commits
 //! ```
 //!
 //! Unlike the C driver, `encrypt-cryptainer` does not report allocator figures (`peak_allocated_bytes`,
@@ -45,8 +49,8 @@ use wa_flightbox::crypto_backend::{
     ML_KEM_768_SHARED_SECRET_SIZE,
 };
 use wa_flightbox::{
-    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, OutputSink, Value,
-    decode_document_from_cbor, internals, write_document,
+    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, FinishedCryptainer,
+    OutputSink, Value, decode_document_from_cbor, internals, write_document,
 };
 use wa_flightbox_backend_conformance::test_support::{DeterministicHooks, ReplayedRandomHooks};
 use wa_flightbox_host_tools::{
@@ -421,11 +425,30 @@ fn load_profile(arguments: &[String]) -> DriverResult {
     Ok(output)
 }
 
+/// Where the outputs of `encrypt-cryptainer` go.
+enum EncryptionOutputPaths {
+    /// A cryptainer, and its payload ciphertext when offloaded
+    Cryptainer {
+        cryptainer_path: String,
+        payload_path: Option<String>,
+    },
+    /// A flightbox file
+    FlightboxFile(String),
+}
+
+/// The outputs of `encrypt-cryptainer`, written once the encryption has succeeded.
+enum EncryptionOutputs {
+    Cryptainer {
+        cryptainer: Vec<u8>,
+        payload_ciphertext: Option<Vec<u8>>,
+    },
+    FlightboxFile(Vec<u8>),
+}
+
 struct EncryptionArguments {
     profile_path: String,
     input_path: String,
-    cryptainer_path: String,
-    payload_path: Option<String>,
+    output_paths: EncryptionOutputPaths,
     metadata_path: Option<String>,
     document_format: DocumentFormat,
     /// 0: one chunk
@@ -439,6 +462,7 @@ fn parse_encryption_arguments(arguments: &[String]) -> Result<EncryptionArgument
     let mut input_path = None;
     let mut cryptainer_path = None;
     let mut payload_path = None;
+    let mut flightbox_path = None;
     let mut metadata_path = None;
     let mut document_format = DocumentFormat::BuildDefault;
     let mut chunk_size = 0;
@@ -455,6 +479,7 @@ fn parse_encryption_arguments(arguments: &[String]) -> Result<EncryptionArgument
             "--input" => input_path = Some(value.clone()),
             "--output-cryptainer" => cryptainer_path = Some(value.clone()),
             "--output-payload" => payload_path = Some(value.clone()),
+            "--output-flightbox" => flightbox_path = Some(value.clone()),
             "--metadata" => metadata_path = Some(value.clone()),
             "--format" => document_format = parse_format(value)?,
             "--chunk-size" => chunk_size = parse_unsigned("chunk size", value)?,
@@ -463,12 +488,37 @@ fn parse_encryption_arguments(arguments: &[String]) -> Result<EncryptionArgument
             _ => return Err(usage_error(&format!("unknown option {name}"))),
         }
     }
-    match (has_unpaired_argument, profile_path, input_path, cryptainer_path) {
-        (false, Some(profile_path), Some(input_path), Some(cryptainer_path)) => Ok(EncryptionArguments {
-            profile_path,
-            input_path,
+    let output_paths = match (cryptainer_path, payload_path, flightbox_path) {
+        (Some(cryptainer_path), payload_path, None) => EncryptionOutputPaths::Cryptainer {
             cryptainer_path,
             payload_path,
+        },
+        (None, None, Some(flightbox_path)) => {
+            // The documents of a flightbox file are WA-CBOR (section 4.5 of the command-line specification)
+            if !matches!(document_format, DocumentFormat::BuildDefault | DocumentFormat::Cbor) {
+                return Err(usage_error("--output-flightbox takes the cbor format only"));
+            }
+            if !DocumentFormat::Cbor.is_enabled() {
+                return Err(usage_error("this build does not support the cbor format"));
+            }
+            EncryptionOutputPaths::FlightboxFile(flightbox_path)
+        }
+        (_, _, Some(_)) => {
+            return Err(usage_error(
+                "--output-flightbox excludes --output-cryptainer and --output-payload",
+            ));
+        }
+        (None, _, None) => {
+            return Err(usage_error(
+                "--profile, --input, and --output-cryptainer or --output-flightbox are required, options taking a value",
+            ));
+        }
+    };
+    match (has_unpaired_argument, profile_path, input_path) {
+        (false, Some(profile_path), Some(input_path)) => Ok(EncryptionArguments {
+            profile_path,
+            input_path,
+            output_paths,
             metadata_path,
             document_format,
             chunk_size,
@@ -476,26 +526,30 @@ fn parse_encryption_arguments(arguments: &[String]) -> Result<EncryptionArgument
             time,
         }),
         _ => Err(usage_error(
-            "--profile, --input and --output-cryptainer are required, options taking a value",
+            "--profile, --input, and --output-cryptainer or --output-flightbox are required, options taking a value",
         )),
     }
 }
 
-/// Steps 2 and 3: the serialized cryptainer of the chunks of a payload, or of one empty chunk if there is none.
+/// Steps 2 and 3: the finished cryptainer of the chunks of a payload, or of one empty chunk if there is none.
 fn encrypt_chunks<S: OutputSink>(
     mut encryptor: CryptainerEncryptor<ToolBackend, S>,
     mut chunks: std::slice::Chunks<'_, u8>,
-) -> wa_flightbox::Result<Vec<u8>> {
+) -> wa_flightbox::Result<FinishedCryptainer> {
     encryptor.encrypt_chunk(chunks.next().unwrap_or(&[]))?;
     for chunk in chunks {
         encryptor.encrypt_chunk(chunk)?;
     }
+    encryptor.finalize_cryptainer()
+}
+
+fn serialize_cryptainer(finished: &FinishedCryptainer) -> wa_flightbox::Result<Vec<u8>> {
     let mut cryptainer = Vec::new();
-    encryptor.finalize_cryptainer()?.write_to(&mut cryptainer)?;
+    finished.write_to(&mut cryptainer)?;
     Ok(cryptainer)
 }
 
-/// The cryptainer and, when offloaded, the payload ciphertext; a profile loading error keeps its location.
+/// The outputs of the encryption; a profile loading error keeps its location.
 fn encrypt_deterministically(
     arguments: &EncryptionArguments,
     hooks: &mut DeterministicHooks,
@@ -503,7 +557,7 @@ fn encrypt_deterministically(
     metadata_bytes: Option<&[u8]>,
     payload: &[u8],
     error_location: &mut String,
-) -> wa_flightbox::Result<(Vec<u8>, Option<Vec<u8>>)> {
+) -> wa_flightbox::Result<EncryptionOutputs> {
     let limits = EncryptorLimits::default();
     let device_profile = DeviceProfile::load_from_cbor(profile_bytes, &limits).inspect_err(|error| {
         error_location.push_str(error.location());
@@ -521,21 +575,70 @@ fn encrypt_deterministically(
         _ => payload.len().max(1),
     };
     let chunks = payload.chunks(chunk_size);
-    if arguments.payload_path.is_some() {
-        let mut payload_ciphertext = Vec::new();
-        let encryptor = CryptainerEncryptor::<ToolBackend, _>::create_offloaded(
-            &device_profile,
-            metadata.as_ref(),
-            &options,
-            hooks,
-            &mut payload_ciphertext,
-        )?;
-        let cryptainer = encrypt_chunks(encryptor, chunks)?;
-        Ok((cryptainer, Some(payload_ciphertext)))
-    } else {
-        let encryptor =
-            CryptainerEncryptor::<ToolBackend>::create_inline(&device_profile, metadata.as_ref(), &options, hooks)?;
-        Ok((encrypt_chunks(encryptor, chunks)?, None))
+    match &arguments.output_paths {
+        EncryptionOutputPaths::FlightboxFile(_) => {
+            // An in-memory destination, whose commits do nothing
+            let mut flightbox_file = Vec::new();
+            let encryptor = CryptainerEncryptor::<ToolBackend, _>::create_flightbox_file(
+                &device_profile,
+                metadata.as_ref(),
+                &options,
+                hooks,
+                &mut flightbox_file,
+            )?;
+            encrypt_chunks(encryptor, chunks)?;
+            Ok(EncryptionOutputs::FlightboxFile(flightbox_file))
+        }
+        EncryptionOutputPaths::Cryptainer {
+            payload_path: Some(_), ..
+        } => {
+            let mut payload_ciphertext = Vec::new();
+            let encryptor = CryptainerEncryptor::<ToolBackend, _>::create_offloaded(
+                &device_profile,
+                metadata.as_ref(),
+                &options,
+                hooks,
+                &mut payload_ciphertext,
+            )?;
+            let cryptainer = serialize_cryptainer(&encrypt_chunks(encryptor, chunks)?)?;
+            Ok(EncryptionOutputs::Cryptainer {
+                cryptainer,
+                payload_ciphertext: Some(payload_ciphertext),
+            })
+        }
+        EncryptionOutputPaths::Cryptainer { payload_path: None, .. } => {
+            let encryptor =
+                CryptainerEncryptor::<ToolBackend>::create_inline(&device_profile, metadata.as_ref(), &options, hooks)?;
+            Ok(EncryptionOutputs::Cryptainer {
+                cryptainer: serialize_cryptainer(&encrypt_chunks(encryptor, chunks)?)?,
+                payload_ciphertext: None,
+            })
+        }
+    }
+}
+
+/// Write the outputs, the payload file first.
+fn write_encryption_outputs(output_paths: &EncryptionOutputPaths, outputs: &EncryptionOutputs) -> std::io::Result<()> {
+    match (output_paths, outputs) {
+        (EncryptionOutputPaths::FlightboxFile(flightbox_path), EncryptionOutputs::FlightboxFile(flightbox_file)) => {
+            write_file(flightbox_path, flightbox_file)
+        }
+        (
+            EncryptionOutputPaths::Cryptainer {
+                cryptainer_path,
+                payload_path,
+            },
+            EncryptionOutputs::Cryptainer {
+                cryptainer,
+                payload_ciphertext,
+            },
+        ) => {
+            if let (Some(payload_path), Some(payload_ciphertext)) = (payload_path, payload_ciphertext) {
+                write_file(payload_path, payload_ciphertext)?;
+            }
+            write_file(cryptainer_path, cryptainer)
+        }
+        _ => Err(std::io::Error::other("outputs of another layout")),
     }
 }
 
@@ -566,15 +669,8 @@ fn encrypt_cryptainer(arguments: &[String]) -> DriverResult {
         &payload,
         &mut error_location,
     );
-    if let Ok((cryptainer, payload_ciphertext)) = &result {
-        let payload_written = match (&arguments.payload_path, payload_ciphertext) {
-            (Some(payload_path), Some(payload_ciphertext)) => write_file(payload_path, payload_ciphertext),
-            _ => Ok(()),
-        };
-        if payload_written
-            .and_then(|()| write_file(&arguments.cryptainer_path, cryptainer))
-            .is_err()
-        {
+    if let Ok(outputs) = &result {
+        if write_encryption_outputs(&arguments.output_paths, outputs).is_err() {
             eprintln!("Error: cannot write the output files");
             return Err(DriverError::Failure);
         }
@@ -625,7 +721,9 @@ fn print_usage() {
          \x20 wrap-key json|cbor ALGO PUBLIC_KEY KEY_BYTES [METADATA_CBOR]   (RSA_OAEP: PUBLIC_KEY = MODULUS:EXPONENT)\n\
          \x20 load-profile PROFILE_FILE\n\
          \x20 encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]\n\
-         \x20                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n"
+         \x20                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n\
+         \x20 encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE\n\
+         \x20                    [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]\n"
     );
 }
 

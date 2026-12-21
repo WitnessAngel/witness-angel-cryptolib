@@ -33,7 +33,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wa_flightbox::{DocumentFormat, OFFLOADED_PAYLOAD_SUFFIX, OutputSink, PlatformHooks, RandomFailure, SinkError};
+use wa_flightbox::{
+    DocumentFormat, FLIGHTBOX_FILE_SUFFIX, OFFLOADED_PAYLOAD_SUFFIX, OutputSink, PlatformHooks, RandomFailure,
+    SinkError, TEMPORARY_FILE_SUFFIX,
+};
 /// Hexadecimal conversions of the test driver: bytes from digits of any case (`None` for anything else), and
 /// lowercase digits of bytes.
 pub use wa_flightbox_backend_conformance::test_support::{encode_hex, try_decode_hex as decode_hex};
@@ -228,22 +231,36 @@ fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// The path of the cryptainer file of an output basename (encryptor specification, section 9): a trailing
-/// `.crypt`, `.crypt.json` or `.crypt.cbor`, in any case, is replaced by the lowercase suffix of the format.
-/// `None` when nothing is left to name the file, or when the format is not enabled.
-pub fn build_cryptainer_path(basename: &str, document_format: DocumentFormat) -> Option<String> {
-    let suffix = document_format.cryptainer_suffix()?;
+/// An output basename without its trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any case
+/// (section 3.3 of the command-line specification); `None` when nothing is left to name a file.
+fn output_stem(basename: &str) -> Option<&str> {
     let mut stem = basename;
-    for typed_suffix in [".crypt.json", ".crypt.cbor", ".crypt"] {
+    for typed_suffix in [".crypt.json", ".crypt.cbor", ".crypt", FLIGHTBOX_FILE_SUFFIX] {
         if ends_with_ignoring_case(stem, typed_suffix) {
             stem = &stem[..stem.len() - typed_suffix.len()];
             break;
         }
     }
-    if stem.is_empty() || stem.ends_with('/') || stem.ends_with('\\') {
-        return None;
-    }
-    Some(format!("{stem}{suffix}"))
+    (!stem.is_empty() && !stem.ends_with('/') && !stem.ends_with('\\')).then_some(stem)
+}
+
+/// The path of the cryptainer file of an output basename (encryptor specification, section 9): a trailing
+/// `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any case, is replaced by the lowercase suffix of the
+/// format. `None` when nothing is left to name the file, or when the format is not enabled.
+pub fn build_cryptainer_path(basename: &str, document_format: DocumentFormat) -> Option<String> {
+    let suffix = document_format.cryptainer_suffix()?;
+    Some(format!("{}{suffix}", output_stem(basename)?))
+}
+
+/// The path of the flightbox file of an output basename, named as a cryptainer file is (see
+/// [`build_cryptainer_path`]); `None` when nothing is left to name the file.
+pub fn build_flightbox_file_path(basename: &str) -> Option<String> {
+    Some(format!("{}{FLIGHTBOX_FILE_SUFFIX}", output_stem(basename)?))
+}
+
+/// The temporary name of a flightbox file being written: `<flightbox file>~`.
+pub fn build_temporary_file_path(flightbox_file_path: &str) -> String {
+    format!("{flightbox_file_path}{TEMPORARY_FILE_SUFFIX}")
 }
 
 /// The path of the offloaded payload file of a cryptainer file.
@@ -300,6 +317,8 @@ mod tests {
                 ("clip.Crypt.CBOR", "clip"),
                 ("clip.crypt.crypt", "clip.crypt"),
                 ("clip.json", "clip.json"),
+                ("Clip.FLIGHTBOX", "Clip"),
+                ("clip.flightbox.crypt", "clip.flightbox"),
             ] {
                 assert_eq!(
                     build_cryptainer_path(basename, format),
@@ -307,11 +326,27 @@ mod tests {
                     "{basename}"
                 );
             }
-            for basename in ["", ".crypt", "dir/", "dir\\", "dir/.crypt.cbor"] {
+            for basename in ["", ".crypt", "dir/", "dir\\", "dir/.crypt.cbor", ".flightbox"] {
                 assert_eq!(build_cryptainer_path(basename, format), None, "{basename}");
             }
         }
         assert_eq!(build_payload_path("clip.crypt.cbor"), "clip.crypt.cbor.payload");
+        for (basename, flightbox_file_path) in [
+            ("recording.bin", "recording.bin.flightbox"),
+            ("Clip.FLIGHTBOX", "Clip.flightbox"),
+            ("dir/clip.Crypt.Json", "dir/clip.flightbox"),
+            ("clip.flightbox.flightbox", "clip.flightbox.flightbox"),
+        ] {
+            assert_eq!(
+                build_flightbox_file_path(basename).as_deref(),
+                Some(flightbox_file_path),
+                "{basename}"
+            );
+        }
+        for basename in ["", ".FlightBox", "dir/", "dir\\.flightbox"] {
+            assert_eq!(build_flightbox_file_path(basename), None, "{basename}");
+        }
+        assert_eq!(build_temporary_file_path("clip.flightbox"), "clip.flightbox~");
     }
 
     #[test]

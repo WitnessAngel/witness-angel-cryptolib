@@ -12,22 +12,30 @@
 //! the other one is put back. A cryptainer file and the payload file named after it go together: `--bundle` refuses
 //! an existing payload file too, and removes it with `--force`. Output files that are one of the input files are
 //! always refused.
+//!
+//! With `--format flightbox`, the output is a flightbox file (`docs/specifications/flightbox_file_format.md`),
+//! which the library writes as it encrypts, into `<flightbox file>~`: created by the first write of the library,
+//! flushed to the storage device at each commit it asks for, and renamed to the flightbox file once finished
+//! (section 3 of `docs/flightbox_specifications/flightbox_cli_specification.md`). Without `--force`, the renaming
+//! never replaces a file: this crate has no unsafe code, so it is a hard link followed by the deletion of the
+//! temporary name, or, where hard links fail, a check that nothing exists followed by a renaming.
 
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Read, Write};
 use std::process::ExitCode;
 
 use wa_flightbox::{
-    CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, Error, ErrorKind,
-    FinishedCryptainer, OutputSink, PlatformHooks, SinkError, Value, decode_document_from_cbor,
+    CommittingSink, CryptainerEncryptor, DeviceProfile, DocumentFormat, EncryptorLimits, EncryptorOptions, Error,
+    ErrorKind, FinishedCryptainer, OutputSink, PlatformHooks, SinkError, Value, decode_document_from_cbor,
 };
 use wa_flightbox_host_tools::{
-    FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_payload_path, command_line_arguments,
-    enabled_document_format_names, file_exists, files_are_same, move_file_aside, open_output_file,
-    open_temporary_output_file, parse_document_format, read_file, replace_file, sync_directory_of_file,
+    FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_flightbox_file_path, build_payload_path,
+    build_temporary_file_path, command_line_arguments, enabled_document_format_names, file_exists, files_are_same,
+    move_file_aside, open_output_file, open_temporary_output_file, parse_document_format, read_file, replace_file,
+    sync_directory_of_file,
 };
 
 const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -42,7 +50,10 @@ struct CliArguments {
     metadata_path: Option<String>,
     /// `None`: the input path
     output_basename: Option<String>,
+    /// `Cbor` for a flightbox file
     document_format: DocumentFormat,
+    /// `--format flightbox`
+    is_flightbox_file: bool,
     is_bundle: bool,
     is_forced: bool,
     chunk_size: usize,
@@ -54,8 +65,17 @@ enum ParsedCommandLine {
     UsageError,
 }
 
+/// The formats of `--format` in this build: the document formats, and `flightbox` with WA-CBOR.
+fn enabled_format_names() -> Vec<&'static str> {
+    let mut format_names = enabled_document_format_names();
+    if DocumentFormat::Cbor.is_enabled() {
+        format_names.push("flightbox");
+    }
+    format_names
+}
+
 fn usage() -> String {
-    let format_names = enabled_document_format_names();
+    let format_names = enabled_format_names();
     format!(
         "Usage: wa_flightbox_encrypt_file_cli -p PROFILE [options] INPUT_FILE\n\
          \n\
@@ -64,11 +84,16 @@ fn usage() -> String {
          Options:\n\
          \x20 -p, --profile FILE          device profile (WA-CBOR), required\n\
          \x20 -o, --output-basename NAME  basename of the output files (default: INPUT_FILE); a trailing\n\
-         \x20                             .crypt, .crypt.json or .crypt.cbor suffix, in any case, is stripped\n\
+         \x20                             .crypt, .crypt.json, .crypt.cbor or .flightbox suffix, in any case, is\n\
+         \x20                             stripped\n\
          \x20 -m, --metadata FILE         cryptainer metadata, a WA-CBOR map (default: none)\n\
-         \x20 --format json|cbor          cryptainer format, also used for its key ciphertexts (default: {})\n\
+         \x20 --format json|cbor|flightbox\n\
+         \x20                             cryptainer format, also used for its key ciphertexts (default: {});\n\
+         \x20                             flightbox writes a single <basename>.flightbox file, in WA-CBOR, through\n\
+         \x20                             <basename>.flightbox~, which must not exist either\n\
          \x20 --bundle                    embed the payload ciphertext in the cryptainer (default: offloaded\n\
-         \x20                             into <cryptainer file>.payload, which must not exist then either)\n\
+         \x20                             into <cryptainer file>.payload, which must not exist then either); no\n\
+         \x20                             effect with --format flightbox\n\
          \x20 --chunk-size N              bytes read from the input at a time, at most 1 GiB (default: {})\n\
          \x20 --force                     replace existing output files, once the new ones are complete (with\n\
          \x20                             --bundle, an existing payload file is removed)\n\
@@ -96,6 +121,7 @@ fn parse_command_line(arguments: &[String]) -> ParsedCommandLine {
     let mut metadata_path = None;
     let mut output_basename = None;
     let mut document_format = DocumentFormat::BuildDefault;
+    let mut is_flightbox_file = false;
     let mut is_bundle = false;
     let mut is_forced = false;
     let mut chunk_size = DEFAULT_CHUNK_SIZE;
@@ -115,10 +141,17 @@ fn parse_command_line(arguments: &[String]) -> ParsedCommandLine {
                     "-p" | "--profile" => profile_path = Some(value.clone()),
                     "-o" | "--output-basename" => output_basename = Some(value.clone()),
                     "-m" | "--metadata" => metadata_path = Some(value.clone()),
+                    "--format" if value.eq_ignore_ascii_case("flightbox") => {
+                        document_format = DocumentFormat::Cbor;
+                        is_flightbox_file = true;
+                    }
                     "--format" => match parse_document_format(value) {
-                        Some(format) => document_format = format,
+                        Some(format) => {
+                            document_format = format;
+                            is_flightbox_file = false;
+                        }
                         None => {
-                            eprintln!("Error: unknown format {value} (json or cbor)");
+                            eprintln!("Error: unknown format {value} (json, cbor or flightbox)");
                             return ParsedCommandLine::UsageError;
                         }
                     },
@@ -165,6 +198,7 @@ fn parse_command_line(arguments: &[String]) -> ParsedCommandLine {
         metadata_path,
         output_basename,
         document_format,
+        is_flightbox_file,
         is_bundle,
         is_forced,
         chunk_size,
@@ -334,6 +368,28 @@ fn encrypt_payload<S: OutputSink>(
     }
 }
 
+/// The input, and a buffer of a chunk; `None` after an error, already reported.
+fn open_input(arguments: &CliArguments) -> Option<(Box<dyn Read>, Vec<u8>)> {
+    let input: Box<dyn Read> = if arguments.input_path == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        match File::open(&arguments.input_path) {
+            Ok(file) => Box::new(file),
+            Err(_) => {
+                eprintln!("Error: cannot open the input file {}", arguments.input_path);
+                return None;
+            }
+        }
+    };
+    let mut chunk = Vec::new();
+    if chunk.try_reserve_exact(arguments.chunk_size).is_err() {
+        eprintln!("Error: out of memory");
+        return None;
+    }
+    chunk.resize(arguments.chunk_size, 0u8);
+    Some((input, chunk))
+}
+
 /// Move the complete outputs to their final paths, the payload file first and the cryptainer last. With `--force`,
 /// what is at the path of the payload file belongs to the cryptainer being replaced, even when the new one is
 /// inline: it is moved aside first, put back if an output cannot be moved, and deleted once both are. So a failure
@@ -413,24 +469,9 @@ fn encrypt(
     mut payload_output: Option<&mut CliOutput>,
     payload_path: &str,
 ) -> bool {
-    let mut input: Box<dyn Read> = if arguments.input_path == "-" {
-        Box::new(std::io::stdin().lock())
-    } else {
-        match File::open(&arguments.input_path) {
-            Ok(file) => Box::new(file),
-            Err(_) => {
-                eprintln!("Error: cannot open the input file {}", arguments.input_path);
-                return false;
-            }
-        }
-    };
-    let mut chunk = Vec::new();
-    if chunk.try_reserve_exact(arguments.chunk_size).is_err() {
-        eprintln!("Error: out of memory");
+    let Some((mut input, mut chunk)) = open_input(arguments) else {
         return false;
-    }
-    chunk.resize(arguments.chunk_size, 0u8);
-
+    };
     let options = EncryptorOptions {
         document_format: arguments.document_format,
         ..EncryptorOptions::default()
@@ -521,16 +562,9 @@ fn check_output_is_not_an_input(arguments: &CliArguments, output_path: &str) -> 
     true
 }
 
-/// Everything after the parsing of the command line; whether it succeeded.
-fn run(arguments: &CliArguments, cryptainer_output: &mut CliOutput, payload_output: &mut Option<CliOutput>) -> bool {
-    let limits = EncryptorLimits::default();
-    let mut hooks = HostPlatformHooks;
-
-    // Output names, refused early (nothing is generated then) when existing, or when one of the input files. The
-    // payload file too when the cryptainer is inline: a file there would pass for the payload of the cryptainer,
-    // so it is refused, or removed with `--force`
-    let payload_path = build_payload_path(&cryptainer_output.final_path);
-    let output_paths = [cryptainer_output.final_path.as_str(), payload_path.as_str()];
+/// Steps 3 and 4 of the order of operations, nothing being generated before: refuse an output which is one of the
+/// input files, then, without `--force`, an existing output (for which `exists` tells). Whether they passed.
+fn check_outputs(arguments: &CliArguments, output_paths: &[&str], exists: fn(&str) -> bool) -> bool {
     if !output_paths
         .iter()
         .all(|output_path| check_output_is_not_an_input(arguments, output_path))
@@ -538,23 +572,26 @@ fn run(arguments: &CliArguments, cryptainer_output: &mut CliOutput, payload_outp
         return false;
     }
     if !arguments.is_forced {
-        let existing_path = output_paths.iter().find(|path| file_exists(path));
-        if let Some(existing_path) = existing_path {
+        if let Some(existing_path) = output_paths.iter().find(|path| exists(path)) {
             eprintln!("Error: {existing_path} already exists (use --force to overwrite it)");
             return false;
         }
     }
+    true
+}
 
-    // Profile and metadata
+/// Steps 5 and 6: the device profile and the metadata; `None` after an error, already reported.
+fn load_profile_and_metadata(arguments: &CliArguments) -> Option<(DeviceProfile, Option<Value>)> {
+    let limits = EncryptorLimits::default();
     let Ok(profile_bytes) = read_file(&arguments.profile_path) else {
         eprintln!("Error: cannot read the profile {}", arguments.profile_path);
-        return false;
+        return None;
     };
     let device_profile = match DeviceProfile::load_from_cbor(&profile_bytes, &limits) {
         Ok(device_profile) => device_profile,
         Err(error) => {
             print_status_error("invalid device profile", &error, Some(error.location()));
-            return false;
+            return None;
         }
     };
     drop(profile_bytes);
@@ -562,16 +599,37 @@ fn run(arguments: &CliArguments, cryptainer_output: &mut CliOutput, payload_outp
     if let Some(metadata_path) = &arguments.metadata_path {
         let Ok(metadata_bytes) = read_file(metadata_path) else {
             eprintln!("Error: cannot read the metadata {metadata_path}");
-            return false;
+            return None;
         };
         match decode_document_from_cbor(&metadata_bytes, &limits) {
             Ok(tree) => metadata = Some(tree),
             Err(error) => {
                 print_status_error("invalid metadata", &error, None);
-                return false;
+                return None;
             }
         }
     }
+    Some((device_profile, metadata))
+}
+
+/// Everything after the parsing of the command line; whether it succeeded.
+fn run(arguments: &CliArguments, cryptainer_output: &mut CliOutput, payload_output: &mut Option<CliOutput>) -> bool {
+    let mut hooks = HostPlatformHooks;
+
+    // Output names, refused early (nothing is generated then) when existing, or when one of the input files. The
+    // payload file too when the cryptainer is inline: a file there would pass for the payload of the cryptainer,
+    // so it is refused, or removed with `--force`
+    let payload_path = build_payload_path(&cryptainer_output.final_path);
+    if !check_outputs(
+        arguments,
+        &[cryptainer_output.final_path.as_str(), payload_path.as_str()],
+        file_exists,
+    ) {
+        return false;
+    }
+    let Some((device_profile, metadata)) = load_profile_and_metadata(arguments) else {
+        return false;
+    };
 
     encrypt(
         arguments,
@@ -582,6 +640,192 @@ fn run(arguments: &CliArguments, cryptainer_output: &mut CliOutput, payload_outp
         payload_output.as_mut(),
         &payload_path,
     )
+}
+
+/// Whether anything is at this path, a symbolic link being that thing (dangling or not).
+fn path_is_taken(path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// The output of `--format flightbox`: the destination of the library, written under the temporary name of the
+/// flightbox file, and renamed to it once finished (section 3.4 of the command-line specification).
+struct FlightboxFileOutput {
+    final_path: String,
+    temporary_path: String,
+    is_forced: bool,
+    /// From the first write of the library on
+    writer: Option<BufWriter<File>>,
+    /// The temporary file was created by this run, and is deleted on failure
+    is_created: bool,
+}
+
+impl FlightboxFileOutput {
+    fn new(final_path: String, is_forced: bool) -> Self {
+        Self {
+            temporary_path: build_temporary_file_path(&final_path),
+            final_path,
+            is_forced,
+            writer: None,
+            is_created: false,
+        }
+    }
+
+    /// Create the temporary file, exclusively: with `--force`, a leftover one is deleted first (a symbolic link
+    /// itself, not its target). On POSIX systems, it has the permissions `0644` narrowed by the umask.
+    fn create(&mut self) -> std::io::Result<()> {
+        if self.is_forced && path_is_taken(&self.temporary_path) {
+            std::fs::remove_file(&self.temporary_path)?;
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        let file = options.open(&self.temporary_path)?;
+        self.is_created = true;
+        self.writer = Some(BufWriter::new(file));
+        Ok(())
+    }
+
+    /// Flush what is buffered and the file to its storage device, keeping it open.
+    fn flush(&mut self) -> std::io::Result<()> {
+        let writer = self.writer.as_mut().ok_or(std::io::ErrorKind::NotFound)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()
+    }
+
+    /// Step 10: flush and close the temporary file; whether it succeeded.
+    fn close(&mut self) -> bool {
+        let is_flushed = self.flush().is_ok();
+        self.writer = None;
+        is_flushed
+    }
+
+    /// Step 11: rename the closed temporary file to the flightbox file, replacing it only with `--force`; whether
+    /// it succeeded, the error being reported.
+    fn rename(&mut self) -> bool {
+        let (temporary_path, final_path) = (self.temporary_path.as_str(), self.final_path.as_str());
+        if self.is_forced {
+            if let Ok(metadata) = std::fs::symlink_metadata(final_path) {
+                // Section 3.6, steps 2 and 3, for a replaced regular file
+                #[cfg(windows)]
+                if metadata.is_file() && metadata.permissions().readonly() {
+                    eprintln!("Error: cannot replace {final_path} (read-only file)");
+                    return false;
+                }
+                #[cfg(unix)]
+                if metadata.is_file() && std::fs::set_permissions(temporary_path, metadata.permissions()).is_err() {
+                    eprintln!("Error: cannot replace {final_path}");
+                    return false;
+                }
+                let _ = metadata;
+            }
+            if replace_file(temporary_path, final_path).is_err() {
+                eprintln!("Error: cannot replace {final_path}");
+                return false;
+            }
+        } else {
+            match std::fs::hard_link(temporary_path, final_path) {
+                Ok(()) => {
+                    if std::fs::remove_file(temporary_path).is_err() {
+                        // Back to the state before the renaming, the temporary file being deleted afterwards
+                        let _ = std::fs::remove_file(final_path);
+                        eprintln!("Error: cannot rename {temporary_path} to {final_path}");
+                        return false;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists || path_is_taken(final_path) => {
+                    eprintln!("Error: {final_path} already exists (use --force to overwrite it)");
+                    return false;
+                }
+                // No hard links here: check, then rename
+                Err(_) => {
+                    if std::fs::rename(temporary_path, final_path).is_err() {
+                        eprintln!("Error: cannot rename {temporary_path} to {final_path}");
+                        return false;
+                    }
+                }
+            }
+        }
+        // Now the flightbox file
+        self.is_created = false;
+        true
+    }
+
+    /// Close, and delete the temporary file if created by this run and not renamed.
+    fn discard(&mut self) {
+        self.writer = None;
+        if self.is_created {
+            let _ = std::fs::remove_file(&self.temporary_path);
+            self.is_created = false;
+        }
+    }
+}
+
+impl OutputSink for FlightboxFileOutput {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+        if self.writer.is_none() {
+            self.create().map_err(|_| SinkError::WriteFailure)?;
+        }
+        let writer = self.writer.as_mut().ok_or(SinkError::WriteFailure)?;
+        writer.write_all(bytes).map_err(|_| SinkError::WriteFailure)
+    }
+}
+
+impl CommittingSink for FlightboxFileOutput {
+    fn commit(&mut self) -> Result<(), SinkError> {
+        self.flush().map_err(|_| SinkError::WriteFailure)
+    }
+}
+
+/// Everything after the parsing of the command line, with `--format flightbox`; whether it succeeded.
+fn run_flightbox_file(arguments: &CliArguments, output: &mut FlightboxFileOutput) -> bool {
+    let mut hooks = HostPlatformHooks;
+    let output_paths = [output.final_path.as_str(), output.temporary_path.as_str()];
+    if !check_outputs(arguments, &output_paths, path_is_taken) {
+        return false;
+    }
+    let Some((device_profile, metadata)) = load_profile_and_metadata(arguments) else {
+        return false;
+    };
+    let Some((mut input, mut chunk)) = open_input(arguments) else {
+        return false;
+    };
+    let options = EncryptorOptions {
+        document_format: DocumentFormat::Cbor,
+        ..EncryptorOptions::default()
+    };
+    let created_encryptor = CryptainerEncryptor::<ToolBackend, _>::create_flightbox_file(
+        &device_profile,
+        metadata.as_ref(),
+        &options,
+        &mut hooks,
+        &mut *output,
+    );
+    if encrypt_payload(
+        created_encryptor,
+        || true,
+        &mut *input,
+        &mut chunk,
+        &arguments.input_path,
+    )
+    .is_none()
+    {
+        return false;
+    }
+    if !output.close() {
+        eprintln!("Error: cannot write {}", output.temporary_path);
+        return false;
+    }
+    if !output.rename() {
+        return false;
+    }
+    // The renaming is with the directory
+    if sync_directory_of_file(&output.final_path).is_err() {
+        eprintln!("Error: cannot synchronize the directory of {}", output.final_path);
+        return false;
+    }
+    println!("{}", output.final_path);
+    true
 }
 
 fn main() -> ExitCode {
@@ -602,7 +846,9 @@ fn main() -> ExitCode {
         }
     };
     if !arguments.document_format.is_enabled() {
-        let name = if arguments.document_format == DocumentFormat::Cbor {
+        let name = if arguments.is_flightbox_file {
+            "flightbox"
+        } else if arguments.document_format == DocumentFormat::Cbor {
             "cbor"
         } else {
             "json"
@@ -611,19 +857,32 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_FAILURE);
     }
     let basename = arguments.output_basename.as_deref().unwrap_or(&arguments.input_path);
-    let Some(cryptainer_path) = build_cryptainer_path(basename, arguments.document_format) else {
-        eprintln!("Error: invalid output basename");
-        return ExitCode::from(EXIT_FAILURE);
-    };
-    let mut payload_output = (!arguments.is_bundle).then(|| CliOutput::new(build_payload_path(&cryptainer_path)));
-    let mut cryptainer_output = CliOutput::new(cryptainer_path);
+    let is_successful = if arguments.is_flightbox_file {
+        let Some(flightbox_file_path) = build_flightbox_file_path(basename) else {
+            eprintln!("Error: invalid output basename");
+            return ExitCode::from(EXIT_FAILURE);
+        };
+        let mut output = FlightboxFileOutput::new(flightbox_file_path, arguments.is_forced);
+        let is_successful = run_flightbox_file(&arguments, &mut output);
+        // On failure, delete the temporary file if this run created it
+        output.discard();
+        is_successful
+    } else {
+        let Some(cryptainer_path) = build_cryptainer_path(basename, arguments.document_format) else {
+            eprintln!("Error: invalid output basename");
+            return ExitCode::from(EXIT_FAILURE);
+        };
+        let mut payload_output = (!arguments.is_bundle).then(|| CliOutput::new(build_payload_path(&cryptainer_path)));
+        let mut cryptainer_output = CliOutput::new(cryptainer_path);
 
-    let is_successful = run(&arguments, &mut cryptainer_output, &mut payload_output);
-    // On failure, delete what this run created and did not move to a final path, cryptainer first
-    cryptainer_output.discard();
-    if let Some(payload_output) = payload_output.as_mut() {
-        payload_output.discard();
-    }
+        let is_successful = run(&arguments, &mut cryptainer_output, &mut payload_output);
+        // On failure, delete what this run created and did not move to a final path, cryptainer first
+        cryptainer_output.discard();
+        if let Some(payload_output) = payload_output.as_mut() {
+            payload_output.discard();
+        }
+        is_successful
+    };
     if is_successful {
         ExitCode::SUCCESS
     } else {

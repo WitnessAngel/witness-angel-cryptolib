@@ -349,6 +349,8 @@ Host CLI (encrypts a file with the operating system's randomness):
 ```sh
 target/debug/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format cbor recording.bin
 # -> recording.bin.crypt.cbor and recording.bin.crypt.cbor.payload
+target/debug/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightbox recording.bin
+# -> recording.bin.flightbox, written as recording.bin.flightbox~ and renamed once finished
 ```
 
 The whole matrix, on Linux or WSL: `build_and_test_all_backends.sh` (formatting and lints, both backends,

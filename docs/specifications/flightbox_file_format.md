@@ -372,9 +372,12 @@ holding a 16-byte `tag`. A document over the limit fails the creation with the i
 (`INVALID_PROFILE`).
 
 **Document format.** The documents are WA-CBOR, with WA-CBOR key ciphertexts (`key_ciphertext_format` `cbor`). The
-document format option of the creation accepts the default of the build, or WA-CBOR; an explicit Extended JSON is an
-invalid argument. A build without WA-CBOR refuses the creation with the unsupported feature status, before any random
-draw.
+document format option of the creation accepts the default of the build, or WA-CBOR. An explicit Extended JSON is an
+invalid argument where the options tell it from their default (C, Rust, TypeScript). Where they cannot, their default
+being Extended JSON itself (the zero value of the Go options, the default options of Java and Swift), the creation
+writes WA-CBOR whatever the option holds, and the encryptor reports WA-CBOR. The native layers of the bindings take
+WA-CBOR only: the C ABI and the JNI edge refuse any other format, and the WebAssembly creation takes none. A build
+without WA-CBOR refuses the creation with the unsupported feature status, before any random draw.
 
 **Equivalence with the offloaded layout.** Given the same randomness, the profile, the metadata and the sequence of
 chunks:
@@ -418,11 +421,18 @@ section 5.1:
 - after the finalization, it renames `<final>~` to `<final>`, then commits the directory (POSIX systems);
 - on any failure, it deletes `<final>~`: the ports keep no recovery copy.
 
+A failed commit of the directory, after the rename, fails a file helper, which then deletes `<final>`, so that a
+failed call leaves no file; a host tool keeps `<final>` and reports the error (section 3.6 of the command-line
+specification).
+
 A file helper never replaces a file. Its rename fails when `<final>` exists: `renameat2()` with `RENAME_NOREPLACE` on
 Linux, `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
 `MOVEFILE_REPLACE_EXISTING` on Windows, and elsewhere `link()` then `unlink()`. Where none of them is available (a
 file system without hard links), it checks that `<final>` does not exist, then renames, and documents the remaining
-race.
+race. The Java binding, which reaches none of these calls, uses `Files.createLink()` then a deletion, its file helper
+using `Files.move()` without replacement on Windows instead (a `MoveFileExW()` without write-through), and checks then
+renames where hard links are refused (application directories of Android 10 and later) or `java.nio.file` is missing
+(Android 7).
 
 A host tool behaves as a file helper, `<final>` and `<final>~` both counting as existing outputs, unless it is given
 `--force`. It then deletes a leftover `<final>~` (a symbolic link is removed, not followed), creates `<final>~`

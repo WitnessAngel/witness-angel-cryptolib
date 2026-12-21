@@ -106,10 +106,12 @@ If either size exceeds 16 MiB, creation fails with the invalid input category (`
 
 Flightbox documents are WA-CBOR, with WA-CBOR key ciphertexts (`key_ciphertext_format: "cbor"`, as for any WA-CBOR cryptainer of the ports).
 - The `document_format` option of the creation accepts the build default or WA-CBOR.
-- An explicit Extended JSON is an invalid argument.
+- An explicit Extended JSON is an invalid argument (C, Rust, TypeScript).
 - A build without WA-CBOR gives the unsupported-feature status before any random draw.
 
 Choosing WA-CBOR silently would hide a caller's mistake; refusing the build default would make the call fail for no reason in JSON-default builds that have WA-CBOR.
+
+Amended during implementation (pending the maintainer's review, task 10.3): the Go options (zero value), and the default options of Java and Swift, hold Extended JSON itself as their default, so an explicit Extended JSON cannot be told from it there; these creations write WA-CBOR whatever the option holds. The native layers of the bindings take WA-CBOR only (C ABI and JNI refuse any other format; the WebAssembly creation takes no format).
 
 ### D7. Bindings: bytes returned, commits by the language layer
 

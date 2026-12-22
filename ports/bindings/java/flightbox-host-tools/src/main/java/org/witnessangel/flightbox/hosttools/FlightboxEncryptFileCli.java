@@ -14,14 +14,18 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.DosFileAttributes;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.witnessangel.flightbox.CryptainerEncryptor;
 import org.witnessangel.flightbox.CryptainerMetadata;
@@ -804,21 +808,46 @@ public final class FlightboxEncryptFileCli {
 
         /**
          * Create the temporary file, exclusively: with {@code --force}, a leftover one is deleted first (a symbolic
-         * link itself, not its target). On POSIX systems, it has the permissions {@code 0644} narrowed by the umask.
+         * link itself, not its target). On POSIX systems, it has the permissions {@code 0644} narrowed by the umask,
+         * except that, with {@code --force}, it gets exactly the permission bits of the regular file it replaces from
+         * its creation on, so that a private recording is never readable by others (section 3.6, step 2, of the
+         * command-line specification); a symbolic link at the final path is not followed.
          */
         private void create() throws IOException {
             Path temporary = HostTools.toPath(temporaryPath);
             if (isForced && HostTools.pathIsTaken(temporaryPath)) {
                 Files.delete(temporary);
             }
+            boolean isPosix = isPosix();
+            @Nullable Set<PosixFilePermission> replacedPermissions =
+                    isForced && isPosix ? getPermissionsOfRegularFile(HostTools.toPath(finalPath)) : null;
+            Set<PosixFilePermission> permissions = replacedPermissions != null
+                    ? replacedPermissions
+                    : PosixFilePermissions.fromString("rw-r--r--");
             EnumSet<StandardOpenOption> options = EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            FileChannel opened = isPosix()
-                    ? FileChannel.open(
-                            temporary, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-r--r--")))
+            FileChannel opened = isPosix
+                    ? FileChannel.open(temporary, options, PosixFilePermissions.asFileAttribute(permissions))
                     : FileChannel.open(temporary, options);
             isCreated = true;
             channel = opened;
+            if (replacedPermissions != null) {
+                // Exactly these bits, which the umask may have narrowed, before anything is written: by the path, Java
+                // having no fchmod(), the JDK opening the file for reading to set them without following links, which
+                // these bits may deny to the owner
+                Files.setPosixFilePermissions(temporary, replacedPermissions);
+            }
             stream = new BufferedOutputStream(Channels.newOutputStream(opened), 64 * 1024);
+        }
+
+        /** The permission bits of a regular file, null when nothing or something else is there (not followed). */
+        private static @Nullable Set<PosixFilePermission> getPermissionsOfRegularFile(Path path) throws IOException {
+            PosixFileAttributes attributes;
+            try {
+                attributes = Files.readAttributes(path, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException error) {
+                return null;
+            }
+            return attributes.isRegularFile() ? attributes.permissions() : null;
         }
 
         @Override
@@ -885,23 +914,21 @@ public final class FlightboxEncryptFileCli {
             return true;
         }
 
-        /** Section 3.6, steps 2 and 3 for a replaced regular file, then the renaming over the flightbox file. */
+        /**
+         * Section 3.6, step 3 for a replaced regular file (step 2 was applied by the creation), then the renaming over
+         * the flightbox file.
+         */
         private boolean renameOver() {
             try {
                 Path finalFile = HostTools.toPath(finalPath);
-                if (Files.exists(finalFile, LinkOption.NOFOLLOW_LINKS)) {
+                if (!isPosix() && Files.exists(finalFile, LinkOption.NOFOLLOW_LINKS)) {
                     BasicFileAttributes attributes =
                             Files.readAttributes(finalFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (attributes.isRegularFile()) {
-                        if (isPosix()) {
-                            Files.setPosixFilePermissions(
-                                    HostTools.toPath(temporaryPath),
-                                    Files.getPosixFilePermissions(finalFile, LinkOption.NOFOLLOW_LINKS));
-                        } else if (Files.readAttributes(finalFile, DosFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
-                                .isReadOnly()) {
-                            HostTools.STDERR.println("Error: cannot replace " + finalPath + " (read-only file)");
-                            return false;
-                        }
+                    if (attributes.isRegularFile()
+                            && Files.readAttributes(finalFile, DosFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                                    .isReadOnly()) {
+                        HostTools.STDERR.println("Error: cannot replace " + finalPath + " (read-only file)");
+                        return false;
                     }
                 }
                 replaceFile(temporaryPath, finalPath);

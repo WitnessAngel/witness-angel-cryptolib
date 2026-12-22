@@ -19,14 +19,19 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.InvalidPathException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -223,6 +228,62 @@ public class InstalledHostToolsTest {
         assertEquals(
                 Arrays.asList("input.bin", "input.bin.crypt.cbor", "input.bin.crypt.cbor.payload", "profile.cbor"),
                 listFiles(directory));
+    }
+
+    /**
+     * With {@code --format flightbox --force} over a regular file, the temporary file has the permission bits of that
+     * file from its creation on, while the recording is written, not only after the renaming, and the flightbox file
+     * keeps them; exactly these bits, the umask narrowing none of them (0666). POSIX systems only.
+     */
+    @Test
+    public void theFlightboxTemporaryFileHasThePermissionsOfTheReplacedFileWhileWritten() throws Exception {
+        Assume.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        for (String permissions : new String[] {"rw-------", "rw-rw-rw-"}) {
+            File directory = temporaryFolder.newFolder();
+            Files.write(directory.toPath().resolve("profile.cbor"), validProfile);
+            Path finalFile = directory.toPath().resolve("out.flightbox");
+            Path temporaryFile = directory.toPath().resolve("out.flightbox~");
+            Files.write(finalFile, "previous recording".getBytes(StandardCharsets.UTF_8));
+            Files.setPosixFilePermissions(finalFile, PosixFilePermissions.fromString(permissions));
+
+            List<String> command = new ArrayList<>();
+            command.add(new File(binDirectory, "wa_flightbox_encrypt_file_cli").getAbsolutePath());
+            command.addAll(Arrays.asList("-", "-p", "profile.cbor", "--format", "flightbox", "-o", "out", "--force"));
+            ProcessBuilder builder = new ProcessBuilder(command).directory(directory);
+            builder.environment().put("JAVA_HOME", javaHome);
+            builder.environment().remove("JAVA_OPTS");
+            File stdoutFile = temporaryFolder.newFile();
+            File stderrFile = temporaryFolder.newFile();
+            builder.redirectOutput(stdoutFile);
+            builder.redirectError(stderrFile);
+            Process process = builder.start();
+            // The input is a pipe kept open, so the tool writes and commits the label and the head of the temporary
+            // file, then waits for the payload
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            while (!(Files.exists(temporaryFile, LinkOption.NOFOLLOW_LINKS) && Files.size(temporaryFile) > 0)
+                    && System.nanoTime() < deadline
+                    && process.isAlive()) {
+                Thread.sleep(10);
+            }
+            String temporaryPermissions = Files.exists(temporaryFile, LinkOption.NOFOLLOW_LINKS)
+                    ? PosixFilePermissions.toString(
+                            Files.getPosixFilePermissions(temporaryFile, LinkOption.NOFOLLOW_LINKS))
+                    : "no temporary file";
+            try (OutputStream stdin = process.getOutputStream()) {
+                stdin.write("recording ".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException error) {
+                // The tool has failed already, closing the pipe
+            }
+            int exitCode = process.waitFor();
+            Run run = new Run(exitCode, Files.readAllBytes(stdoutFile.toPath()), Files.readAllBytes(stderrFile.toPath()));
+            assertEquals(run.toString(), permissions, temporaryPermissions);
+            assertEquals(run.toString(), 0, run.exitCode);
+            assertEquals("out.flightbox", run.stdout.trim());
+            assertEquals(
+                    permissions,
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(finalFile, LinkOption.NOFOLLOW_LINKS)));
+            assertEquals(Arrays.asList("out.flightbox", "profile.cbor"), listFiles(directory));
+        }
     }
 
     // BATCH MODE //

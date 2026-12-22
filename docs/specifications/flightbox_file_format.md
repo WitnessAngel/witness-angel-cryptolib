@@ -2,8 +2,8 @@
 
 Status: normative specification of flightbox files, written 2026-12-18. Section 11, the profile of the writers of
 the ports (C, Rust and Go libraries, and the TypeScript, Java and Swift bindings over the Rust library), was written
-2026-12-21 by the OpenSpec change `generalize-flightbox-file-format`, before these writers: until they are
-implemented, wacryptolib is the only writer.
+2026-12-21 by the OpenSpec change `generalize-flightbox-file-format`; these writers were implemented by that change,
+and section 11 was reviewed against them on 2026-12-22. wacryptolib remains the only reader.
 
 A flightbox file (`<basename>.flightbox`) is a single append-only file which holds a cryptainer and its payload
 ciphertext. It is the third layout of a cryptainer on disk, next to the document file with its offloaded payload file
@@ -352,7 +352,9 @@ through) gives a commit operation which does nothing, explicitly.
 
 **Chunks.** Each call encrypting a payload chunk writes at most one chunk, holding all the ciphertext this call
 produces; the finalization writes at most one chunk too, before the tail. A call which produces no ciphertext writes
-no chunk. The bytes of the file thus depend on the sequence of calls, not on the internal buffers of a build. The
+no chunk. The bytes of the file thus depend on the sequence of calls, not on the internal buffers of a build. A call
+consuming a stream (Go `ReadFrom`, Java `encryptAll`) is a sequence of chunk calls, one per read of the stream, so its
+bytes depend on the sizes of these reads (for Java, a window of 64 KiB). The
 writer MUST write the chunk header first, in its shortest form, and so MUST know the length of the output before
 encrypting. It computes it through the payload cipher layers, the output of each layer being the input of the next:
 

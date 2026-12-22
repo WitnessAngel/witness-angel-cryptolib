@@ -1475,7 +1475,7 @@ or later). What differs from the Rust profile:
   finalization the rest of it and the cryptainer document; the Java layer returns them as `byte[]`, the Swift layer
   hands them to a closure or writes them to a `FileHandle`;
 - a flightbox file (§9.2) is written to a destination that commits: a `FlightboxFileOutput` in Java (ready-made
-  over a `FileChannel`, committed with `force(true)`), a `FileHandle` (committed with `synchronize()`) or a write
+  over a `FileChannel` or a `FileOutputStream`, committed with `force(true)`), a `FileHandle` (committed with `synchronize()`) or a write
   closure and a commit closure in Swift. The native library returns the bytes of each call, and the language layer
   writes and commits the label and head before `createFlightboxFile` (Java) or `init(flightboxFile:)` (Swift)
   returns, and the last chunk and the tail at finalization;
@@ -1546,7 +1546,7 @@ is updated in the same change as any operation it names.
 | Create, inline | `wa_cryptainer_encryptor_create_inline` | `CryptainerEncryptor::create_inline` | `NewInlineEncryptor` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor.createInline` | `CryptainerEncryptor(inline:)` |
 | Create, offloaded | `wa_cryptainer_encryptor_create_offloaded` (payload sink) | `CryptainerEncryptor::create_offloaded` (sink) | `NewOffloadedEncryptor` (`io.Writer`) | `CryptainerEncryptor.createOffloaded` | `CryptainerEncryptor.createOffloaded` (`OutputStream`) | `CryptainerEncryptor(offloaded:)` (closure or `FileHandle`) |
 | Create, flightbox file | `wa_cryptainer_encryptor_create_flightbox_file` | `CryptainerEncryptor::create_flightbox_file` | `NewFlightboxFileEncryptor` | `CryptainerEncryptor.createFlightboxFile` | `CryptainerEncryptor.createFlightboxFile` | `CryptainerEncryptor(flightboxFile:)` |
-| Flightbox file destination | `wa_flightbox_file_sink_t` (`write`, `commit`) | `CommittingSink` (`write`, `commit`) | `io.Writer` with `Sync() error` (an `*os.File`) | none: bytes returned, `flightboxFileHead` at creation | `FlightboxFileOutput` (`write`, `commit`), ready-made over a `FileChannel` | `FileHandle` (`synchronize()`), or a write closure and a commit closure |
+| Flightbox file destination | `wa_flightbox_file_sink_t` (`write`, `commit`) | `CommittingSink` (`write`, `commit`) | `io.Writer` with `Sync() error` (an `*os.File`) | none: bytes returned, `flightboxFileHead` at creation | `FlightboxFileOutput` (`write`, `commit`), ready-made over a `FileChannel` or a `FileOutputStream` | `FileHandle` (`synchronize()`), or a write closure and a commit closure |
 | Encrypt a chunk | `wa_cryptainer_encryptor_encrypt_chunk` | `encrypt_chunk` | `Write`, `ReadFrom` | `encryptChunk` | `encryptChunk` | `encrypt(chunk:)` |
 | Getters | `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_is_offloaded` | `document_format()`, `is_offloaded()` | `DocumentFormat()`, `IsOffloaded()` | `documentFormat`, `isOffloaded` | `getDocumentFormat()`, `isOffloaded()` | `documentFormat`, `isOffloaded` |
 | Is a flightbox file | `wa_cryptainer_encryptor_is_flightbox_file` | `is_flightbox_file()` | `IsFlightboxFile()` | `isFlightboxFile` | `isFlightboxFile()` | `isFlightboxFile` |

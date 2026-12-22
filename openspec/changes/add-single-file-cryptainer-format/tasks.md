@@ -79,3 +79,5 @@
 - Propose to `unify-flightbox-encryptor-apis` a getter of the `STARTED` document, which every port needs to write a flightbox file (P3).
 - Propose one change per port for a flightbox file writer, in the order of P3, once `move-bindings-and-reimplementations-to-ports` and `unify-flightbox-encryptor-apis` are applied.
 - Archive this change after review, and check that `flightbox-file-format` appears in `openspec list --specs`.
+
+_2026-12-22: the first two items were taken up by one change instead, `generalize-flightbox-file-format`, whose encryptors write the `STARTED` head themselves (no getter needed) in every port but MicroPython. The third is done at archiving._

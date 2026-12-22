@@ -70,7 +70,8 @@
 
 ## 9. Integration checks
 
-- [ ] 9.1 Run the full test suite with the tox environments of both crypto backends (`py311` to `py314`, `py311-fallback`) and the `doc` environment. Verify that all pass.
+- [x] 9.1 Run the full test suite with the tox environments of both crypto backends (`py311` to `py314`, `py311-fallback`) and the `doc` environment. Verify that all pass.
+  - _2026-12-22, WSL Ubuntu 24.04, on clones of dev (d28c967, then 4f4650b): py311, py312, py314: 1952 passed, 3 skipped each; doc: OK. py313 failed once, on a timing check of a sensor test while a Swift build loaded the machine (16 runs of it alone passed), and py311-fallback on the 200 MiB streaming test, which the pure-python ciphers cannot run within the 600 s timeout; that test was marked `requires_pycryptodome` (4f4650b). Rerun on 4f4650b: py313 1952 passed, 3 skipped; py311-fallback 1559 passed, 66 skipped, 330 deselected._
 - [x] 9.2 Run `openspec validate add-single-file-cryptainer-format`, and check each spec delta against the code: every scenario has a test. Verify with a list of scenario names and of the tests which cover them, written in `scenario_coverage.md` of this change.
   - _2026-12-22, on dev: `openspec validate --strict` passes. The list of the 177 scenarios is in `scenario_coverage.md`: 165 covered, 5 partly covered, 7 waiting for the flightbox fixtures of 8.3 and 8.4, none uncovered. Kept open for the partly covered ones and for a mismatch: the requirement "Cryptainer commands report flightbox findings" of `cli-format-conversion` says `cryptainer decrypt` still writes the payload, but the command writes nothing when the report holds an error unless `--allow-errors` is given, as `test_cli_cryptainer_commands_with_flightbox_files` asserts; the delta or the code must change._
   - _2026-12-22, after 8.3, 8.4 and the corrections: 178 scenarios (one added for `--allow-errors`), all covered, listed in `scenario_coverage.md`_

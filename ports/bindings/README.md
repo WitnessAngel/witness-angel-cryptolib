@@ -159,7 +159,8 @@ the Java wrapper and the Swift layer (OpenSpec change `add-java-swift-flightbox-
   location)`.
 - **`test-support`** (cargo feature, tests only): deterministic creation from a seed and a start time, a panic entry
   point, live object counters, the length of the scratch buffer and whether it holds only zeros
-(`scratchBufferLength`, `scratchBufferHoldsOnlyZeros` in Java), and a marker string that the release checks look for.
+(`scratchBufferLength`, `scratchBufferHoldsOnlyZeros` in Java), the number of random calls of a deterministic creation
+(`randomCallCount` in Java, for the test driver's `random_call_count`), and a marker string that the release checks look for.
 
 The crate uses only the public API of the Rust library, whose memory-safe decoder and validators parse the device
 profiles and metadata that an app receives from outside its own code; this is the reason for a binding rather than a

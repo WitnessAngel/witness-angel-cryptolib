@@ -694,6 +694,7 @@ Rules shared by these methods:
 | `liveProfileCount()`, `liveEncryptorCount()` | `()J` |
 | `scratchBufferLength(long encryptorHandle)` | `(J)I`; 0 before the first copied chunk and once the encryptor is no longer open |
 | `scratchBufferHoldsOnlyZeros(long encryptorHandle)` | `(J)Z` |
+| `randomCallCount(long encryptorHandle)` | `(J)J`; the calls to the random generator made by a deterministic creation, 0 for another one (added for deviation D9 of the 10.3 review of `generalize-flightbox-file-format`) |
 
 **D10: load failures.**
 - When `FlightboxException` or `NativeBridge` is missing, or the constructor or a method does not match, `JNI_OnLoad` leaves a `NoClassDefFoundError` or a `NoSuchMethodError` pending and returns `JNI_ERR`.
@@ -918,7 +919,7 @@ These notes cover tasks 6.1 to 6.4 and 7.1, done on Windows x86_64 (AMD Ryzen 7 
 - With the Rust host tools and a fresh `gcc_mbedtls` C build, the suite gave 1227 passed and 22 skipped, as with the support module of the base commit.
 
 **The tools (task 6.3).**
-- They are a port of the Rust host tools (`wa_flightbox_host_tools`) over the wrapper and the test-support module: the driver offers `build-info`, `load-profile` and `encrypt-cryptainer`, and reports `"implementation": "java"`, `RUSTCRYPTO` and the subcommand list; `build-info` fails when the library of the installation is not a test-support build. `encrypt-cryptainer` uses `FlightboxTestSupport.createDeterministic*`, so it gives no `random_call_count`, which no test reads.
+- They are a port of the Rust host tools (`wa_flightbox_host_tools`) over the wrapper and the test-support module: the driver offers `build-info`, `load-profile` and `encrypt-cryptainer`, and reports `"implementation": "java"`, `RUSTCRYPTO` and the subcommand list; `build-info` fails when the library of the installation is not a test-support build. `encrypt-cryptainer` uses `FlightboxTestSupport.createDeterministic*`, and prints the `random_call_count` that `FlightboxTestSupport.randomCallCount` reads from the encryptor once created (added for deviation D9 of the 10.3 review of `generalize-flightbox-file-format`, the flightbox file tests comparing it).
 - The CLI keeps the Rust tool's rules and messages: the payload file is written first, outputs that are inputs are refused (`Files.isSameFile`), `--force` writes temporary siblings and renames them with `ATOMIC_MOVE` (`MoveFileEx` with `MOVEFILE_REPLACE_EXISTING` on Windows), the previous payload being moved aside and put back on failure. Each output is synchronized (`FileChannel.force(true)`) before its rename, the directory is not, and no rename is written through, as in the Rust tool of this branch.
 - The tools find the native library in the `lib` directory of their installation, unless the system property `org.witnessangel.flightbox.library.path` is given through `JAVA_OPTS`. The start scripts run the JVM of `JAVA_HOME`: with a Java 8 runtime first on the `PATH` and no `JAVA_HOME`, they fail with `UnsupportedClassVersionError`.
 - `:flightbox-host-tools:check` runs unit tests of the naming and parsing rules, and tests of the installed start scripts on JDK 11 (whose JVM ignores `--enable-native-access` through `-XX:+IgnoreUnrecognizedVMOptions`, with nothing printed on stderr).

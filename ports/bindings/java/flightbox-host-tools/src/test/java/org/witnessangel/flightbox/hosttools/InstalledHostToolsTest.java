@@ -47,6 +47,15 @@ public class InstalledHostToolsTest {
     private static final boolean IS_WINDOWS =
             System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
+    /**
+     * The random_call_count of the Rust test driver for an offloaded WA-CBOR or a flightbox file encryption with the
+     * profile corpus_2026_current_01, whatever the seed, the payload and the metadata.
+     */
+    private static final long OFFLOADED_RANDOM_CALL_COUNT = 5;
+
+    /** The same for an inline Extended JSON cryptainer. */
+    private static final long INLINE_EXTENDED_JSON_RANDOM_CALL_COUNT = 9;
+
     private static File binDirectory;
     private static String javaHome;
     private static byte[] validProfile;
@@ -132,6 +141,18 @@ public class InstalledHostToolsTest {
         return output.toByteArray();
     }
 
+    /** The output of a successful {@code encrypt-cryptainer}, as the C, Rust and Go drivers print it. */
+    private static final Pattern ENCRYPTION_SUCCESS =
+            Pattern.compile("\\{\"status\": \"WA_STATUS_OK\", \"location\": \"\", \"random_call_count\": (\\d+)\\}");
+
+    /** The {@code random_call_count} of a successful {@code encrypt-cryptainer}, checking the rest of its output. */
+    private static long randomCallCountOfSuccess(Run run) {
+        assertEquals(run.toString(), 0, run.exitCode);
+        Matcher output = ENCRYPTION_SUCCESS.matcher(run.stdout.trim());
+        assertTrue(run.toString(), output.matches());
+        return Long.parseLong(output.group(1));
+    }
+
     private static List<String> listFiles(File directory) {
         String[] names = directory.list();
         List<String> sorted = new ArrayList<>(Arrays.asList(names == null ? new String[0] : names));
@@ -179,12 +200,13 @@ public class InstalledHostToolsTest {
                 refused.stdout.trim());
 
         List<byte[]> outputs = new ArrayList<>();
+        List<Long> randomCallCounts = new ArrayList<>();
         for (String seed : new String[] {"5", "5", "6"}) {
             Run encrypted = run(
                     "wa_flightbox_test_driver", directory, "encrypt-cryptainer", "--profile", "profile.cbor",
                     "--input", "payload.bin", "--output-cryptainer", "out.crypt.cbor", "--output-payload",
                     "out.crypt.cbor.payload", "--format", "cbor", "--chunk-size", "4093", "--seed", seed);
-            assertEquals(encrypted.toString(), "{\"status\": \"WA_STATUS_OK\", \"location\": \"\"}", encrypted.stdout.trim());
+            randomCallCounts.add(randomCallCountOfSuccess(encrypted));
             outputs.add(Files.readAllBytes(directory.toPath().resolve("out.crypt.cbor")));
             outputs.add(Files.readAllBytes(directory.toPath().resolve("out.crypt.cbor.payload")));
         }
@@ -192,6 +214,48 @@ public class InstalledHostToolsTest {
         assertArrayEquals(outputs.get(1), outputs.get(3));
         assertFalse(Arrays.equals(outputs.get(0), outputs.get(4)));
         assertFalse(Arrays.equals(outputs.get(1), outputs.get(5)));
+        // The random calls of the Rust test driver for this profile, whatever the seed
+        assertEquals(Arrays.asList(OFFLOADED_RANDOM_CALL_COUNT, OFFLOADED_RANDOM_CALL_COUNT, OFFLOADED_RANDOM_CALL_COUNT),
+                randomCallCounts);
+    }
+
+    /**
+     * {@code encrypt-cryptainer} prints {@code random_call_count} as the C, Rust and Go drivers do: a flightbox file
+     * draws as the offloaded WA-CBOR cryptainer of the same arguments, the counts being those of the Rust driver, and a
+     * run creating no encryptor draws nothing.
+     */
+    @Test
+    public void theDriverCountsTheRandomCalls() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        writeDriverInputs(directory);
+        String[] common = {"--profile", "profile.cbor", "--input", "payload.bin", "--chunk-size", "17", "--seed", "9"};
+        Run flightboxFile = run("wa_flightbox_test_driver", directory, concat(
+                new String[] {"encrypt-cryptainer", "--output-flightbox", "out.flightbox", "--metadata",
+                    "metadata.cbor"}, common));
+        Run offloaded = run("wa_flightbox_test_driver", directory, concat(
+                new String[] {"encrypt-cryptainer", "--output-cryptainer", "out.crypt.cbor", "--output-payload",
+                    "out.crypt.cbor.payload", "--format", "cbor", "--metadata", "metadata.cbor"}, common));
+        Run inline = run("wa_flightbox_test_driver", directory, concat(
+                new String[] {"encrypt-cryptainer", "--output-cryptainer", "out.crypt.json", "--format", "json"},
+                common));
+        assertEquals(OFFLOADED_RANDOM_CALL_COUNT, randomCallCountOfSuccess(flightboxFile));
+        assertEquals(OFFLOADED_RANDOM_CALL_COUNT, randomCallCountOfSuccess(offloaded));
+        assertEquals(INLINE_EXTENDED_JSON_RANDOM_CALL_COUNT, randomCallCountOfSuccess(inline));
+
+        Run refused = run("wa_flightbox_test_driver", directory, concat(
+                new String[] {"encrypt-cryptainer", "--output-flightbox", "refused.flightbox", "--profile",
+                    "truncated.cbor"}, Arrays.copyOfRange(common, 2, common.length)));
+        assertEquals(refused.toString(), 0, refused.exitCode);
+        assertEquals(
+                refused.toString(),
+                "{\"status\": \"WA_STATUS_DECODING_ERROR\", \"location\": \"\", \"random_call_count\": 0}",
+                refused.stdout.trim());
+    }
+
+    private static String[] concat(String[] first, String[] second) {
+        String[] both = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, both, first.length, second.length);
+        return both;
     }
 
     @Test
@@ -372,7 +436,7 @@ public class InstalledHostToolsTest {
             assertArrayEquals(name, single.stdoutBytes, responses.get(index).stdoutBytes);
             assertEquals(name, single.stderr, responses.get(index).stderr);
         }
-        assertEquals("{\"status\": \"WA_STATUS_OK\", \"location\": \"\"}", responses.get(5).stdout.trim());
+        assertEquals(OFFLOADED_RANDOM_CALL_COUNT, randomCallCountOfSuccess(responses.get(5)));
         assertEquals(2, responses.get(9).exitCode);
         assertEquals(listFiles(singleDirectory), listFiles(batchDirectory));
         assertTrue(listFiles(batchDirectory).contains("offloaded.crypt.cbor.payload"));

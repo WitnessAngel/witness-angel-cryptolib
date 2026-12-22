@@ -319,6 +319,46 @@ public class FlightboxFileTest {
         }
     }
 
+    /**
+     * The deterministic creations count their random calls (the test driver's {@code random_call_count}), which the
+     * chunk calls leave unchanged: a flightbox file draws as an offloaded WA-CBOR cryptainer, and an encryptor of the
+     * operating system randomness counts none.
+     */
+    @Test
+    public void deterministicCreationsCountTheirRandomCalls() throws Exception {
+        TestEnvironment.assumeTestSupportBuild();
+        TestData.GoldenCase goldenCase = goldenCase(GOLDEN_CASE_NAME);
+        EncryptorOptions options = TestEnvironment.options(DocumentFormat.CBOR);
+        try (DeviceProfile profile = DeviceProfile.load(goldenCase.profileCbor)) {
+            long flightboxFileCount;
+            try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicFlightboxFile(
+                    profile, null, options, new FlightboxFiles.RecordingOutput(), goldenCase.seed,
+                    goldenCase.startTime)) {
+                flightboxFileCount = FlightboxTestSupport.randomCallCount(encryptor);
+                TestEnvironment.feedInChunks(encryptor, goldenCase.payload, goldenCase.chunkSizes[0]);
+                assertEquals(flightboxFileCount, FlightboxTestSupport.randomCallCount(encryptor));
+                encryptor.finalizeCryptainer();
+                FlightboxException finished =
+                        assertThrows(FlightboxException.class, () -> FlightboxTestSupport.randomCallCount(encryptor));
+                assertSame(FlightboxStatus.WRONG_STATE, finished.getStatus());
+            }
+            assertTrue(String.valueOf(flightboxFileCount), flightboxFileCount > 0);
+
+            try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicOffloaded(
+                    profile, null, options, new ByteArrayOutputStream(), goldenCase.seed, goldenCase.startTime)) {
+                assertEquals(flightboxFileCount, FlightboxTestSupport.randomCallCount(encryptor));
+            }
+            try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicInline(
+                    profile, null, options, goldenCase.seed, goldenCase.startTime)) {
+                assertTrue(FlightboxTestSupport.randomCallCount(encryptor) > 0);
+            }
+            try (CryptainerEncryptor encryptor =
+                    CryptainerEncryptor.createOffloaded(profile, null, options, new ByteArrayOutputStream())) {
+                assertEquals(0, FlightboxTestSupport.randomCallCount(encryptor));
+            }
+        }
+    }
+
     /** A recording closed before its finalization is a prefix of the finished file, ending at a chunk, with no tail. */
     @Test
     public void anAbandonedRecordingIsAPrefixOfTheFinishedFile() throws Exception {

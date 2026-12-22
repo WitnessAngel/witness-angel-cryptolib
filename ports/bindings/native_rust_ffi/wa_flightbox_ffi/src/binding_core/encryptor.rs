@@ -314,6 +314,10 @@ pub struct Encryptor {
     state: Mutex<EncryptorState>,
     #[cfg(feature = "test-support")]
     _live_object: crate::binding_core::live_object_counters::LiveObject,
+    /// The calls to the random generator made by the creation, every random draw of an encryption being made then:
+    /// set by the deterministic creations of `test-support`, 0 for the others.
+    #[cfg(feature = "test-support")]
+    random_call_count: u64,
 }
 
 impl std::fmt::Debug for Encryptor {
@@ -400,6 +404,8 @@ impl Encryptor {
             }))),
             #[cfg(feature = "test-support")]
             _live_object: crate::binding_core::live_object_counters::LiveObject::encryptor(),
+            #[cfg(feature = "test-support")]
+            random_call_count: 0,
         })
     }
 
@@ -554,6 +560,19 @@ impl Encryptor {
             length: scratch_buffer.map_or(0, |buffer| buffer.len()),
             holds_only_zeros: scratch_buffer.is_none_or(|buffer| buffer.iter().all(|byte| *byte == 0)),
         })
+    }
+
+    /// The number of calls to the random generator made by the deterministic creation of this encryptor (0 for a
+    /// creation with the operating system randomness), in any state: the chunk calls and finalization draw nothing.
+    #[cfg(feature = "test-support")]
+    pub fn random_call_count(&self) -> u64 {
+        self.random_call_count
+    }
+
+    /// Record the number of random calls of a deterministic creation.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_random_call_count(&mut self, random_call_count: u64) {
+        self.random_call_count = random_call_count;
     }
 
     /// The capacity of the output buffers that an open encryptor keeps between calls.

@@ -100,6 +100,9 @@ def _run_driver_encryption(c_build, profile_name, payload, chunk_size, seed, wor
 
     output = c_build.run_driver(*arguments)
     assert output["status"] == "WA_STATUS_OK", output
+    # Every driver offering encrypt-cryptainer counts its random draws (C, Rust, Go, and Java since deviation D9 of the
+    # 10.3 review): without the count, the comparisons of checks 1 and 2 would pass on None == None
+    assert type(output.get("random_call_count")) is int, (c_build.name, "no random_call_count", output)
     if c_build.is_c_implementation:
         assert output["leaked_block_count"] == 0, output
         assert output["unwiped_secret_release_count"] == 0, output
@@ -171,8 +174,8 @@ def test_identical_flightbox_files_from_all_builds(profile_name, chunk_size, tmp
         outputs.append(_run_driver_encryption(c_build, profile_name, payload, chunk_size, seed, work_dir, "non_ascii", True))
     for c_build, output in zip(builds[1:], outputs[1:]):
         assert output[1] == outputs[0][1], (builds[0].identity, c_build.identity)
-        if "random_call_count" in output[0] and "random_call_count" in outputs[0][0]:
-            assert output[0]["random_call_count"] == outputs[0][0]["random_call_count"], c_build.identity
+        random_call_counts = (outputs[0][0]["random_call_count"], output[0]["random_call_count"])
+        assert random_call_counts[0] == random_call_counts[1], (builds[0].identity, c_build.identity)
     # The shared file follows the writer rules, and is read without finding
     split_flightbox_file(outputs[0][1])
     content = read_flightbox_bytes(outputs[0][1], tmp_path / ("shared" + FLIGHTBOX_SUFFIX))
@@ -208,7 +211,8 @@ def test_flightbox_file_of_each_build(c_build, payload_size, chunk_size, tmp_pat
     items = split_flightbox_file(flightbox_bytes)
     assert items.tail == cryptainer_bytes
     assert b"".join(content for _end, content in items.chunks) == payload_ciphertext
-    assert flightbox_output.get("random_call_count") == offloaded_output.get("random_call_count")
+    random_call_counts = (flightbox_output["random_call_count"], offloaded_output["random_call_count"])
+    assert random_call_counts[0] == random_call_counts[1], (c_build.name, random_call_counts)
 
     # Check 3: read as FINISHED with no finding, the head being the reset tail, and decrypted to the payload
     flightbox_path = tmp_path / ("sample" + FLIGHTBOX_SUFFIX)

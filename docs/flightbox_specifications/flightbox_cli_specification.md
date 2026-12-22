@@ -774,7 +774,7 @@ As of 2026-12-22. "C" is the reference; a port not named on a row behaves like C
 | `build-info` | Every port prints `implementation` (C `"c"`, Rust `"rust"`, with `target_architecture: "wasm32"` for WASI); Go adds `fips140_enabled`, `fips140_version`, `go_version`; Java and Swift add `subcommands` |
 | Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |
 | Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line, so the parity tests, the flightbox file tests based on `--output-flightbox`, and the rejection tests skip the Swift build; its `wa_flightbox_encrypt_file_cli` is checked against the Rust one by the Swift build script. It prints compact JSON with sorted keys (`{"backend":…,"document_formats":…,"implementation":"swift","status":…,"subcommands":…}`), not the C layout |
-| `encrypt-cryptainer` output | Rust and Go print `status`, `location`, `random_call_count`; Java prints `status` and `location` only |
+| `encrypt-cryptainer` output | Rust, Go and Java print `status`, `location`, `random_call_count`, without the allocator figures. Java reads the count from its encryptor once created (the creation makes every draw), so it prints 0 when the creation fails, where a failure of the crypto backend after a draw would give the draws made in the other ports; no valid profile gives such a failure |
 | Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
 | Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |
 | Driver output on a late failure | C prints field by field, so a failure can leave a partial object (exit 1); the others print the object whole |
@@ -795,7 +795,8 @@ Decisions to take before this draft becomes normative:
 3. **Error line layout.** The change `unify-flightbox-encryptor-apis` (design D6) moves library error messages to
    `WA_STATUS_<NAME>: <description> (at <location>): <detail>`. Decide whether the status error lines of section 2.4
    follow it, which needs the regular expression of the rejection tests to change, or keep their current form.
-4. **`random_call_count`.** Make it required, which needs the Java test support to count random calls.
+4. **`random_call_count`.** Make it required. Every driver offering `encrypt-cryptainer` prints it, Java's since
+   2026-12-22, and the flightbox file tests (section 6) fail when it is missing.
 5. **Crashes.** Decide whether tools catch panics and runtime errors and turn them into exit 1, so that no crash uses
    the usage-error code 2 (Go).
 6. **Where the ports' requirements point.** Once this document is normative, the requirements on host tools in the C,

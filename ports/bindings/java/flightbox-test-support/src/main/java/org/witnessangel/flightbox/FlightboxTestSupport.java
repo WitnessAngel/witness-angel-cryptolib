@@ -109,6 +109,17 @@ public final class FlightboxTestSupport {
         return encryptor.withHandle(NativeTestSupportBridge::scratchBufferHoldsOnlyZeros);
     }
 
+    /**
+     * The number of calls to the deterministic random generator made by the creation of an encryptor of {@code
+     * createDeterministic*}, which makes every random draw of the encryption: the {@code random_call_count} of the
+     * test drivers for the same arguments, unchanged by the chunk calls. It is 0 for an encryptor created with the
+     * operating system randomness. A finished, closed or failed encryptor, whose native encryptor is released, gives the
+     * wrong-state error: read the count before finalization.
+     */
+    public static long randomCallCount(CryptainerEncryptor encryptor) throws FlightboxException {
+        return encryptor.withHandle(NativeTestSupportBridge::randomCallCount);
+    }
+
     /** Make the native layer panic while it holds the lock of the encryptor, which then refuses every call. */
     public static void triggerPanic(CryptainerEncryptor encryptor) throws FlightboxException {
         encryptor.withHandle(handle -> {

@@ -43,5 +43,7 @@ final class NativeTestSupportBridge {
 
     static native boolean scratchBufferHoldsOnlyZeros(long encryptorHandle) throws FlightboxException;
 
+    static native long randomCallCount(long encryptorHandle) throws FlightboxException;
+
     static native void checkMetadataDecoding(long profileHandle, byte[] metadataCbor) throws FlightboxException;
 }

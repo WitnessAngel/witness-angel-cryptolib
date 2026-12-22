@@ -40,7 +40,8 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  * encrypt-cryptainer --profile FILE --input FILE --output-cryptainer FILE [--output-payload FILE]
  *                    [--format json|cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
  *                               deterministic cryptainer (seeded random, clock T in 1/10000 s incremented per call);
- *                               offloaded when --output-payload is given; N = 0 for one chunk
+ *                               offloaded when --output-payload is given; N = 0 for one chunk; prints status,
+ *                               location and random_call_count
  * encrypt-cryptainer --profile FILE --input FILE --output-flightbox FILE
  *                    [--format cbor] [--metadata FILE] [--chunk-size N] [--seed N] [--time T]
  *                               the same, into a flightbox file written directly, without a temporary name nor
@@ -52,9 +53,11 @@ import org.witnessangel.flightbox.FlightboxTestSupport;
  * <p>The primitive subcommands of the C and Rust drivers ({@code symmetric-encrypt}, {@code hpke-seal}, {@code
  * ml-kem-encapsulate}, {@code cbor-decode}, {@code serialize}, {@code wrap-key}) run functions that the bindings do
  * not export: {@code build-info} lists the subcommands offered, and the suite skips the tests needing the others.
- * Unlike the Rust driver, {@code encrypt-cryptainer} does not report {@code random_call_count}, which the native
- * library does not expose. Exit code: 0 when the subcommand ran (whatever its status), 2 on usage errors, 1 on driver
- * failures.
+ * Like the C, Rust and Go drivers, {@code encrypt-cryptainer} reports {@code random_call_count}, the number of calls to
+ * the deterministic random generator, which the native test support counts at creation ({@link
+ * FlightboxTestSupport#randomCallCount}), the creation making every draw; it is 0 when no encryptor was created (a
+ * profile, metadata or creation failure, all before any draw with this generator but those of the crypto backend). Exit
+ * code: 0 when the subcommand ran (whatever its status), 2 on usage errors, 1 on driver failures.
  */
 public final class FlightboxTestDriver {
     /** The subcommands of this driver, as {@code build-info} lists them. */
@@ -121,6 +124,13 @@ public final class FlightboxTestDriver {
         JsonOutput textField(String name, String value) {
             beginField(name);
             appendString(text, value);
+            return this;
+        }
+
+        /** A field holding a count, an unsigned 64-bit value. */
+        JsonOutput integerField(String name, long value) {
+            beginField(name);
+            text.append(Long.toUnsignedString(value));
             return this;
         }
 
@@ -313,6 +323,14 @@ public final class FlightboxTestDriver {
         }
     }
 
+    /**
+     * The number of calls to the random generator of an encryption, read from its encryptor once created: 0 until
+     * then, so 0 when the creation fails.
+     */
+    private static final class RandomCalls {
+        long count;
+    }
+
     /** The destination of a flightbox file in memory, whose commits do nothing: the file is written afterwards. */
     private static final class InMemoryFlightboxFileOutput implements FlightboxFileOutput {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -344,7 +362,11 @@ public final class FlightboxTestDriver {
     }
 
     private static EncryptionOutputs encryptDeterministically(
-            EncryptionArguments arguments, byte[] profileBytes, byte @Nullable [] metadataBytes, byte[] payload)
+            EncryptionArguments arguments,
+            byte[] profileBytes,
+            byte @Nullable [] metadataBytes,
+            byte[] payload,
+            RandomCalls randomCalls)
             throws FlightboxException, IOException {
         try (DeviceProfile profile = DeviceProfile.load(profileBytes)) {
             CryptainerMetadata metadata = metadataBytes == null ? null : CryptainerMetadata.fromWaCbor(metadataBytes);
@@ -354,6 +376,7 @@ public final class FlightboxTestDriver {
                 InMemoryFlightboxFileOutput file = new InMemoryFlightboxFileOutput();
                 try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicFlightboxFile(
                         profile, metadata, options, file, arguments.seed, arguments.time)) {
+                    randomCalls.count = FlightboxTestSupport.randomCallCount(encryptor);
                     encryptChunks(encryptor, payload, arguments.chunkSize);
                     return new EncryptionOutputs(file.bytes.toByteArray(), null);
                 }
@@ -362,12 +385,14 @@ public final class FlightboxTestDriver {
                 ByteArrayOutputStream payloadCiphertext = new ByteArrayOutputStream();
                 try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicOffloaded(
                         profile, metadata, options, payloadCiphertext, arguments.seed, arguments.time)) {
+                    randomCalls.count = FlightboxTestSupport.randomCallCount(encryptor);
                     byte[] cryptainer = encryptChunks(encryptor, payload, arguments.chunkSize);
                     return new EncryptionOutputs(cryptainer, payloadCiphertext.toByteArray());
                 }
             }
             try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicInline(
                     profile, metadata, options, arguments.seed, arguments.time)) {
+                randomCalls.count = FlightboxTestSupport.randomCallCount(encryptor);
                 return new EncryptionOutputs(encryptChunks(encryptor, payload, arguments.chunkSize), null);
             }
         }
@@ -401,8 +426,10 @@ public final class FlightboxTestDriver {
         }
         String status = STATUS_OK;
         String location = "";
+        RandomCalls randomCalls = new RandomCalls();
         try {
-            EncryptionOutputs outputs = encryptDeterministically(parsed, profileBytes, metadataBytes, payload);
+            EncryptionOutputs outputs =
+                    encryptDeterministically(parsed, profileBytes, metadataBytes, payload, randomCalls);
             try {
                 if (parsed.payloadPath != null && outputs.payloadCiphertext != null) {
                     writeFile(parsed.payloadPath, outputs.payloadCiphertext);
@@ -423,7 +450,10 @@ public final class FlightboxTestDriver {
             // The payload ciphertext goes to memory: no stream can fail
             status = FlightboxStatus.SINK_WRITE_FAILURE.getStatusName();
         }
-        return new JsonOutput().textField("status", status).textField("location", location);
+        return new JsonOutput()
+                .textField("status", status)
+                .textField("location", location)
+                .integerField("random_call_count", randomCalls.count);
     }
 
     private void printUsage() {

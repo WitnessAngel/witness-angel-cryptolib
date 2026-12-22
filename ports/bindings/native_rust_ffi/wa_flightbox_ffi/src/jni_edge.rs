@@ -677,6 +677,7 @@ pub mod test_support {
         flightbox_native_method! { static fn live_encryptor_count() -> jlong, fn = live_encryptor_count_native, },
         flightbox_native_method! { static fn scratch_buffer_length(encryptor_handle: jlong) -> jint, },
         flightbox_native_method! { static fn scratch_buffer_holds_only_zeros(encryptor_handle: jlong) -> jboolean, },
+        flightbox_native_method! { static fn random_call_count(encryptor_handle: jlong) -> jlong, },
         flightbox_native_method! {
             static fn check_metadata_decoding(profile_handle: jlong, metadata_cbor: [jbyte]),
         },
@@ -778,6 +779,17 @@ pub mod test_support {
         encryptor_handle: jlong,
     ) -> EdgeResult<jboolean> {
         Ok(encryptor_of(encryptor_handle)?.scratch_buffer_state()?.holds_only_zeros)
+    }
+
+    /// The calls to the random generator of a deterministic creation, for the `random_call_count` of the Java test
+    /// driver; 0 for an encryptor created with the operating system randomness.
+    fn random_call_count<'local>(
+        _env: &mut Env<'local>,
+        _class: JClass<'local>,
+        encryptor_handle: jlong,
+    ) -> EdgeResult<jlong> {
+        let count = encryptor_of(encryptor_handle)?.random_call_count();
+        Ok(jlong::try_from(count).unwrap_or(jlong::MAX))
     }
 
     /// Decode metadata as a creation would, without creating anything: for the Java host tool, which reports a

@@ -107,19 +107,67 @@ struct HostToolsTests {
         #expect(linkFile(temporaryPath, directory.path + "/link") == EEXIST)
         #expect(filesAreSame(temporaryPath, finalPath))
         #expect(deleteFile(finalPath))
-        // Permissions are copied from a regular file only
+        // Permissions are taken from a regular file only, and set exactly on an open file
         closeQuietly(try #require(createNewFile(finalPath)))
         #expect(chmod(finalPath, 0o640) == 0)
-        #expect(copyPermissionsOfRegularFile(from: finalPath, to: temporaryPath))
-        #expect(try FileManager.default.attributesOfItem(atPath: temporaryPath)[.posixPermissions] as? Int == 0o640)
-        #expect(copyPermissionsOfRegularFile(from: directory.path + "/link", to: temporaryPath))
-        #expect(copyPermissionsOfRegularFile(from: directory.path + "/missing", to: temporaryPath))
-        #expect(try FileManager.default.attributesOfItem(atPath: temporaryPath)[.posixPermissions] as? Int == 0o640)
+        #expect(permissionsOfRegularFile(finalPath) == 0o640)
+        #expect(permissionsOfRegularFile(directory.path + "/link") == nil)
+        #expect(permissionsOfRegularFile(directory.path + "/missing") == nil)
+        #expect(permissionsOfRegularFile(directory.path) == nil)
+        let fileDescriptor = try #require(openForReading(temporaryPath))
+        #expect(setPermissions(ofFileDescriptor: fileDescriptor, 0o666))
+        closeQuietly(fileDescriptor)
+        #expect(try FileManager.default.attributesOfItem(atPath: temporaryPath)[.posixPermissions] as? Int == 0o666)
         #expect(synchronizeDirectory(ofFile: finalPath))
         #expect(synchronizeDirectory(ofFile: directory.path + "//clip.flightbox"))
         #expect(synchronizeDirectory(ofFile: "clip.flightbox"))
         #expect(synchronizeDirectory(ofFile: "/clip.flightbox"))
         #expect(!synchronizeDirectory(ofFile: directory.path + "/missing/clip.flightbox"))
+    }
+
+    /// With `--force`, the temporary file of a flightbox file has exactly the permission bits of the regular file it
+    /// replaces from its creation on, while the recording is written, not only after the renaming, the umask narrowing
+    /// none of them (0666); a symbolic link is not followed, the file then getting `0644` narrowed by the umask.
+    @Test func flightboxTemporaryFileHasThePermissionsOfTheReplacedFileWhileWritten() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let finalPath = directory.path + "/clip.flightbox"
+        let temporaryPath = buildTemporaryFilePath(finalPath)
+        func permissions(_ path: String) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        }
+        /// Write a file through the output, checking the permissions of its temporary file once written to.
+        func writeFlightboxFile(expectingPermissions expected: Int) throws {
+            let output = FlightboxFileOutput(finalPath: finalPath, isForced: true)
+            try output.write(Data("label and head".utf8))
+            try output.commit()
+            #expect(try permissions(temporaryPath) == expected)
+            try output.write(Data("chunk".utf8))
+            #expect(output.close())
+            #expect(output.rename())
+            #expect(!pathIsTaken(temporaryPath))
+        }
+        for replacedPermissions: mode_t in [0o600, 0o666] {
+            closeQuietly(try #require(createNewFile(finalPath)))
+            #expect(chmod(finalPath, replacedPermissions) == 0)
+            try writeFlightboxFile(expectingPermissions: Int(replacedPermissions))
+            #expect(try permissions(finalPath) == Int(replacedPermissions))
+            #expect(deleteFile(finalPath))
+        }
+        // The default permissions, as the umask narrows them
+        let defaultPath = directory.path + "/default"
+        closeQuietly(try #require(createNewFile(defaultPath, mode: 0o644)))
+        let defaultPermissions = try #require(try permissions(defaultPath))
+        // A symbolic link to a private file: replaced by the renaming, its target left as it was
+        let targetPath = directory.path + "/target"
+        closeQuietly(try #require(createNewFile(targetPath, mode: 0o600)))
+        #expect(chmod(targetPath, 0o600) == 0)
+        try FileManager.default.createSymbolicLink(atPath: finalPath, withDestinationPath: targetPath)
+        try writeFlightboxFile(expectingPermissions: defaultPermissions)
+        #expect(try permissions(finalPath) == defaultPermissions)
+        #expect(try permissions(targetPath) == 0o600)
+        #expect(permissionsOfRegularFile(finalPath) != nil)
     }
 
     @Test func formatsAndNumbersAreParsedAsTheOtherToolsDo() {

@@ -124,7 +124,7 @@ private final class CliOutput: @unchecked Sendable {
 ///
 /// `@unchecked Sendable`, which the closures of an encryptor require: the tool has one thread, and the closures are
 /// called on it.
-private final class FlightboxFileOutput: @unchecked Sendable {
+final class FlightboxFileOutput: @unchecked Sendable {
     let finalPath: String
     let temporaryPath: String
     private let isForced: Bool
@@ -140,14 +140,22 @@ private final class FlightboxFileOutput: @unchecked Sendable {
     }
 
     /// Create the temporary file, exclusively: with `--force`, a leftover one is deleted first (a symbolic link
-    /// itself, not its target). It has the permissions `0644` narrowed by the umask. Whether it succeeded.
+    /// itself, not its target). It has the permissions `0644` narrowed by the umask, except that, with `--force`, it
+    /// gets exactly the permission bits of the regular file it replaces from its creation on, so that a private
+    /// recording is never readable by others (section 3.6, step 2, of the command-line specification); a symbolic
+    /// link at the final path is not followed. Whether it succeeded.
     private func create() -> Bool {
         if isForced, pathIsTaken(temporaryPath), !deleteFile(temporaryPath) {
             return false
         }
-        guard let fileDescriptor = createNewFile(temporaryPath, mode: 0o644) else { return false }
+        let replacedPermissions = isForced ? permissionsOfRegularFile(finalPath) : nil
+        guard let fileDescriptor = createNewFile(temporaryPath, mode: replacedPermissions ?? 0o644) else { return false }
         isCreated = true
         file = BufferedOutputFile(fileDescriptor: fileDescriptor)
+        // Exactly these bits, which the umask may have narrowed, before anything is written
+        if let replacedPermissions, !setPermissions(ofFileDescriptor: fileDescriptor, replacedPermissions) {
+            return false
+        }
         return true
     }
 
@@ -174,10 +182,8 @@ private final class FlightboxFileOutput: @unchecked Sendable {
     /// succeeded, the error being reported.
     func rename() -> Bool {
         if isForced {
-            // Section 3.6, steps 2 and 3, for a replaced regular file
-            guard copyPermissionsOfRegularFile(from: finalPath, to: temporaryPath),
-                replaceFile(temporaryPath, finalPath)
-            else {
+            // Section 3.6, step 2 was applied by the creation
+            guard replaceFile(temporaryPath, finalPath) else {
                 printError("Error: cannot replace \(finalPath)")
                 return false
             }

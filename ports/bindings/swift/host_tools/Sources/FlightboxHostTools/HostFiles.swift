@@ -125,12 +125,18 @@ func linkFile(_ sourcePath: String, _ destinationPath: String) -> Int32 {
     link(sourcePath, destinationPath) == 0 ? 0 : errno
 }
 
-/// Give the file at `path` the permissions of the regular file at `modelPath`, if that is one (a symbolic link is
-/// not); whether it succeeded.
-func copyPermissionsOfRegularFile(from modelPath: String, to path: String) -> Bool {
+/// The permission bits of the regular file at `path`, nil when nothing or something else is there (a symbolic link
+/// is not followed).
+func permissionsOfRegularFile(_ path: String) -> mode_t? {
     var information = stat()
-    guard lstat(modelPath, &information) == 0, (information.st_mode & S_IFMT) == S_IFREG else { return true }
-    return chmod(path, information.st_mode & 0o7777) == 0
+    guard lstat(path, &information) == 0, (information.st_mode & S_IFMT) == S_IFREG else { return nil }
+    return information.st_mode & 0o777
+}
+
+/// Give an open file exactly the permission bits `mode`, which the umask may have narrowed at its creation; whether
+/// it succeeded.
+func setPermissions(ofFileDescriptor fileDescriptor: Int32, _ mode: mode_t) -> Bool {
+    retryingInterruptions { fchmod(fileDescriptor, mode) } == 0
 }
 
 /// Have the operating system write the directory of the file at `path`, hence a creation or a renaming in it, to its

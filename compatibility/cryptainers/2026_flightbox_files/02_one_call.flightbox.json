@@ -1,0 +1,43 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Cryptainer encrypted in one call, written by the filesystem writer of the library (head, one chunk, tail) (flightbox asset of a flightbox / two-file WA-CBOR pair)",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_EAX",
+      "RSA_OAEP"
+    ],
+    "pem_protections": []
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/02_single_layer.cryptoconf.json",
+  "cryptainer_metadata": null,
+  "key_ciphertext_format": "cbor",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_state": "FINISHED",
+  "expected_load_findings": [],
+  "expected_ciphertext_size": 4099,
+  "decryption_scenarios": [
+    {
+      "name": "local_keys_only",
+      "description": "Only unprotected local keyfactory keys are involved",
+      "passphrase_mapper": {},
+      "expected": "success"
+    }
+  ],
+  "equivalent_asset": "02_one_call.crypt.cbor",
+  "asset_sha256": {
+    "02_one_call.flightbox": "44c7e969dcf1abef6d691d06465f1e612e38d4f3d0757b3e453e54f984e1af62"
+  }
+}

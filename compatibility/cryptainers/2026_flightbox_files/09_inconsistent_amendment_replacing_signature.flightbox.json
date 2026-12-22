@@ -1,0 +1,73 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Recording with an amendment replacing a ciphertext signature (by a corrupted one): the amendment is loaded, with an error finding, and decrypted, its signature failing",
+  "provenance": {
+    "method": "synthesized",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22",
+    "legacy_forms": [
+      "flightbox_amendment",
+      "flightbox_inconsistent_documents"
+    ],
+    "notes": "Items of the 01 recording, followed by an amendment copying its tail, but with a corrupted signature value of its ciphertext signature"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_CBC",
+      "CHACHA20_POLY1305",
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/01_streamed_signed.cryptoconf.json",
+  "cryptainer_metadata": {
+    "compat_index": 12,
+    "compat_device": "compat-flightbox-camera",
+    "compat_recorded_at": {
+      "$date": "2026-12-21T18:45:30Z"
+    }
+  },
+  "key_ciphertext_format": "cbor",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_state": "FINISHED",
+  "expected_load_findings": [
+    {
+      "criticity": "ERROR",
+      "offset": 13040,
+      "message": "Document at offset 13040 replaces payload_cipher_layers[1].payload_ciphertext_signatures[0].payload_signature_struct, present in the document at offset 8255"
+    }
+  ],
+  "expected_ciphertext_size": 4112,
+  "decryption_scenarios": [
+    {
+      "name": "all_passphrases",
+      "description": "Decryption succeeds, with the inconsistency and the corrupted signature reported",
+      "passphrase_mapper": {
+        "authenticator@1c1c0000-0000-4000-8000-00000000000c": [
+          "compat-lucy-passphrase"
+        ]
+      },
+      "expected": "success",
+      "expected_warnings": [
+        "FLIGHTBOX_FILE_ERROR",
+        "SIGNATURE_ERROR"
+      ]
+    }
+  ],
+  "asset_sha256": {
+    "09_inconsistent_amendment_replacing_signature.flightbox": "3adda4d0aec6cb404076b5ac08c5c5a9ace25ebd20c7c9f3e46dd769e3e0a2d1"
+  }
+}

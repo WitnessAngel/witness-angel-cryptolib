@@ -1,0 +1,71 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Amended recording: a first tail without the plaintext signature, then an amendment adding it, so the amendment is the cryptainer loaded, without any finding",
+  "provenance": {
+    "method": "synthesized",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22",
+    "legacy_forms": [
+      "flightbox_amendment"
+    ],
+    "notes": "Items of the 01 recording, whose tail is preceded by a copy without the signature struct of its plaintext signature, so that the tail is an amendment adding this signature"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_CBC",
+      "CHACHA20_POLY1305",
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/01_streamed_signed.cryptoconf.json",
+  "cryptainer_metadata": {
+    "compat_index": 12,
+    "compat_device": "compat-flightbox-camera",
+    "compat_recorded_at": {
+      "$date": "2026-12-21T18:45:30Z"
+    }
+  },
+  "key_ciphertext_format": "cbor",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_state": "FINISHED",
+  "expected_load_findings": [],
+  "expected_ciphertext_size": 4112,
+  "decryption_scenarios": [
+    {
+      "name": "all_passphrases",
+      "description": "The authenticator passphrase is provided",
+      "passphrase_mapper": {
+        "authenticator@1c1c0000-0000-4000-8000-00000000000c": [
+          "compat-lucy-passphrase"
+        ]
+      },
+      "expected": "success"
+    },
+    {
+      "name": "no_passphrase",
+      "description": "The authenticator passphrase is missing",
+      "passphrase_mapper": {},
+      "expected": "failure",
+      "expected_errors": [
+        "ASYMMETRIC_DECRYPTION_ERROR"
+      ]
+    }
+  ],
+  "asset_sha256": {
+    "04_amended_signature_added.flightbox": "34a67d5d8bea06b0bc04ae768fdfb73c9b0f29997a2cc401cedf8e508c740ffd"
+  }
+}

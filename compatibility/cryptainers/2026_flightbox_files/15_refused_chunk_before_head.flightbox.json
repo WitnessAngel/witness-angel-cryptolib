@@ -1,0 +1,40 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "File whose first item is a chunk: it holds no complete cryptainer, and is refused",
+  "provenance": {
+    "method": "synthesized",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22",
+    "legacy_forms": [
+      "flightbox_invalid_item"
+    ],
+    "notes": "The label, the first chunk and the head of the 01 recording, in this order"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_CBC",
+      "CHACHA20_POLY1305",
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/01_streamed_signed.cryptoconf.json",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_rejection": "holds no complete cryptainer: Chunk at offset 12 before any document",
+  "asset_sha256": {
+    "15_refused_chunk_before_head.flightbox": "20ef139448d27a28c6bed62d2d80b77d2dd97ada40093125385bebd6bc31a5b6"
+  }
+}

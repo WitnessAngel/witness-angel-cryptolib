@@ -1,0 +1,42 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Empty payload streamed by the encryption pipeline through a stream cipher, hence a head and a tail without any chunk",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "CHACHA20_POLY1305",
+      "ECIES_X25519"
+    ],
+    "pem_protections": []
+  },
+  "plaintext": "../../plaintexts/p00000000.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/03_stream_cipher.cryptoconf.json",
+  "cryptainer_metadata": null,
+  "key_ciphertext_format": "cbor",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_state": "FINISHED",
+  "expected_load_findings": [],
+  "expected_ciphertext_size": 0,
+  "decryption_scenarios": [
+    {
+      "name": "local_keys_only",
+      "description": "Only unprotected local keyfactory keys are involved",
+      "passphrase_mapper": {},
+      "expected": "success"
+    }
+  ],
+  "asset_sha256": {
+    "03_empty_payload_stream_cipher.flightbox": "8297b4dcfbc5f00c8bd6f143a455004c0cad5dd251ea75d5c17c026aa7004973"
+  }
+}

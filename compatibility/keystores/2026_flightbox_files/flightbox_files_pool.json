@@ -1,0 +1,154 @@
+{
+  "$schema": "../../_jsonschemas/keystore_pool.schema.json",
+  "fixture_kind": "keystore_pool",
+  "generation": "2026_flightbox_files",
+  "description": "Local keyfactory (RSA_OAEP, RSA_PSS, ECC_DSS, ECIES_X25519 keys of three keychains, unprotected) and one imported authenticator with passphrase-protected RSA_OAEP and ECIES_X25519 keys",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "local_keyfactory": {
+    "keypairs": [
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000001",
+        "key_algo": "ECC_DSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000001",
+        "key_algo": "ECIES_X25519",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000001",
+        "key_algo": "RSA_OAEP",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000001",
+        "key_algo": "RSA_PSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000002",
+        "key_algo": "ECC_DSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000002",
+        "key_algo": "ECIES_X25519",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000002",
+        "key_algo": "RSA_OAEP",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000002",
+        "key_algo": "RSA_PSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000003",
+        "key_algo": "ECC_DSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000003",
+        "key_algo": "ECIES_X25519",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000003",
+        "key_algo": "RSA_OAEP",
+        "private_key_present": true,
+        "pem_protection": "none"
+      },
+      {
+        "keychain_uid": "0c0c0c0c-0000-4000-8000-000000000003",
+        "key_algo": "RSA_PSS",
+        "private_key_present": true,
+        "pem_protection": "none"
+      }
+    ]
+  },
+  "authenticators": [
+    {
+      "keystore_uid": "1c1c0000-0000-4000-8000-00000000000c",
+      "keystore_owner": "compat-lucy",
+      "keystore_passphrase_hint": "Dummy compatibility passphrase, see the pool sidecar",
+      "passphrase": "compat-lucy-passphrase",
+      "keypairs": [
+        {
+          "keychain_uid": "1c1c0000-0000-4000-8000-0000000000c1",
+          "key_algo": "ECIES_X25519",
+          "private_key_present": true,
+          "pem_protection": "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+        },
+        {
+          "keychain_uid": "1c1c0000-0000-4000-8000-0000000000c1",
+          "key_algo": "RSA_OAEP",
+          "private_key_present": true,
+          "pem_protection": "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+        }
+      ]
+    }
+  ],
+  "asset_sha256": {
+    "flightbox_files_pool/foreign_keystores/keystore_1c1c0000-0000-4000-8000-00000000000c/1c1c0000-0000-4000-8000-0000000000c1_ecies_x25519_private_key.pem": "fb17f889cbe7f9f3142aaaad714fab5812687c2317e0c482f02f3bded631dfca",
+    "flightbox_files_pool/foreign_keystores/keystore_1c1c0000-0000-4000-8000-00000000000c/1c1c0000-0000-4000-8000-0000000000c1_ecies_x25519_public_key.pem": "210662e2dfa36fa3e5fd1f0150f5d766be1463eabb038a26eb561e3541683672",
+    "flightbox_files_pool/foreign_keystores/keystore_1c1c0000-0000-4000-8000-00000000000c/1c1c0000-0000-4000-8000-0000000000c1_rsa_oaep_private_key.pem": "977f2c47f16a0299993fe206129e43c1e0c9b3851911b14d51800ebbd385e120",
+    "flightbox_files_pool/foreign_keystores/keystore_1c1c0000-0000-4000-8000-00000000000c/1c1c0000-0000-4000-8000-0000000000c1_rsa_oaep_public_key.pem": "26c51aa1c5d71561f46d4886bcd577ff1c09d690c365bdd6d832ecb5d30df82f",
+    "flightbox_files_pool/foreign_keystores/keystore_1c1c0000-0000-4000-8000-00000000000c/keystore_metadata.json": "56f44e5c83725e2cefd66c0bbdeacf7e3606a19129206d6c6702263df8dd9eee",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_ecc_dss_private_key.pem": "6974b88f86c46ee8e3f1103f006e40897a250807e56264e15fa03110e6c439ff",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_ecc_dss_public_key.pem": "1deb76c7e201e8b207f39378e8121138f94fe69bf6e6ba53f1ece8a6c656b1ce",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_ecies_x25519_private_key.pem": "a895929cb27fe05bab606a1db305ec159cc7b4f999c592925d0e6a33f3d689a8",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_ecies_x25519_public_key.pem": "c7d6c9c8e63c996fe66905e874072de1b8e6a1d548cb02e3063d78ba71fe8159",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_rsa_oaep_private_key.pem": "4b61a7a9a25ddb0992ccd8acf8016bb2f77f23099b570863320b9b25086c3738",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_rsa_oaep_public_key.pem": "954279a726801e478139c60de98890debee5e0534728d81facd0c4849039e037",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_rsa_pss_private_key.pem": "cd6b2a2fad3166b7c49e402c24f6ea1cac806b4773de6510dc55ea8e488f232f",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000001_rsa_pss_public_key.pem": "428c5119c2c01347f2644640f7ebe6fe48d0af8a7e05e3a77bfd22fcd935961f",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_ecc_dss_private_key.pem": "9e5c59aeef60747e09552a746a5ba7ca9b4a4bd8d67d3ba0096a1573771ea3e3",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_ecc_dss_public_key.pem": "1ae41ed249ee2b33bf67fbf15da4f8b25ea9712ee02034375b7e0dc4aa96a97d",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_ecies_x25519_private_key.pem": "e8794dcf3d96d1c3dafea7a8d1fb38addf6ee768067716c66d3764d0fb7cbfc9",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_ecies_x25519_public_key.pem": "1f998bf706d677122821d5108aa3dee3518b2e44329e54dc6e8e60cb8f376f13",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_rsa_oaep_private_key.pem": "d0bd30d71838de10b1d8084aa3a5008bc56383878f1c67c9af31f0e91f7cb060",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_rsa_oaep_public_key.pem": "5962acf93190fb92d0a01bf66ee5ae6360079313ba863c5c3591f8e7d86f76fd",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_rsa_pss_private_key.pem": "50265fa5532ba586e1faef002a80ebb59ce7ffebbe1ecb4ff5702f0aa4992c21",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000002_rsa_pss_public_key.pem": "84f8e44ada84c661e4691a7345d08a96acd6d5e69418b661d423e84c7353b12f",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_ecc_dss_private_key.pem": "47bc7350294b20e21b36fd20ebc53cc761504718dc8d0051197931ae07087637",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_ecc_dss_public_key.pem": "a9e0529d06345d7981e2c84c19b43c9d071592904b4db2b61b3d1dc2ce407523",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_ecies_x25519_private_key.pem": "f5a2198ef04d71098e0f2b5ce5e6b97ece8229e8ce014d3aefe7b4f595f3df1a",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_ecies_x25519_public_key.pem": "38339291b6e0b92667a8c5644e2a591886a6181d71f10a0d9c92236cafd87f59",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_rsa_oaep_private_key.pem": "b69e517a96a71c4119399bf378ca34c2fde64fcd3b6608c5a46d87453ac76191",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_rsa_oaep_public_key.pem": "0407efde908e53dc3de26bd0b616a16ec62ba78fcf3b3ff61878a240ce909e96",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_rsa_pss_private_key.pem": "df6bbb9fc33a2605359328ee5f0ddaf54d42db6549594ac53f332cd9de836621",
+    "flightbox_files_pool/local_keyfactory/0c0c0c0c-0000-4000-8000-000000000003_rsa_pss_public_key.pem": "33239f7c06e384fd74f7be3f8725ab7d05947aa8bb7d7c14a77a14daf978d5c7"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "../../_jsonschemas/cryptoconf.schema.json",
+  "fixture_kind": "cryptoconf",
+  "generation": "2026_flightbox_files",
+  "description": "AES_CBC payload layer whose key is wrapped by a local RSA_OAEP key, then a CHACHA20_POLY1305 payload layer whose key is wrapped by a local ECIES_X25519 key, then by the RSA_OAEP key of an authenticator, with an ECC_DSS ciphertext signature and an RSA_PSS plaintext signature",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_CBC",
+      "CHACHA20_POLY1305",
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "expected_valid": true,
+  "sophistication_level": 5,
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "passphrase_mapper": {
+    "authenticator@1c1c0000-0000-4000-8000-00000000000c": [
+      "compat-lucy-passphrase"
+    ]
+  },
+  "min_library_version": "0.12",
+  "document_format": "json",
+  "asset_sha256": {
+    "01_streamed_signed.cryptoconf.json": "8b8e304c7147ea4adff11f7b36505932f814f2e45dad116994cf2bbcafe93155"
+  }
+}

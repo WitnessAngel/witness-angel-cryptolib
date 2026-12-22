@@ -1,0 +1,40 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Recording cut in its head: it holds no complete cryptainer, and is refused",
+  "provenance": {
+    "method": "synthesized",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22",
+    "legacy_forms": [
+      "flightbox_cut_item"
+    ],
+    "notes": "The label and the first half of the head of the 01 recording"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_CBC",
+      "CHACHA20_POLY1305",
+      "ECC_DSS",
+      "ECIES_X25519",
+      "RSA_OAEP",
+      "RSA_PSS"
+    ],
+    "pem_protections": [
+      "pbes2_pbkdf2_hmac_sha256_aes_cbc"
+    ]
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/01_streamed_signed.cryptoconf.json",
+  "document_format": "flightbox",
+  "payload_offloaded": false,
+  "expected_rejection": "holds no complete cryptainer: Incomplete document at offset 12",
+  "asset_sha256": {
+    "14_refused_cut_in_head.flightbox": "bae0ea2b5a8095abf295722ee53c72b7952e78ddcec2661336c7f41d7c36252e"
+  }
+}

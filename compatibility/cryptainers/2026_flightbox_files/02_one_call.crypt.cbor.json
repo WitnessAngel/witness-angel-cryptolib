@@ -1,0 +1,41 @@
+{
+  "$schema": "../../_jsonschemas/cryptainer.schema.json",
+  "fixture_kind": "cryptainer",
+  "generation": "2026_flightbox_files",
+  "description": "Same cryptainer, written by the filesystem writer of the library as a WA-CBOR cryptainer with its offloaded payload (two-file WA-CBOR asset of a flightbox / two-file WA-CBOR pair)",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "AES_EAX",
+      "RSA_OAEP"
+    ],
+    "pem_protections": []
+  },
+  "plaintext": "../../plaintexts/p00004099.bin",
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "cryptoconf": "../../cryptoconfs/2026_flightbox_files/02_single_layer.cryptoconf.json",
+  "cryptainer_metadata": null,
+  "key_ciphertext_format": "cbor",
+  "document_format": "cbor",
+  "payload_offloaded": true,
+  "equivalent_asset": "02_one_call.flightbox",
+  "decryption_scenarios": [
+    {
+      "name": "local_keys_only",
+      "description": "Only unprotected local keyfactory keys are involved",
+      "passphrase_mapper": {},
+      "expected": "success"
+    }
+  ],
+  "asset_sha256": {
+    "02_one_call.crypt.cbor": "b24a93b6e8260fcc01da3eb9e4514ba327e9ea9cc44c6ba2ce55d21eb93af4cd",
+    "02_one_call.crypt.cbor.payload": "bd08424fdcfd6019d2b3433e528f24a082c1362f438d271153f67c7fe41a151b"
+  }
+}

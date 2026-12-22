@@ -1,0 +1,30 @@
+{
+  "$schema": "../../_jsonschemas/cryptoconf.schema.json",
+  "fixture_kind": "cryptoconf",
+  "generation": "2026_flightbox_files",
+  "description": "Single CHACHA20_POLY1305 payload layer, its key wrapped with a local ECIES_X25519 key",
+  "provenance": {
+    "method": "genuine",
+    "library_version": "0.12+dev",
+    "library_commit": "c267f2a1644e6d7292bccfafe092e5c81c040778",
+    "python_version": "3.11.2",
+    "crypto_backend": "pycryptodome",
+    "produced_on": "2026-12-22"
+  },
+  "requirements": {
+    "algorithms": [
+      "CHACHA20_POLY1305",
+      "ECIES_X25519"
+    ],
+    "pem_protections": []
+  },
+  "expected_valid": true,
+  "sophistication_level": 1,
+  "keystore_pool": "../../keystores/2026_flightbox_files/flightbox_files_pool",
+  "passphrase_mapper": {},
+  "min_library_version": "0.12",
+  "document_format": "json",
+  "asset_sha256": {
+    "03_stream_cipher.cryptoconf.json": "1cbc0c09ad95619a69fc4bced279acc7e87f2dde573bd4c75a57fddbcf3e5c02"
+  }
+}

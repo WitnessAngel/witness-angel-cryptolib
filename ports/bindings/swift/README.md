@@ -267,7 +267,8 @@ path alone (section 3 of `docs/flightbox_specifications/flightbox_cli_specificat
 into `recording.mp4.flightbox~`, created by its first write with the permissions `0644` narrowed by the umask (with
 `--force`, exactly those of the regular file it replaces), and flushed then synchronized at each of its commits; the file is then closed, and renamed. Without `--force`, both names
 are refused when anything exists there (a dangling symbolic link included), and the renaming never replaces a file
-(a hard link, then the removal of the temporary name; a check then a renaming where hard links fail). With `--force`,
+(`renamex_np` with `RENAME_EXCL` on Apple systems; elsewhere, or where a file system does not support it, a hard link,
+then the removal of the temporary name; a check then a renaming where hard links fail). With `--force`,
 a leftover `~` file is removed first, and an existing flightbox file is replaced by the renaming, the new file having
 had the permissions of a replaced regular file from its creation on. The directory is then synchronized. On failure, the `~` file created by
 the run is removed. `--bundle` has no effect then, and a `.payload` file next to the flightbox file is neither

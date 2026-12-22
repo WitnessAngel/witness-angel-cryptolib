@@ -170,6 +170,43 @@ struct HostToolsTests {
         #expect(permissionsOfRegularFile(finalPath) != nil)
     }
 
+    /// Without `--force`, the renaming never replaces a file (`renamex_np` with `RENAME_EXCL` on Apple systems, a hard
+    /// link then the removal of the temporary name on Linux): a file or a dangling symbolic link that appeared at the
+    /// flightbox path while the recording was written is left as it was, with the temporary file.
+    @Test func flightboxFileRenamingWithoutForceReplacesNothing() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let finalPath = directory.path + "/clip.flightbox"
+        let temporaryPath = buildTemporaryFilePath(finalPath)
+        func writtenOutput() throws -> FlightboxFileOutput {
+            let output = FlightboxFileOutput(finalPath: finalPath, isForced: false)
+            try output.write(Data("recording".utf8))
+            #expect(output.close())
+            return output
+        }
+        #expect(try writtenOutput().rename())
+        #expect(FileManager.default.contents(atPath: finalPath) == Data("recording".utf8))
+        #expect(!pathIsTaken(temporaryPath))
+        // A file appeared at the flightbox path
+        #expect(deleteFile(finalPath))
+        let output = try writtenOutput()
+        #expect(FileManager.default.createFile(atPath: finalPath, contents: Data("other".utf8)))
+        #expect(!output.rename())
+        #expect(FileManager.default.contents(atPath: finalPath) == Data("other".utf8))
+        #expect(FileManager.default.contents(atPath: temporaryPath) == Data("recording".utf8))
+        output.discard()
+        #expect(!pathIsTaken(temporaryPath))
+        // A dangling symbolic link appeared there
+        #expect(deleteFile(finalPath))
+        let linkedOutput = try writtenOutput()
+        try FileManager.default.createSymbolicLink(atPath: finalPath, withDestinationPath: "missing")
+        #expect(!linkedOutput.rename())
+        #expect(pathIsTaken(finalPath) && !fileExists(finalPath))
+        linkedOutput.discard()
+        #expect(!pathIsTaken(temporaryPath))
+    }
+
     @Test func formatsAndNumbersAreParsedAsTheOtherToolsDo() {
         #expect(parseDocumentFormat("JSON") == .extendedJson)
         #expect(parseDocumentFormat("cbor") == .cbor)

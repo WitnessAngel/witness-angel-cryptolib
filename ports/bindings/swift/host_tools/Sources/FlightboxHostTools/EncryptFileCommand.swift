@@ -187,26 +187,56 @@ final class FlightboxFileOutput: @unchecked Sendable {
                 printError("Error: cannot replace \(finalPath)")
                 return false
             }
-        } else {
-            let linkErrorCode = linkFile(temporaryPath, finalPath)
-            if linkErrorCode == 0 {
-                guard deleteFile(temporaryPath) else {
-                    // Back to the state before the renaming, the temporary file being deleted afterwards
-                    _ = deleteFile(finalPath)
-                    printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
-                    return false
-                }
-            } else if linkErrorCode == EEXIST || pathIsTaken(finalPath) {
-                printError("Error: \(finalPath) already exists (use --force to overwrite it)")
-                return false
-            } else if !replaceFile(temporaryPath, finalPath) {
-                // No hard links here: checked, then renamed
-                printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
-                return false
-            }
+        } else if !renameWithoutReplacement() {
+            return false
         }
         // Now the flightbox file
         isCreated = false
+        return true
+    }
+
+    /// The renaming without `--force`, which never replaces a file (section 11.3 of the flightbox file format
+    /// specification), as `renameWithoutReplacement` of the `CryptainerFiles` helper of WAFlightbox: `renamex_np` with
+    /// `RENAME_EXCL` on Apple systems; a hard link to the flightbox file, then the removal of the temporary name, on
+    /// Linux (whose `renameat2` the Swift Glibc module does not declare) and where `renamex_np` is not supported; and
+    /// where hard links cannot be made, a check that nothing exists, then a renaming. Whether it succeeded, the error
+    /// being reported.
+    private func renameWithoutReplacement() -> Bool {
+        #if canImport(Darwin)
+        let renameErrorCode = renameFileExclusively(temporaryPath, finalPath)
+        if renameErrorCode == 0 {
+            return true
+        }
+        if renameErrorCode == EEXIST {
+            printError("Error: \(finalPath) already exists (use --force to overwrite it)")
+            return false
+        }
+        // A file system without the exclusive renaming gives ENOTSUP or EINVAL: the hard link below then
+        guard renameErrorCode == ENOTSUP || renameErrorCode == EINVAL else {
+            printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
+            return false
+        }
+        #endif
+        let linkErrorCode = linkFile(temporaryPath, finalPath)
+        if linkErrorCode == 0 {
+            guard deleteFile(temporaryPath) else {
+                // Back to the state before the renaming, the temporary file being deleted afterwards
+                _ = deleteFile(finalPath)
+                printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
+                return false
+            }
+            return true
+        }
+        if linkErrorCode == EEXIST || pathIsTaken(finalPath) {
+            printError("Error: \(finalPath) already exists (use --force to overwrite it)")
+            return false
+        }
+        // No hard links here: checked, then renamed; a file created at the flightbox path between the check and the
+        // renaming would be replaced
+        guard replaceFile(temporaryPath, finalPath) else {
+            printError("Error: cannot rename \(temporaryPath) to \(finalPath)")
+            return false
+        }
         return true
     }
 

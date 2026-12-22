@@ -125,6 +125,15 @@ func linkFile(_ sourcePath: String, _ destinationPath: String) -> Int32 {
     link(sourcePath, destinationPath) == 0 ? 0 : errno
 }
 
+#if canImport(Darwin)
+/// Rename `sourcePath` to `destinationPath` with `renamex_np` and `RENAME_EXCL`, failing when anything exists there,
+/// which is left as it is: 0, or the `errno` of the failure, `ENOTSUP` or `EINVAL` on a file system without the
+/// exclusive renaming.
+func renameFileExclusively(_ sourcePath: String, _ destinationPath: String) -> Int32 {
+    renamex_np(sourcePath, destinationPath, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+}
+#endif
+
 /// The permission bits of the regular file at `path`, nil when nothing or something else is there (a symbolic link
 /// is not followed).
 func permissionsOfRegularFile(_ path: String) -> mode_t? {

@@ -27,8 +27,9 @@
   - _2026-12-20, macOS 27.3 (arm64), Xcode 27.3: 14 steps run, 0 skipped, 0 failed._
 - [x] 4.2 Run the same on Linux. Verified by `tox -e swift_flightbox` passing there. Stays open on a Mac.
   - _2026-12-20, Ubuntu 24.04 arm64 in a virtual machine on the Mac, Swift 6.4.4: `tox -e swift_flightbox` passes with `WA_REQUIRE_ALL_STEPS=1`, 12 steps run, 0 skipped, the host tools needing no change. The first run failed before the Swift steps, on a defect of the Rust library (a key left in released memory), now fixed: see the notes of the macOS run in the design.md of `add-java-swift-flightbox-bindings`. Not run on x86_64._
-- [ ] 4.3 Check that the job `swift-flightbox` of `ci.yml` needs no change. Verified by the job passing. Stays open while GitHub Actions is disabled.
+- [x] 4.3 Check that the job `swift-flightbox` of `ci.yml` needs no change. Verified by actionlint finding nothing in the workflow (the job is not run, CI jobs being written and linted but not run for now).
   - _The YAML needs no change, the job running `tox -e swift_flightbox`; not run, GitHub Actions being disabled._
+  - _2026-12-22: task reworded and closed, by the project's policy since 2026-12-22, CI jobs are written and linted but not run for now. actionlint 1.7.12 finds nothing in `.github/workflows/ci.yml` on dev; `tox -e swift_flightbox` itself passed on macOS and on Linux (task 4.2)._
 
 ## 5. Documentation
 

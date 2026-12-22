@@ -175,6 +175,342 @@ def test_corpus_holds_cbor_key_ciphertexts():
     assert chunk_counts == {"cbor": 2, "json": 6}
 
 
+def _load_cryptainer_sidecars():
+    """Return the {sidecar path: sidecar} of all cryptainer fixtures of the corpus."""
+    sidecars = {path: json.loads(path.read_text(encoding="utf8")) for path in SIDECAR_PATHS}
+    return {path: sidecar for path, sidecar in sidecars.items() if sidecar["fixture_kind"] == "cryptainer"}
+
+
+def _load_flightbox_file_sidecars():
+    """Return the {asset name: (sidecar path, sidecar)} of the flightbox file fixtures of their generation."""
+    return {
+        corpus.get_asset_path(path).name: (path, sidecar)
+        for path, sidecar in _load_cryptainer_sidecars().items()
+        if _FLIGHTBOX_FILES_GENERATION in path.parts and corpus.get_declared_document_format(sidecar) == "flightbox"
+    }
+
+
+def _split_flightbox_file_items(file_bytes):
+    """Return the items following the label of a well-formed flightbox file, as bytes."""
+    from wacryptolib.cryptainer import FLIGHTBOX_FILE_LABEL
+    from wacryptolib.utilities.wacbor import _scan_well_formed_item
+
+    assert file_bytes.startswith(FLIGHTBOX_FILE_LABEL)
+    items, offset = [], len(FLIGHTBOX_FILE_LABEL)
+    while offset < len(file_bytes):
+        end = _scan_well_formed_item(file_bytes, offset)
+        items.append(file_bytes[offset:end])
+        offset = end
+    return items
+
+
+def _is_chunk_item(item):
+    return item[0] >> 5 == 2  # CBOR byte string, whereas documents are CBOR maps
+
+
+_FLIGHTBOX_FILES_GENERATION = "2026_flightbox_files"
+_GENUINE_FLIGHTBOX_FILES = {
+    "01_streamed_signed_with_metadata.flightbox",
+    "02_one_call.flightbox",
+    "03_empty_payload_stream_cipher.flightbox",
+}
+_UNFINISHED_FLIGHTBOX_FILES = {
+    "05_unfinished_cut_in_chunk.flightbox",
+    "06_unfinished_cut_in_tail.flightbox",
+    "10_inconsistent_two_started_documents.flightbox",
+    "11_damaged_garbage_after_chunks.flightbox",
+}
+_INCONSISTENT_OR_DAMAGED_FLIGHTBOX_FILES = {  # Loaded with an error finding
+    "07_inconsistent_tail_metadata.flightbox",
+    "08_inconsistent_tail_key_ciphertext.flightbox",
+    "09_inconsistent_amendment_replacing_signature.flightbox",
+    "10_inconsistent_two_started_documents.flightbox",
+    "11_damaged_garbage_after_chunks.flightbox",
+    "12_damaged_chunk_after_tail.flightbox",
+}
+_REFUSED_FLIGHTBOX_FILES = {
+    "13_refused_other_label_tag.flightbox",
+    "14_refused_cut_in_head.flightbox",
+    "15_refused_chunk_before_head.flightbox",
+}
+_MAX_SYNTHESIZED_FLIGHTBOX_FILE_SIZE = 256 * 1024
+
+
+def test_corpus_holds_flightbox_files():
+    from wacryptolib.cryptainer import read_flightbox_file
+
+    sidecars = _load_flightbox_file_sidecars()
+    assert set(sidecars) == _GENUINE_FLIGHTBOX_FILES | {
+        "04_amended_signature_added.flightbox",
+        "05_unfinished_cut_in_chunk.flightbox",
+        "06_unfinished_cut_in_tail.flightbox",
+        "07_inconsistent_tail_metadata.flightbox",
+        "08_inconsistent_tail_key_ciphertext.flightbox",
+        "09_inconsistent_amendment_replacing_signature.flightbox",
+        "10_inconsistent_two_started_documents.flightbox",
+        "11_damaged_garbage_after_chunks.flightbox",
+        "12_damaged_chunk_after_tail.flightbox",
+        "13_refused_other_label_tag.flightbox",
+        "14_refused_cut_in_head.flightbox",
+        "15_refused_chunk_before_head.flightbox",
+    }
+    assert _FLIGHTBOX_FILES_GENERATION not in corpus.MIXED_CASE_GENERATIONS  # So all its names are lowercase
+
+    for name, (sidecar_path, sidecar) in sidecars.items():
+        asset_path = corpus.get_asset_path(sidecar_path)
+        assert corpus.list_asset_files(asset_path) == [asset_path] and not sidecar["payload_offloaded"], name
+        if name in _GENUINE_FLIGHTBOX_FILES:
+            assert sidecar["provenance"]["method"] == "genuine", name
+        else:
+            assert sidecar["provenance"]["method"] == "synthesized" and sidecar["provenance"]["legacy_forms"], name
+            assert asset_path.stat().st_size <= _MAX_SYNTHESIZED_FLIGHTBOX_FILE_SIZE, name
+
+        if name in _REFUSED_FLIGHTBOX_FILES:
+            assert sidecar["expected_rejection"] and "decryption_scenarios" not in sidecar, name
+            continue
+        assert sidecar["expected_state"] == ("STARTED" if name in _UNFINISHED_FLIGHTBOX_FILES else "FINISHED"), name
+        assert ("decryption_scenarios" in sidecar) == (name not in _UNFINISHED_FLIGHTBOX_FILES), name
+        error_findings = [finding for finding in sidecar["expected_load_findings"] if finding["criticity"] == "ERROR"]
+        assert bool(error_findings) == (name in _INCONSISTENT_OR_DAMAGED_FLIGHTBOX_FILES), name
+        if name in _GENUINE_FLIGHTBOX_FILES | {"04_amended_signature_added.flightbox"}:
+            assert sidecar["expected_load_findings"] == [], name
+
+    cryptainers_dir = corpus.CORPUS_DIR / "cryptainers" / _FLIGHTBOX_FILES_GENERATION
+
+    # A recording streamed in several chunks, with plaintext and ciphertext signatures and metadata
+    recording_path = cryptainers_dir / "01_streamed_signed_with_metadata.flightbox"
+    head, *chunks, tail = _split_flightbox_file_items(recording_path.read_bytes())
+    assert len(chunks) >= 3 and all(_is_chunk_item(chunk) for chunk in chunks)
+    assert not _is_chunk_item(head) and not _is_chunk_item(tail)
+    recording = read_flightbox_file(recording_path)
+    assert recording.document_count == 2 and recording.findings == []
+    assert recording.cryptainer["payload_plaintext_signatures"]
+    assert any(layer["payload_ciphertext_signatures"] for layer in recording.cryptainer["payload_cipher_layers"])
+    assert recording.cryptainer["cryptainer_metadata"]
+
+    # A file written in one call, with its two-file WA-CBOR equivalent
+    one_call_sidecar = sidecars["02_one_call.flightbox"][1]
+    assert one_call_sidecar["equivalent_asset"] == "02_one_call.crypt.cbor"
+    pair_sidecar = corpus.load_sidecar(corpus.get_sidecar_path(cryptainers_dir / "02_one_call.crypt.cbor"))
+    assert pair_sidecar["document_format"] == "cbor" and pair_sidecar["payload_offloaded"]
+    assert pair_sidecar["equivalent_asset"] == "02_one_call.flightbox"
+
+    # An empty payload encrypted with a stream cipher: a head and a tail, without any chunk
+    empty_payload_path = cryptainers_dir / "03_empty_payload_stream_cipher.flightbox"
+    assert len(_split_flightbox_file_items(empty_payload_path.read_bytes())) == 2
+    empty_payload = read_flightbox_file(empty_payload_path)
+    assert empty_payload.ciphertext_size == 0 and empty_payload.findings == []
+    assert [layer["payload_cipher_algo"] for layer in empty_payload.cryptainer["payload_cipher_layers"]] == [
+        "CHACHA20_POLY1305"
+    ]
+    assert corpus.get_cryptainer_plaintext(*sidecars["03_empty_payload_stream_cipher.flightbox"]) == b""
+
+
+def test_flightbox_file_fixtures_load_as_their_sidecars_state(tmp_path):
+    """Each flightbox file fixture, alone in a directory, loads with the standard loader (without any payload file)
+    in the state, with the ciphertext size and the findings that its sidecar gives, or is refused as it expects."""
+    from wacryptolib.cryptainer import OperationReport
+    from wacryptolib.exceptions import FlightboxFileError
+
+    sidecars = _load_flightbox_file_sidecars()
+    for name, (sidecar_path, sidecar) in sorted(sidecars.items()):
+        work_dir = tmp_path / name
+        work_dir.mkdir()
+        asset_path = shutil.copy(corpus.get_asset_path(sidecar_path), work_dir / name)
+
+        if "expected_rejection" in sidecar:
+            with pytest.raises(FlightboxFileError) as exc_info:
+                load_cryptainer_from_filesystem(asset_path)
+            assert sidecar["expected_rejection"] in str(exc_info.value), name
+        else:
+            operation_report = OperationReport()
+            cryptainer = load_cryptainer_from_filesystem(asset_path, operation_report=operation_report)
+            assert cryptainer["cryptainer_state"] == sidecar["expected_state"], name
+            payload_ciphertext = cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
+            assert len(payload_ciphertext) == sidecar["expected_ciphertext_size"], name
+            corpus.check_flightbox_report_entries(operation_report, sidecar["expected_load_findings"], name)
+        assert [path.name for path in work_dir.iterdir()] == [name]  # No payload file needed, nor written
+
+    # Unfinished files, cut inside a chunk and inside the tail, have warnings only: their name is a final one, and
+    # their last item is incomplete
+    for name, incomplete_item_message in [
+        ("05_unfinished_cut_in_chunk.flightbox", "Incomplete chunk at offset"),
+        ("06_unfinished_cut_in_tail.flightbox", "Incomplete document at offset"),
+    ]:
+        unfinished_finding, incomplete_item_finding = sidecars[name][1]["expected_load_findings"]
+        assert unfinished_finding["criticity"] == incomplete_item_finding["criticity"] == "WARNING", name
+        assert "is unfinished, although its file has a final name" in unfinished_finding["message"], name
+        assert incomplete_item_finding["message"].startswith(incomplete_item_message), name
+
+
+def test_amended_flightbox_file_fixture_holds_added_signature(tmp_path):
+    from wacryptolib.cryptainer import dump_flightbox_document, read_flightbox_file
+
+    sidecar_path, sidecar = _load_flightbox_file_sidecars()["04_amended_signature_added.flightbox"]
+    asset_path = corpus.get_asset_path(sidecar_path)
+    file_bytes = asset_path.read_bytes()
+
+    content = read_flightbox_file(asset_path)
+    assert content.findings == [] and content.document_count == 3
+    (plaintext_signature,) = content.cryptainer["payload_plaintext_signatures"]
+    assert plaintext_signature["payload_signature_struct"]
+
+    # Without its amendment, the file is the recording before the signature was added
+    amendment = dump_flightbox_document(corpus.load_document_asset(sidecar_path))
+    assert file_bytes.endswith(amendment)
+    unamended_path = tmp_path / asset_path.name
+    unamended_path.write_bytes(file_bytes[: -len(amendment)])
+    unamended = read_flightbox_file(unamended_path)
+    assert unamended.findings == [] and unamended.document_count == 2
+    assert unamended.cryptainer["cryptainer_state"] == "FINISHED"
+    (earlier_plaintext_signature,) = unamended.cryptainer["payload_plaintext_signatures"]
+    assert "payload_signature_struct" not in earlier_plaintext_signature
+    assert unamended.payload_ciphertext == content.payload_ciphertext
+
+
+def test_inconsistent_flightbox_file_fixture_decrypted_with_error_entry(tmp_path):
+    from wacryptolib.cryptainer import DecryptionErrorCriticity, DecryptionErrorType
+
+    sidecar_path, sidecar = _load_flightbox_file_sidecars()["07_inconsistent_tail_metadata.flightbox"]
+    (expected_finding,) = sidecar["expected_load_findings"]
+    assert expected_finding["criticity"] == "ERROR" and "cryptainer_metadata" in expected_finding["message"]
+    (scenario,) = sidecar["decryption_scenarios"]
+    assert scenario["expected"] == "success"
+
+    payload, error_types, _signature_count, operation_report = corpus.run_cryptainer_decryption_scenario(
+        corpus.get_asset_path(sidecar_path),
+        corpus.copy_keystore_pool(sidecar_path, sidecar["keystore_pool"], tmp_path),
+        scenario,
+        return_report=True,
+    )
+    assert payload == corpus.get_cryptainer_plaintext(sidecar_path, sidecar)
+    assert set(error_types) == set(scenario["expected_warnings"]) == {"FLIGHTBOX_FILE_ERROR", "METADATA_INTEGRITY_ERROR"}
+    first_entry = operation_report.get_all_entries()[0]
+    assert first_entry["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR
+    assert first_entry["entry_criticity"] == DecryptionErrorCriticity.ERROR
+    assert expected_finding["message"] in first_entry["entry_message"]
+
+
+def test_flightbox_file_fixture_pair_converted_by_cli(tmp_path):
+    from click.testing import CliRunner
+
+    from wacryptolib.cli import wacryptolib_cli
+
+    corpus_snapshot = corpus.snapshot_corpus()
+    cryptainers_dir = corpus.CORPUS_DIR / "cryptainers" / _FLIGHTBOX_FILES_GENERATION
+    flightbox_path = cryptainers_dir / "02_one_call.flightbox"
+    two_file_path = cryptainers_dir / "02_one_call.crypt.cbor"
+    runner = CliRunner()
+
+    for source_path, expected_path in [(flightbox_path, two_file_path), (two_file_path, flightbox_path)]:
+        output_dir = tmp_path / ("from-" + source_path.name)
+        output_dir.mkdir()
+        result = runner.invoke(
+            wacryptolib_cli, ["convert-format", str(source_path), "-o", str(output_dir / expected_path.name)]
+        )
+        assert result.exit_code == 0, result.output
+        written_files = {path.name: path.read_bytes() for path in output_dir.iterdir()}
+        expected_files = {path.name: path.read_bytes() for path in corpus.list_asset_files(expected_path)}
+        assert written_files == expected_files, source_path.name
+
+    assert corpus.snapshot_corpus() == corpus_snapshot
+
+
+def test_cryptainer_fixtures_named_by_format_and_generation():
+    # Like the README says, the generations produced before the WA-CBOR one (2026_cbor_pairs) are those frozen with
+    # mixed-case names, from 2022_v0.9_genuine to 2026_post_quantum
+    pre_wa_cbor_generations = corpus.MIXED_CASE_GENERATIONS
+    assert _CBOR_PAIRS_GENERATION not in pre_wa_cbor_generations
+
+    suffixes_per_period = {"pre_wa_cbor": set(), "wa_cbor": set()}
+    for sidecar_path, sidecar in _load_cryptainer_sidecars().items():
+        asset_name = corpus.get_asset_path(sidecar_path).name
+        document_format = corpus.get_declared_document_format(sidecar)
+        if sidecar["generation"] in pre_wa_cbor_generations:
+            period, expected_suffix = "pre_wa_cbor", ".crypt"
+            assert document_format == "json", asset_name
+        else:
+            period = "wa_cbor"
+            expected_suffix = {"json": ".crypt.json", "cbor": ".crypt.cbor", "flightbox": ".flightbox"}[document_format]
+        assert asset_name.endswith(expected_suffix) and not asset_name[: -len(expected_suffix)].endswith(
+            (".crypt", ".json", ".cbor")
+        ), (sidecar["generation"], asset_name)
+        suffixes_per_period[period].add(expected_suffix)
+    assert suffixes_per_period == {"pre_wa_cbor": {".crypt"}, "wa_cbor": {".crypt.json", ".crypt.cbor", ".flightbox"}}
+
+
+def _get_unlocked_shard_count(shared_secret_layer, passphrase_trustee_ids):
+    """Count the shards of a shared secret whose authenticator trustees all get passphrases (local keyfactory keys
+    being unprotected)."""
+    unlocked_shard_count = 0
+    for shard in shared_secret_layer["key_shared_secret_shards"]:
+        authenticator_ids = {
+            "authenticator@%s" % node["key_cipher_trustee"]["keystore_uid"]
+            for node in corpus._walk_data_tree(shard)
+            if isinstance(node.get("key_cipher_trustee"), dict)
+            and node["key_cipher_trustee"].get("trustee_type") == "authenticator"
+        }
+        unlocked_shard_count += authenticator_ids <= set(passphrase_trustee_ids)
+    return unlocked_shard_count
+
+
+# Frozen fixtures without below-threshold scenario, although their shards need passphrases: the same cryptoconf has
+# its threshold scenarios in 2026_post_quantum/07_pq_hybrid_shamir_authenticators.crypt
+_SHARED_SECRET_FIXTURES_WITHOUT_BELOW_THRESHOLD_SCENARIO = {"cryptainers/2026_post_quantum/07_pq_hybrid_offloaded.crypt"}
+
+
+def test_shared_secret_cryptainer_fixtures_have_threshold_scenarios():
+    from wacryptolib.cryptainer import SHARED_SECRET_ALGO_MARKER
+
+    shared_secret_fixture_ids, fixture_ids_without_below_threshold_scenario = set(), set()
+    for sidecar_path, sidecar in _load_cryptainer_sidecars().items():
+        if "expected_rejection" in sidecar:
+            continue
+        cryptainer = corpus.load_document_asset(sidecar_path)
+        shared_secret_layers = [
+            node
+            for node in corpus._walk_data_tree(cryptainer["payload_cipher_layers"])
+            if node.get("key_cipher_algo") == SHARED_SECRET_ALGO_MARKER
+        ]
+        if not shared_secret_layers:
+            continue
+        fixture_id = _get_fixture_id(sidecar_path)
+        shared_secret_fixture_ids.add(fixture_id)
+        scenarios = sidecar.get("decryption_scenarios", [])
+        assert scenarios, fixture_id  # No unfinished cryptainer uses a shared secret
+
+        def _satisfies_thresholds(scenario):
+            return all(
+                _get_unlocked_shard_count(layer, scenario["passphrase_mapper"]) >= layer["key_shared_secret_threshold"]
+                for layer in shared_secret_layers
+            )
+
+        assert any(_satisfies_thresholds(scenario) for scenario in scenarios), fixture_id
+        below_threshold_scenarios = [scenario for scenario in scenarios if not _satisfies_thresholds(scenario)]
+        for scenario in below_threshold_scenarios:
+            assert scenario["expected"] == "failure", (fixture_id, scenario["name"])
+
+        # Shards without authenticator are always unlocked, so a below-threshold scenario needs enough shards with one
+        can_be_below_threshold = any(
+            _get_unlocked_shard_count(layer, ()) < layer["key_shared_secret_threshold"] for layer in shared_secret_layers
+        )
+        if can_be_below_threshold and not below_threshold_scenarios:
+            fixture_ids_without_below_threshold_scenario.add(fixture_id)
+
+    assert len(shared_secret_fixture_ids) >= 10, shared_secret_fixture_ids
+    assert fixture_ids_without_below_threshold_scenario == _SHARED_SECRET_FIXTURES_WITHOUT_BELOW_THRESHOLD_SCENARIO
+
+
+def test_cryptainer_validation_restricted_to_finished_fixtures_loaded_without_error():
+    expected_invalid_names = _UNFINISHED_FLIGHTBOX_FILES | _INCONSISTENT_OR_DAMAGED_FLIGHTBOX_FILES | _REFUSED_FLIGHTBOX_FILES
+    invalid_names = set()
+    for sidecar_path, sidecar in _load_cryptainer_sidecars().items():
+        if not corpus.is_cryptainer_expected_valid(sidecar):
+            assert corpus.get_declared_document_format(sidecar) == "flightbox", sidecar_path
+            invalid_names.add(corpus.get_asset_path(sidecar_path).name)
+    assert invalid_names == expected_invalid_names
+
+
 # SELF-TESTS OF THE CORPUS CHECKS, ON BROKEN COPIES OF A PART OF THE CORPUS #
 
 _COPIED_GENERATION = "2022_v0.9_genuine"
@@ -287,8 +623,11 @@ def test_corpus_fixture_kinds_from_asset_names():
         ("x.crypt", "cryptainer"),
         ("x.crypt.json", "cryptainer"),
         ("x.crypt.cbor", "cryptainer"),
+        ("x.flightbox", "cryptainer"),
         ("p00000001.bin.json", None),  # Only a sidecar
+        ("x.flightbox.json", None),
         ("x.crypt.payload", None),
+        ("x.flightbox.payload", None),
         ("x.json", None),
         ("x.cbor", None),
     ]:
@@ -498,8 +837,9 @@ def _has_legacy_signature_struct(cryptainer):
 def test_corpus_cryptainers_packed_into_flightbox_files(tmp_path):
     packed_count = legacy_signature_count = 0
     for sidecar_path in SIDECAR_PATHS:
-        if json.loads(sidecar_path.read_text(encoding="utf8"))["fixture_kind"] != "cryptainer":
-            continue
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf8"))
+        if sidecar["fixture_kind"] != "cryptainer" or corpus.get_declared_document_format(sidecar) == "flightbox":
+            continue  # Flightbox file fixtures are checked as such, some of them being unfinished or refused
         asset_path = corpus.get_asset_path(sidecar_path)
         fixture_id = _get_fixture_id(sidecar_path)
         original = load_cryptainer_from_filesystem(asset_path)

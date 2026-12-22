@@ -1913,6 +1913,9 @@ def test_flightbox_storage_unfinished_file(tmp_path):
 # --- 5.4: memory use of a long recording ---
 
 
+# The pure-python ciphers of the fallback backend take far more than the test timeout over 200 MiB; the streaming
+# checked here does not depend on the backend
+@pytest.mark.requires_pycryptodome
 def test_pipeline_flightbox_streams_200_mib_in_bounded_memory(tmp_path):
     import tracemalloc
 

@@ -288,19 +288,52 @@ fn failed_forced_runs_keep_the_existing_flightbox_file_and_leave_no_temporary_fi
     }
 }
 
+/// The temporary file has the permission bits of the file it replaces from its creation on, while the recording is
+/// written, not only after the renaming, and keeps them as the flightbox file; exactly these bits, the umask
+/// narrowing none of them (0666).
 #[cfg(unix)]
 #[test]
 fn replaced_flightbox_file_keeps_its_permissions() {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
     if !has_cbor() {
         return;
     }
-    let directory = WorkDirectory::new("permissions");
-    directory.write(FLIGHTBOX_FILENAME, b"previous recording");
-    let path = directory.file(FLIGHTBOX_FILENAME);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert_success(&directory.encrypt(&["--force"]), FLIGHTBOX_FILENAME);
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    for permissions in [0o600, 0o666] {
+        let directory = WorkDirectory::new(&format!("permissions_{permissions:o}"));
+        directory.write(FLIGHTBOX_FILENAME, b"previous recording");
+        let path = directory.file(FLIGHTBOX_FILENAME);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(permissions)).unwrap();
+        // The input is a pipe kept open, so the tool writes and commits the label and the head of the temporary file,
+        // then waits for the payload
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wa_flightbox_encrypt_file_cli"))
+            .args(["-p", PROFILE_FILENAME, "--chunk-size", "100", "-"])
+            .args(["--format", "flightbox", "-o", "out", "--force"])
+            .current_dir(&directory.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let temporary_path = directory.file(TEMPORARY_FILENAME);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let is_written = || std::fs::metadata(&temporary_path).is_ok_and(|metadata| metadata.len() > 0);
+        while !is_written() && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let temporary_mode = std::fs::metadata(&temporary_path).map(|metadata| metadata.permissions().mode() & 0o777);
+        let mut stdin = child.stdin.take().unwrap();
+        // The tool may have failed already, closing the pipe
+        let _ = stdin.write_all(&RECORDING.repeat(1000));
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(temporary_mode.ok(), Some(permissions), "{}", stderr_of(&output));
+        assert_success(&output, FLIGHTBOX_FILENAME);
+        let final_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(final_mode, permissions);
+    }
 }
 
 #[test]

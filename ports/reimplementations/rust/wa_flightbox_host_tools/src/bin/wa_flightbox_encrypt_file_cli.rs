@@ -691,7 +691,10 @@ impl FlightboxFileOutput {
     }
 
     /// Create the temporary file, exclusively: with `--force`, a leftover one is deleted first (a symbolic link
-    /// itself, not its target). On POSIX systems, it has the permissions `0644` narrowed by the umask.
+    /// itself, not its target). On POSIX systems, it has the permissions `0644` narrowed by the umask, except that,
+    /// with `--force`, it gets exactly the permission bits of the regular file it replaces from its creation on, so
+    /// that a private recording is never readable by others (section 3.6, step 2, of the command-line
+    /// specification); a symbolic link at the final path is not followed.
     fn create(&mut self) -> std::io::Result<()> {
         if self.is_forced && path_is_taken(&self.temporary_path) {
             std::fs::remove_file(&self.temporary_path)?;
@@ -699,9 +702,25 @@ impl FlightboxFileOutput {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        let replaced_permissions = if self.is_forced {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(&self.final_path)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|metadata| metadata.permissions().mode() & 0o777)
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, replaced_permissions.unwrap_or(0o644));
         let file = options.open(&self.temporary_path)?;
         self.is_created = true;
+        // Exactly these bits, which the umask may have narrowed, before anything is written
+        #[cfg(unix)]
+        if let Some(permissions) = replaced_permissions {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(permissions))?;
+        }
         self.writer = Some(BufWriter::new(file));
         Ok(())
     }
@@ -725,19 +744,13 @@ impl FlightboxFileOutput {
     fn rename(&mut self) -> bool {
         let (temporary_path, final_path) = (self.temporary_path.as_str(), self.final_path.as_str());
         if self.is_forced {
+            // Section 3.6, step 3, for a replaced regular file (step 2 was applied by the creation)
+            #[cfg(windows)]
             if let Ok(metadata) = std::fs::symlink_metadata(final_path) {
-                // Section 3.6, steps 2 and 3, for a replaced regular file
-                #[cfg(windows)]
                 if metadata.is_file() && metadata.permissions().readonly() {
                     eprintln!("Error: cannot replace {final_path} (read-only file)");
                     return false;
                 }
-                #[cfg(unix)]
-                if metadata.is_file() && std::fs::set_permissions(temporary_path, metadata.permissions()).is_err() {
-                    eprintln!("Error: cannot replace {final_path}");
-                    return false;
-                }
-                let _ = metadata;
             }
             if replace_file(temporary_path, final_path).is_err() {
                 eprintln!("Error: cannot replace {final_path}");

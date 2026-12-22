@@ -62,11 +62,15 @@ The `encrypt` command SHALL accept `--format flightbox`. It SHALL then write the
 - **THEN** the storage receives the same single file `video.mp4.flightbox`
 
 ### Requirement: Cryptainer commands report flightbox findings
-`cryptainer decrypt` SHALL print, in its decryption report, the findings made when the flightbox file was loaded, and SHALL still write the payload decrypted with the last complete document. `cryptainer validate` SHALL fail, with an error naming the finding, for a flightbox file whose load gives an error finding.
+`cryptainer decrypt` SHALL print, in its decryption report, the findings made when the flightbox file was loaded, an error finding counting as an error of the report. As for any report holding an error, the command SHALL fail without writing the payload, unless `--allow-errors` is given; it SHALL then write the payload decrypted with the last complete document. `cryptainer validate` SHALL fail, with an error naming the finding, for a flightbox file whose load gives an error finding.
 
 #### Scenario: Decrypting an inconsistent file
 - **WHEN** `flightbox cryptainer decrypt x.flightbox` is run on a flightbox file whose head and tail hold different metadata
-- **THEN** the decrypted payload is written, and the report printed holds an error entry naming `cryptainer_metadata`
+- **THEN** the report printed holds an error entry naming `cryptainer_metadata`, and the command fails without writing the payload
+
+#### Scenario: Decrypting an inconsistent file with --allow-errors
+- **WHEN** `flightbox cryptainer decrypt x.flightbox --allow-errors` is run on the same file
+- **THEN** the report printed holds the same error entry, and the payload decrypted with the last complete document is written
 
 #### Scenario: Validating an inconsistent file
 - **WHEN** `flightbox cryptainer validate x.flightbox` is run on the same file

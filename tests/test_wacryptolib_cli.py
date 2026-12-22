@@ -2785,7 +2785,8 @@ def test_cli_cryptainer_commands_with_flightbox_files(tmp_path):
         assert result.exit_code == 0, result.stderr
         assert "Cryptainer file 'x.flightbox' is valid" in result.stderr
 
-        # Head and tail holding different metadata: the payload is still decrypted, with the tail
+        # Head and tail holding different metadata: validation fails, and the payload, decrypted with the tail, is only
+        # written with --allow-errors
         _rewrite_flightbox_head(x_path, cryptainer_metadata=dict(a="forged"))
         result = runner.invoke(cli, base_args + ["cryptainer", "validate", "x.flightbox"])
         assert result.exit_code == 2, result.stderr

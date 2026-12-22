@@ -179,7 +179,7 @@ modules, each block stating why it is sound (tests may use `unsafe`).
   layer.
 - **Inputs.** Direct `ByteBuffer`s and Swift bytes are read in place. Java arrays are copied in windows of at most
   64 KiB into a scratch buffer of the encryptor, wiped before the call returns. A read-only heap `ByteBuffer` is
-  copied into a window array of the wrapper, zero-filled after use.
+  copied whole into an array of the wrapper, zero-filled after use, so that its call stays one chunk call.
 - **Metadata** is given as WA-CBOR bytes, or none, and decoded by the Rust library under the profile's limits.
 - **Concurrency.** Calls on one encryptor must not overlap: an overlapping call gives `WA_STATUS_WRONG_STATE`
   instead of undefined behaviour. A handle must not be released while a call on it runs, which both language layers
@@ -275,7 +275,7 @@ garbage collector or by copy-on-write, and an encryptor that is never closed, wh
 a later creation after collection. Process memory (swap, core dumps) and memory compression are outside the library's
 control, as for every implementation (section 8 of the encryptor specification). Payload chunks given as direct
 buffers or Swift bytes are read in place; chunks copied from Java arrays go through the wiped native scratch buffer,
-and a read-only heap `ByteBuffer` through a window array that is zero-filled after use.
+and a read-only heap `ByteBuffer` through a copy that is zero-filled after use.
 
 The profile, the metadata and every output are public data by the specification: the metadata is in clear in the
 cryptainer, and the library wipes secrets, not these.

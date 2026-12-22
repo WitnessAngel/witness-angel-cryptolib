@@ -44,13 +44,16 @@ public final class CryptainerEncryptor implements AutoCloseable {
      */
     public static final String TEMPORARY_FILE_SUFFIX = "~";
 
-    /** The size of the window arrays through which read-only heap buffers and streams are read. */
+    /** The size of the window arrays through which streams are read. */
     static final int WINDOW_SIZE = 64 * 1024;
 
-    /** Tests only: shown every window array once zero-filled, to check that it was. */
+    /**
+     * Tests only: shown every window array, and every copy of a read-only heap buffer, once zero-filled, to check that
+     * it was.
+     */
     static volatile @Nullable WindowObserver zeroFilledWindowObserver;
 
-    /** Tests only: an observer of the window arrays once zero-filled. */
+    /** Tests only: an observer of the window arrays and of the copies of read-only heap buffers once zero-filled. */
     interface WindowObserver {
         void windowZeroFilled(byte[] window);
     }
@@ -308,8 +311,9 @@ public final class CryptainerEncryptor implements AutoCloseable {
 
     /**
      * Encrypt the remaining bytes of a buffer, whose position then advances to its limit. Direct buffers are read in
-     * place and must not be modified during the call; heap buffers through their array; read-only heap buffers
-     * through window arrays, zero-filled after use.
+     * place and must not be modified during the call; heap buffers through their array; read-only heap buffers,
+     * which give no access to their array, through a copy of their remaining bytes, zero-filled after use. Whatever
+     * the kind of buffer, this is one chunk call, a flightbox file getting at most one chunk from it.
      *
      * @param chunk the buffer whose remaining bytes are encrypted
      * @throws FlightboxException when the encryptor is closed, finished or failed (wrong-state status), or fails
@@ -326,16 +330,13 @@ public final class CryptainerEncryptor implements AutoCloseable {
         } else if (chunk.hasArray()) {
             encryptArrayRange(handle, chunk.array(), chunk.arrayOffset() + position, length);
         } else {
-            ByteBuffer source = chunk.duplicate();
-            byte[] window = new byte[Math.min(length, WINDOW_SIZE)];
+            // One copy and one native call, so that the call is one chunk call whatever its length
+            byte[] copy = new byte[length];
             try {
-                while (source.hasRemaining()) {
-                    int windowLength = Math.min(source.remaining(), window.length);
-                    source.get(window, 0, windowLength);
-                    encryptArrayRange(handle, window, 0, windowLength);
-                }
+                chunk.duplicate().get(copy);
+                encryptArrayRange(handle, copy, 0, length);
             } finally {
-                zeroFill(window);
+                zeroFill(copy);
             }
         }
         // Through Buffer: ByteBuffer.position(int) returning ByteBuffer is not in the Android API of level 24

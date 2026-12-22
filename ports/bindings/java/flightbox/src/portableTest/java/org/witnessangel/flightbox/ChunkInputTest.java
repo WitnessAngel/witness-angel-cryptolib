@@ -18,13 +18,15 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Test;
 
 /**
  * The chunk inputs (tasks 3.4 and 4.7): every form gives the bytes of byte array chunks, buffers' positions advance to
- * their limits, window arrays are zero-filled, and byte array chunks go through a scratch buffer of at most 64 KiB
- * that holds only zeros between calls.
+ * their limits, the copies of read-only buffers and the window arrays of streams are zero-filled, a buffer of any kind
+ * is one chunk call, and byte array chunks go through a scratch buffer of at most 64 KiB that holds only zeros between
+ * calls.
  */
 public class ChunkInputTest {
     private static final long SEED = 4242;
@@ -138,8 +140,50 @@ public class ChunkInputTest {
         }
     }
 
+    /**
+     * One call with a buffer of more than 64 KiB writes one chunk of a flightbox file, whatever the kind of buffer:
+     * the file is the one of the same call with an array (FMT section 11.1, at most one chunk per chunk call).
+     */
     @Test
-    public void readOnlyBufferWindowsAreZeroFilled() throws Exception {
+    public void aBufferOfAnyKindIsOneChunkOfAFlightboxFile() throws Exception {
+        TestEnvironment.assumeTestSupportBuild();
+        byte[] payload = TestData.generatedPayload(PAYLOAD_SIZE);
+        ChunkFeeder[] feeders = {
+            CryptainerEncryptor::encryptChunk,
+            bufferFeeder(ChunkInputTest::directBuffer, PAYLOAD_SIZE),
+            bufferFeeder(ChunkInputTest::heapBuffer, PAYLOAD_SIZE),
+            bufferFeeder(ChunkInputTest::readOnlyBuffer, PAYLOAD_SIZE),
+        };
+        byte @Nullable [] reference = null;
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            for (int feederIndex = 0; feederIndex < feeders.length; feederIndex++) {
+                String label = "feeder " + feederIndex;
+                FlightboxFiles.RecordingOutput output = new FlightboxFiles.RecordingOutput();
+                try (CryptainerEncryptor encryptor = FlightboxTestSupport.createDeterministicFlightboxFile(
+                        profile, null, EncryptorOptions.defaults(), output, SEED,
+                        FlightboxTestSupport.DEFAULT_START_TIME)) {
+                    int eventCount = output.events.size();
+                    feeders[feederIndex].feed(encryptor, payload);
+                    List<String> callEvents = output.events.subList(eventCount, output.events.size());
+                    assertEquals(label + ": " + callEvents, 1, callEvents.size());
+                    assertTrue(label + ": " + callEvents, callEvents.get(0).startsWith("write "));
+                    int chunkCount = FlightboxFiles.split(output.toByteArray()).chunks.size();
+                    assertEquals(label, 1, chunkCount);
+                    encryptor.finalizeCryptainer();
+                }
+                byte[] file = output.toByteArray();
+                FlightboxFiles.split(file);
+                if (reference == null) {
+                    reference = file;
+                } else {
+                    assertArrayEquals(label, reference, file);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void readOnlyBufferCopiesAndStreamWindowsAreZeroFilled() throws Exception {
         List<byte[]> windows = new ArrayList<>();
         List<Boolean> zeroFilled = new ArrayList<>();
         CryptainerEncryptor.zeroFilledWindowObserver = window -> {
@@ -161,7 +205,8 @@ public class ChunkInputTest {
             encryptor.finalizeCryptainer();
         }
         assertEquals(2, windows.size());
-        assertEquals(CryptainerEncryptor.WINDOW_SIZE, windows.get(0).length);
+        // The whole read-only buffer copied at once, then the window of the stream
+        assertEquals(PAYLOAD_SIZE, windows.get(0).length);
         assertEquals(CryptainerEncryptor.WINDOW_SIZE, windows.get(1).length);
         assertEquals("[true, true]", zeroFilled.toString());
     }

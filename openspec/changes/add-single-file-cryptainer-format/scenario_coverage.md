@@ -5,9 +5,10 @@ Date: 2026-12-22, on branch `dev`.
 How this list was made: each `#### Scenario:` of the 7 delta specs under `specs/` (177 scenarios, including the ones
 repeated by MODIFIED requirements) was compared with the body of the tests, looking for assertions which check its
 WHEN and THEN; names alone were not trusted. The test names were checked with `pytest --collect-only` on the six
-test modules below; the suites themselves were not run for this list (task 9.1 runs them). Tests of the
-`2026_flightbox_files` generation (tasks 8.3, 8.4) don't exist yet, so the scenarios needing those fixtures are
-marked "pending 8.3/8.4".
+test modules below; the suites themselves were not run for this list (task 9.1 runs them). The scenarios needing
+the `2026_flightbox_files` generation were first marked "pending 8.3/8.4"; they were updated, with the rows "Suffixes
+of cryptainer fixtures" and "Scenarios of a shared-secret cryptainer", once tasks 8.3 and 8.4 added the generation
+and its tests.
 
 Statuses: **covered**, **partly** (a part of the WHEN/THEN has no assertion, given in the notes), **pending 8.3/8.4**,
 **uncovered**.
@@ -117,21 +118,21 @@ Test modules, abbreviated in the tables:
 
 | Requirement | Scenario | Covering tests | Notes |
 |---|---|---|---|
-| Flightbox file fixtures | Finished flightbox file decrypted | none | **pending 8.3/8.4** |
-| Flightbox file fixtures | Amended flightbox file | none | **pending 8.3/8.4** |
-| Flightbox file fixtures | Unfinished flightbox file | none | **pending 8.3/8.4** |
-| Equivalent two-file and flightbox fixtures | Pair equivalence | none | **pending 8.3/8.4** |
-| Inconsistent and damaged flightbox fixtures | Inconsistent flightbox file decrypted with an error entry | none | **pending 8.3/8.4** |
-| Inconsistent and damaged flightbox fixtures | Flightbox file refused | none | **pending 8.3/8.4** (only the sidecar schema of `expected_rejection` is tested, in `CF::test_cryptainer_sidecar_schema_flightbox_expectations`) |
-| Cryptainer fixtures named by format and generation | Suffixes of cryptainer fixtures | `CF::test_corpus_holds_document_format_pairs_and_invalid_cbor_documents`, `CF::test_corpus_fixture_kinds_from_asset_names` | **partly**: no test checks that generations older than the WA-CBOR change use `.crypt` and later ones `.crypt.json`/`.crypt.cbor` (the corpus does follow the rule today); the `.flightbox` part is pending 8.3/8.4 |
+| Flightbox file fixtures | Finished flightbox file decrypted | `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/0[1-4]_*.flightbox`), `CF::test_corpus_holds_flightbox_files` | covered (each success scenario compares the payload with the plaintext, and `check_flightbox_report_entries` asserts that the report holds no `FLIGHTBOX_FILE_ERROR` entry, the sidecars expecting no finding) |
+| Flightbox file fixtures | Amended flightbox file | `CF::test_amended_flightbox_file_fixture_holds_added_signature`, `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/04_amended_signature_added.flightbox`) | covered (the signature struct added by the amendment is in the cryptainer loaded, absent from the tail; no finding) |
+| Flightbox file fixtures | Unfinished flightbox file | `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/05_unfinished_cut_in_chunk.flightbox`, `06_unfinished_cut_in_tail.flightbox`), `CF::test_flightbox_file_fixtures_load_as_their_sidecars_state` | covered (state `STARTED`, `expected_ciphertext_size`, and the `expected_load_findings` warnings, from the reader and as report entries of the standard loader; decryption refused) |
+| Equivalent two-file and flightbox fixtures | Pair equivalence | `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/02_one_call.flightbox`, `02_one_call.crypt.cbor`), `CF::test_flightbox_file_fixture_pair_converted_by_cli` | covered (equal cryptainers; each asset written in the layout of the other, with `dump_cryptainer_to_filesystem` and with `convert-format`, in a temporary directory, is byte-identical to the committed one; the corpus is unchanged) |
+| Inconsistent and damaged flightbox fixtures | Inconsistent flightbox file decrypted with an error entry | `CF::test_inconsistent_flightbox_file_fixture_decrypted_with_error_entry`, `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/07_inconsistent_tail_metadata.flightbox`, and `08_` to `12_`) | covered (decrypted as the sidecar states, the `FLIGHTBOX_FILE_ERROR` entry of `cryptainer_metadata` first in the report) |
+| Inconsistent and damaged flightbox fixtures | Flightbox file refused | `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/13_` to `15_`), `CF::test_flightbox_file_fixtures_load_as_their_sidecars_state`, `CF::test_cryptainer_sidecar_schema_flightbox_expectations` | covered (loading, with and without the ciphertext, raises `FlightboxFileError` with the `expected_rejection` text) |
+| Cryptainer fixtures named by format and generation | Suffixes of cryptainer fixtures | `CF::test_cryptainer_fixtures_named_by_format_and_generation`, `CF::test_corpus_fixture_kinds_from_asset_names` | covered (`.crypt` in the generations before `2026_cbor_pairs`, i.e. `MIXED_CASE_GENERATIONS`; `.crypt.json` / `.crypt.cbor` from it on, matching `document_format`; `.flightbox` in `2026_flightbox_files`) |
 | Cryptainer fixtures with WA-CBOR key ciphertexts | Coverage of WA-CBOR key ciphertexts | `CF::test_corpus_holds_cbor_key_ciphertexts` | covered |
 | Decryption scenarios of cryptainer fixtures | Sidecar of a finished cryptainer | `CF::test_compatibility_fixture` (sidecar schema), `CF::test_cryptainer_sidecar_schema_flightbox_expectations` | covered |
-| Threshold scenarios of shared-secret cryptainer fixtures | Scenarios of a shared-secret cryptainer | `CF::test_compatibility_fixture`, `CF::test_corpus_holds_cbor_key_ciphertexts` | **partly**: the scenarios present are run, and one `below_threshold` scenario is required in `2026_cbor_key_ciphertexts`, but nothing checks that every shared-secret cryptainer sidecar has both a satisfying and a below-threshold scenario |
+| Threshold scenarios of shared-secret cryptainer fixtures | Scenarios of a shared-secret cryptainer | `CF::test_shared_secret_cryptainer_fixtures_have_threshold_scenarios`, `CF::test_compatibility_fixture` | covered, with one frozen exception: `cryptainers/2026_post_quantum/07_pq_hybrid_offloaded.crypt` has no below-threshold scenario and is listed in the test, frozen fixtures being never altered (its sibling `07_pq_hybrid_shamir_authenticators.crypt` has one); secrets whose unprotected local shards alone reach the threshold (the 1-of-2 secret of `2026_post_quantum/pq_hybrid_cryptainer.crypt`) cannot be below it, so they need no such scenario |
 | Fixtures use the library's own wire formats | Cryptainer fixture loads with the standard loader | `CF::test_compatibility_fixture` (`cryptainers/*`) | covered (`check_cryptainer_fixture` uses `load_cryptainer_from_filesystem`) |
 | Fixtures use the library's own wire formats | CBOR cryptainer fixture loads with the standard loader | `CF::test_compatibility_fixture` (`cryptainers/2026_cbor_pairs/*.crypt.cbor`, `cryptainers/2026_cbor_key_ciphertexts/*.crypt.cbor`) | covered |
 | Fixtures use the library's own wire formats | Keystore pool fixture opens as a pool | `CF::test_compatibility_fixture` (`keystores/*`) | covered |
-| Fixtures use the library's own wire formats | Flightbox file fixture loads with the standard loader | none | **pending 8.3/8.4** |
-| Cryptainer generations stay decryptable | Cryptainer passes validation | `CF::test_compatibility_fixture` (`cryptainers/*`) | covered for the existing generations; the restriction to finished fixtures without expected rejection or load error is pending 8.4 |
+| Fixtures use the library's own wire formats | Flightbox file fixture loads with the standard loader | `CF::test_compatibility_fixture` (`cryptainers/2026_flightbox_files/*.flightbox`), `CF::test_flightbox_file_fixtures_load_as_their_sidecars_state` | covered (`load_cryptainer_from_filesystem`, without conversion; no payload file exists) |
+| Cryptainer generations stay decryptable | Cryptainer passes validation | `CF::test_compatibility_fixture` (`cryptainers/*`), `CF::test_cryptainer_validation_restricted_to_finished_fixtures_loaded_without_error` | covered (validation only for finished fixtures without `expected_rejection` nor `ERROR` finding; the second test checks which fixtures this selects) |
 | Cryptainer generations stay decryptable | Successful decryption scenario | `CF::test_compatibility_fixture` (`cryptainers/*`) | covered |
 | Cryptainer generations stay decryptable | Below-threshold scenario | `CF::test_compatibility_fixture` (Shamir cryptainers) | covered |
 | Cryptainer generations stay decryptable | Cryptainer metadata preserved | `CF::test_compatibility_fixture` (`cryptainers/*`) | covered |
@@ -245,11 +246,11 @@ Test modules, abbreviated in the tables:
 | cbor-document-format | 7 | 6 | 1 | 0 | 0 |
 | cli-format-conversion | 50 | 48 | 2 | 0 | 0 |
 | cli-overwrite-protection | 15 | 15 | 0 | 0 | 0 |
-| compatibility-fixtures | 19 | 10 | 2 | 7 | 0 |
+| compatibility-fixtures | 19 | 19 | 0 | 0 | 0 |
 | cryptainer-file-naming | 26 | 26 | 0 | 0 | 0 |
 | flightbox-file-format | 50 | 50 | 0 | 0 | 0 |
 | key-ciphertext-format | 10 | 10 | 0 | 0 | 0 |
-| **Total** | **177** | **165** | **5** | **7** | **0** |
+| **Total** | **177** | **174** | **3** | **0** | **0** |
 
 Partly covered:
 
@@ -262,13 +263,8 @@ Partly covered:
   commands report flightbox findings", which says the command "SHALL still write the payload") or the code must change.
 - cli-format-conversion / Display format of a listing: the `--help` texts of `cryptainer list` (display format) and
   `encrypt` (file format) are not checked.
-- compatibility-fixtures / Suffixes of cryptainer fixtures: no corpus-wide check of the suffix by generation; the
-  `.flightbox` part is pending 8.3/8.4.
-- compatibility-fixtures / Scenarios of a shared-secret cryptainer: no check that every shared-secret cryptainer
-  sidecar lists both a satisfying and a below-threshold scenario.
 
-Pending 8.3/8.4 (no `2026_flightbox_files` generation yet): Finished flightbox file decrypted, Amended flightbox file,
-Unfinished flightbox file, Pair equivalence, Inconsistent flightbox file decrypted with an error entry, Flightbox file
-refused, Flightbox file fixture loads with the standard loader.
+Pending 8.3/8.4: none, the `2026_flightbox_files` generation and its tests covering the seven scenarios formerly
+pending.
 
 Uncovered: none.

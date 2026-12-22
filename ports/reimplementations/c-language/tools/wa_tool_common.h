@@ -33,8 +33,13 @@ FILE *wa_tool_open_input_file(const char *path);
 /* Read a whole file ("-" for stdin) into a malloc()'d buffer (at least 1 byte); NULL on failure */
 uint8_t *wa_tool_read_file(const char *path, size_t *length_out);
 
-/* 1 if a file (or directory) exists at `path`, readable or not */
+/* 1 if a file (or directory) exists at `path`, readable or not; a symbolic link is followed, a dangling one being no
+ * file */
 int wa_tool_file_exists(const char *path);
+
+/* 1 if `path` names a directory entry of any kind, readable or not: a symbolic link, even a dangling one, is not
+ * followed (lstat() on POSIX systems; on Windows GetFileAttributesW(), which does not follow reparse points) */
+int wa_tool_path_is_taken(const char *path);
 
 /* 1 if both paths exist and are the same file (whatever their spelling, links included) */
 int wa_tool_files_are_same(const char *path_a, const char *path_b);

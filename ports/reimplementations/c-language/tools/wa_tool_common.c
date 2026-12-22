@@ -207,6 +207,19 @@ int wa_tool_file_exists(const char *path)
 #endif
 }
 
+int wa_tool_path_is_taken(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t *wide_path = wa_tool_convert_path_to_wide(path);
+    int is_taken = wide_path != NULL && GetFileAttributesW(wide_path) != INVALID_FILE_ATTRIBUTES;
+    free(wide_path);
+    return is_taken;
+#else
+    struct stat entry_status;
+    return lstat(path, &entry_status) == 0;
+#endif
+}
+
 int wa_tool_files_are_same(const char *path_a, const char *path_b)
 {
 #if defined(_WIN32)

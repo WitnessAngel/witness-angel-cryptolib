@@ -687,9 +687,13 @@ int main(int argument_count, char **arguments)
         goto cleanup;
     }
     if (!parsed.is_forced) {
-        const char *existing_path = wa_tool_file_exists(cryptainer_path) ? cryptainer_path
-                                    : wa_tool_file_exists(payload_path) ? payload_path
-                                                                        : NULL;
+        /* A flightbox output exists as a directory entry: a symbolic link there, even a dangling one, is refused now
+         * rather than at the exclusive creation or at the rename without replacement. A cryptainer output exists as
+         * the target of a link. */
+        int (*output_exists)(const char *) = parsed.is_flightbox_file ? wa_tool_path_is_taken : wa_tool_file_exists;
+        const char *existing_path = output_exists(cryptainer_path) ? cryptainer_path
+                                    : output_exists(payload_path)  ? payload_path
+                                                                   : NULL;
         if (existing_path != NULL) {
             fprintf(stderr, "Error: %s already exists (use --force to overwrite it)\n", existing_path);
             goto cleanup;

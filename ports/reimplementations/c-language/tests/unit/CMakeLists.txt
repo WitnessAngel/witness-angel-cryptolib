@@ -117,12 +117,17 @@ if(TARGET wa_host_platform_hooks)
     # The rollback of the commit of the CLI outputs, the CLI source being compiled into the test
     wa_add_unit_test(test_wa_encrypt_file_cli_commit)
     target_link_libraries(test_wa_encrypt_file_cli_commit PRIVATE wa_host_platform_hooks wa_tool_common)
+    # Existing outputs refused without --force, a flightbox output being any directory entry, the CLI source
+    # being compiled into the test
+    wa_add_unit_test(test_wa_encrypt_file_cli_existing_outputs)
+    target_link_libraries(test_wa_encrypt_file_cli_existing_outputs PRIVATE wa_host_platform_hooks wa_tool_common)
     # Unicode normalization of the names created by the tools
     wa_add_unit_test(test_wa_tool_nfc_names)
     target_link_libraries(test_wa_tool_nfc_names PRIVATE wa_tool_common)
     if(NOT WIN32)
         target_compile_definitions(test_wa_host_platform_hooks PRIVATE _POSIX_C_SOURCE=200809L)
         target_compile_definitions(test_wa_encrypt_file_cli_commit PRIVATE _POSIX_C_SOURCE=200809L)
+        target_compile_definitions(test_wa_encrypt_file_cli_existing_outputs PRIVATE _POSIX_C_SOURCE=200809L)
     endif()
 endif()
 

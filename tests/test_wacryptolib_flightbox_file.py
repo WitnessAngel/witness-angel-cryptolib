@@ -827,6 +827,8 @@ def test_one_call_write_without_overwriting(tmp_path):
 
 @pytest.mark.parametrize("os_name", ["nt", "posix", "posix_without_hard_links"])
 def test_rename_without_replacing(tmp_path, os_name):
+    if os_name == "nt" and os.name != "nt":
+        pytest.skip("os.rename() refuses an existing target on Windows only")
     source, target = tmp_path / "source", tmp_path / "target"
     with mock.patch.object(_flightbox_file.os, "name", os_name.split("_")[0]), mock.patch.object(
         _flightbox_file.os, "link", side_effect=PermissionError("no hard links") if "without" in os_name else os.link

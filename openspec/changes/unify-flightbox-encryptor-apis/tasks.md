@@ -53,12 +53,13 @@
 
 ## 5. Go library
 
-- [ ] 5.1 Replace `NewEncryptor` with `NewInlineEncryptor(profile, metadata, options)` and `NewOffloadedEncryptor(profile, metadata, payloadWriter, options)`. Remove `EncryptorOptions.Metadata` and `PayloadSink`, rename `Format` to `DocumentFormat`, and rename `Finalize` to `FinalizeCryptainer`. Rename `Limits`, `DefaultLimits` and `NewLimits` to `EncryptorLimits`, `DefaultEncryptorLimits` and `NewEncryptorLimits`. Update `cmd/`, the tests and the fuzz targets. Verified by `build_and_test_go.sh` (tests, race detector, `go vet`, `govulncheck`) passing, and the interop suite against the Go host tools.
+- [x] 5.1 Replace `NewEncryptor` with `NewInlineEncryptor(profile, metadata, options)` and `NewOffloadedEncryptor(profile, metadata, payloadWriter, options)`. Remove `EncryptorOptions.Metadata` and `PayloadSink`, rename `Format` to `DocumentFormat`, and rename `Finalize` to `FinalizeCryptainer`. Rename `Limits`, `DefaultLimits` and `NewLimits` to `EncryptorLimits`, `DefaultEncryptorLimits` and `NewEncryptorLimits`. Update `cmd/`, the tests and the fuzz targets. Verified by `build_and_test_go.sh` (tests, race detector, `go vet`, `govulncheck`) passing, and the interop suite against the Go host tools.
   - _Note (2026-12-20): open on `govulncheck` alone._
     - Run in WSL (`build_and_test_go.sh`, `WA_FUZZ_SECONDS=10`): passed gofmt, vet, go mod verify, the tests, the race detector, the 386 tests, the fuzz smoke runs and the cross-builds.
     - The interop suite against the Go host tools passed: 616 passed, 32 skipped.
     - `govulncheck` v1.10.0 fails the script on GO-2026-7038, a flaw in `encoding/json` of the Go 1.27.4 standard library, fixed in go1.27.5. It is reached through `internal/testsupport/test_vectors.go`, which this change does not touch.
     - Missing: a passing run with Go 1.27.5 or later.
+  - _2026-12-22: `build_and_test_go.sh` passes in WSL (Ubuntu 24.04) with Go 1.27.5 (`WA_FUZZ_SECONDS=10`), on dev after the merge of every branch: gofmt, vet, the dependency allowlist, go mod verify, the retired API names check (5 files, 0 retired names), the tests, the race detector, the 386 tests (100 identical 386/amd64 cryptainers), the runtimesecret variant, the fuzz smoke runs, the cross-builds, and `govulncheck` v1.10.0: "No vulnerabilities found". The two qemu-user steps were skipped, qemu not being installed, as in the earlier runs. The CI matrix asks for `1.27.x`, which now resolves to 1.27.5 or later._
 - [x] 5.2 Add the getters, constants and one-call helper:
   - `(*Encryptor).DocumentFormat()` and `IsOffloaded()`;
   - `(*FinishedCryptainer).DocumentFormat()` (replacing `Format()`) and `CryptainerSuffix()`;

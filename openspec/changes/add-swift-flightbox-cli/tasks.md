@@ -13,8 +13,9 @@
 
 ## 3. Shared checks
 
-- [ ] 3.1 Make the parity tests of the interop suite leave out the builds without `encrypt-cryptainer`, and name Swift in the docstrings and in the "not found" message. Verified by a test marked `without_builds`, and by a run with the Swift and Rust builds and another build, where parity is not skipped.
+- [x] 3.1 Make the parity tests of the interop suite leave out the builds without `encrypt-cryptainer`, and name Swift in the docstrings and in the "not found" message. Verified by a test marked `without_builds`, and by a run with the Swift and Rust builds and another build, where parity is not skipped.
   - _2026-12-20, macOS 27.3 (arm64), Xcode 27.3: done except the run with a third build, CMake, Go and a JDK being absent. The marked test passes, and the parity tests are not skipped with the Swift build, the Rust build and a stand-in (the Rust tools reporting another name): 24 passed, 2 skipped for the Swift build alone. Left: the same with a C, Go or Java build._
+  - _2026-12-22, Linux (WSL Ubuntu 24.04), on dev: run with the Swift tools, the Rust tools (debug) and the Go host tools (Go 1.27.5): `test_flightbox_file_interop.py` and the support module give 231 passed, 7 skipped (5 for the Swift build, which has no `encrypt-cryptainer` driver subcommand, 2 for batch files run on Windows only); the 180 parity cases are run, not skipped, the Swift build being left out._
 - [x] 3.2 Run the interop suite on the Swift build. Verified by every output file and rejection test passing, the only skipped ones being those needing another subcommand, Windows or the C tool.
   - _2026-12-20, macOS 27.3 (arm64), Xcode 27.3: 252 passed, 396 skipped, for another driver subcommand, parity, Windows or the C tool._
 - [x] 3.3 Parametrize the tool checks of `test_binding_outputs_decryption.py` by tool (design D5). Verified by wacryptolib decrypting the outputs of the Swift tool in both formats, offloaded and bundled, with metadata.

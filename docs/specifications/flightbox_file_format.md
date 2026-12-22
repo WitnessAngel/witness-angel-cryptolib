@@ -348,7 +348,9 @@ no encryptor. No ciphertext is accepted before the creation has returned.
 The library requests a commit exactly twice: at the end of the creation, after the label and the head, and at the end
 of the finalization, after the tail. A failed commit is a failed write. A destination MAY commit more often on its
 own, which does not change the bytes. A destination without a meaningful commit (a RAM-backed test, flash written
-through) gives a commit operation which does nothing, explicitly.
+through) gives a commit operation which does nothing, explicitly. A library MAY provide such a commit itself for an
+in-memory destination, which can never be a file (the Rust library's `Vec<u8>`): the risk of a file left uncommitted
+does not arise there.
 
 **Chunks.** Each call encrypting a payload chunk writes at most one chunk, holding all the ciphertext this call
 produces; the finalization writes at most one chunk too, before the tail. A call which produces no ciphertext writes
@@ -440,7 +442,8 @@ hard links, such as FAT and exFAT), it checks that `<final>` does not exist, the
 race. The Java binding, which reaches none of these calls, uses `Files.createLink()` then a deletion, its file helper
 using `Files.move()` without replacement on Windows instead (a `MoveFileExW()` without write-through), and checks then
 renames where hard links are refused (application directories of Android 10 and later) or `java.nio.file` is missing
-(Android 7); the Java host tool uses `Files.createLink()` then a deletion on every system, Windows included.
+(Android 7, where it does not commit the directory either, a directory not being openable there: the rename may then
+not survive a power loss, the complete file staying under its `~` name); the Java host tool uses `Files.createLink()` then a deletion on every system, Windows included.
 
 A host tool behaves as a file helper, `<final>` and `<final>~` both counting as existing outputs, unless it is given
 `--force`. It then deletes a leftover `<final>~` (a symbolic link is removed, not followed), creates `<final>~`

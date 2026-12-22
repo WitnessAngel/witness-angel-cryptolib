@@ -334,13 +334,14 @@ itself.
 creation (`create_flightbox_file` in the casing of each language). It takes the same device profile, metadata and
 options as the other two, and a committing destination instead of a payload sink. It MUST, in this order:
 
-1. run every check of the offloaded creation (profile, metadata, options), plus those of this section (document
-   format, document sizes);
+1. run every check of the offloaded creation (profile, metadata, options), plus the document format check of this
+   section;
 2. draw its randomness and build the `STARTED` cryptainer exactly as an offloaded WA-CBOR encryptor does, in the same
    order of random draws (section 6.8 of the encryptor specification), with no extra draw;
-3. write the label and the head to the destination, then request a commit.
+3. check the document sizes below, which depend on the wrapped keys drawn at step 2;
+4. write the label and the head to the destination, then request a commit.
 
-A creation which fails at step 1 or 2 writes nothing; one which fails at step 3 (a failed write or commit) returns
+A creation which fails at step 1, 2 or 3 writes nothing; one which fails at step 4 (a failed write or commit) returns
 no encryptor. No ciphertext is accepted before the creation has returned.
 
 **Committing destination.** The destination has two operations: write bytes, and commit them to the storage device.

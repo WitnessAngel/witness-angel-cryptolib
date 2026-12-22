@@ -25,7 +25,7 @@
 
   Verify that `grep -n "Only CPython\|only CPython"` finds no line about flightbox files, and that the table has a cell for every covered implementation.
 - [x] 1.4 In `docs/flightbox_specifications/flightbox_cli_specification.md`, specify `--format flightbox` in sections 3.1 to 3.8, following D8 and D9: synopsis and usage lines, the `.flightbox` suffix stripped by the basename normalization, output names, order of operations with lazy creation, existing final and `~` files, `--force` without `.tmp-NNN` and `.old-NNN`, messages, stdout. Also specify `--output-flightbox` in section 4.5, the new tests in section 6, and the Swift tool in section 1.1 if `add-swift-flightbox-cli` has not added it. Verify that every message quoted in the C, Rust and Swift scenarios of this change is quoted in the document.
-- [ ] 1.5 Have the maintainer review the four documents of group 1. Apply the corrections to the documents and to the delta specs, so that they agree. Verify with `openspec validate generalize-flightbox-file-format --strict`, and with the review date recorded in design.md (D12). No task of groups 2 to 9 starts before this one is done.
+- [ ] 1.5 Have the maintainer review the three documents of group 1 (design D12). Apply the corrections to the documents and to the delta specs, so that they agree. Verify with `openspec validate generalize-flightbox-file-format --strict`, and with the review date recorded in design.md (D12). No task of groups 2 to 9 starts before this one is done.
 
 ## 2. Rust library writer
 

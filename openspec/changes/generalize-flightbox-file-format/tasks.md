@@ -3,7 +3,8 @@
 ## 0. Prerequisites
 
 - [ ] 0.1 Check that `add-single-file-cryptainer-format` is archived, or at least that its format specification and its `flightbox-file-format` delta are final, and that the maintainer has confirmed the label tag (its task 8.1): the ports will write files carrying it. Verify with `openspec list` and the line recorded in its design.md (D2), and note the result in design.md (Context).
-- [ ] 0.2 Before group 2, check that `unify-flightbox-encryptor-apis`, `add-java-swift-flightbox-bindings` and `add-swift-flightbox-cli` are applied. Record in design.md the names this change extends: the creation calls, `finalize_cryptainer`, the getters, `encryptToFiles` and its offloaded selector (D13), the basename helpers. Verify that each recorded name is found in its tree with grep.
+- [x] 0.2 Before group 2, check that `unify-flightbox-encryptor-apis`, `add-java-swift-flightbox-bindings` and `add-swift-flightbox-cli` are applied. Record in design.md the names this change extends: the creation calls, `finalize_cryptainer`, the getters, `encryptToFiles` and its offloaded selector (D13), the basename helpers. Verify that each recorded name is found in its tree with grep.
+  - _2026-12-22, on dev after the merge of every branch (FUSION): the three changes are applied, not archived; the names are recorded in design.md (Context, "Names extended"), each found with grep in `ports/`._
 
 ## 1. Common specifications in docs/ (before any port code)
 

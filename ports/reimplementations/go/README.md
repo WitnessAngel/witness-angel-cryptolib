@@ -106,7 +106,8 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.CryptainerSuffix()
 - The library uses file names as given, with no Unicode tables. A host should pass basenames in Unicode NFC (CLI
   specification section 2.5), as the encrypt-file tool does.
 - `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again;
-  `finished.DocumentFormat()` and `finished.CryptainerSuffix()` (".crypt.json" or ".crypt.cbor") give its format.
+  `finished.DocumentFormat()` and `finished.CryptainerSuffix()` (".crypt.json" or ".crypt.cbor", or ".flightbox"
+  for a flightbox file) give its format.
 - An `Encryptor` is used by one goroutine at a time; a `DeviceProfile` is immutable and shared by any number of
   encryptors.
 - After a failed call, or after `FinalizeCryptainer` or `Close`, every call returns `ErrWrongState` and writes

@@ -67,6 +67,8 @@ The label follows RFC 9277 section 2.3: tag 55800 around a 4-byte tag around the
 
 The tag is requested from IANA before the fixtures are generated, since fixtures are frozen and hold the label. A tag spelling the product name is an alternative (P2); with the media type `application/vnd.witnessangel.flightbox`, it would be registered at the same time.
 
+2026-12-22, maintainer's decision (task 8.1): the IANA request is set aside for now, and the fixtures are generated without it, with the tag `0x57414353` above, which the committed fixtures make final. The tag stays unregistered, in a first come, first served range, until the request is sent.
+
 ### D3. Late fields and equality of documents
 
 The late fields are defined by their path in the cryptainer structure, not by their name anywhere in the tree, since `cryptainer_metadata` is free-form and may hold any key:
@@ -236,7 +238,7 @@ All these choices are decided (P1 on 2026-12-11, P2, P3, P8 and P9 on 2026-12-13
 - [Anyone who can write to the file can append an amendment.] → The check only lets it add signature structs. A forged one fails signature verification, which reports a `SIGNATURE_ERROR` as today.
 - [Another reader may skip the check, or use the head.] → The check and the "last complete document" rule are normative, with test vectors for each failure.
 - [Files with small chunks are slow to scan: 10 GiB in 4 KiB chunks is 2.6 million headers.] → One seek each, no ciphertext read. A footer which locates the last document would be a new layout (P11).
-- [Storages shared with wacryptolib 0.12 or older: these versions do not list `.flightbox` files.] → Stated in the CHANGELOG. `convert-format` unpacks a file for an older reader.
+- [Storages shared with wacryptolib 0.12 or older: these versions do not list `.flightbox` files.] → Stated in the CHANGELOG. Unpacking does not help an older reader: released versions cannot decrypt any cryptainer written by the current version, whose `payload_signatures` field was renamed before this change (checked with 0.11 and 0.12 on 2026-12-22, task 9.3); they list such a storage without error and ignore its flightbox files.
 - [A leftover `x.flightbox~` blocks `flightbox encrypt` of the same basename.] → Intended: this file is a recording which can be recovered. `--force` overwrites it.
 - [The rename at finalization is not made durable by a directory `fsync()`.] → After a power cut, the file may reappear under its temporary name. It then loads as a `FINISHED` cryptainer, since the state comes from the content.
 - [The tag could be registered by someone else before us.] → Request it before generating the fixtures. Until a release writes the format, changing the tag is a constant and a new fixture generation.
@@ -256,7 +258,7 @@ Ordering with the open changes: if `move-bindings-and-reimplementations-to-ports
 
 State checked on 2026-12-17 (task 0.3): `move-bindings-and-reimplementations-to-ports` is applied and archived; it moved no file under `docs/`, so the paths of tasks 1.3 and 4.1 are unchanged. `unify-flightbox-encryptor-apis` is not applied (no `finalize_cryptainer()` in `src/`), so this change makes `finalize()` end a flightbox file, and that change adds `finalize_cryptainer()` to the flightbox file output.
 
-Rollback: stop writing the format. Files already written are unpacked with `convert-format` into the two-file layout, which every version since 0.12 reads.
+Rollback: stop writing the format. Files already written are unpacked with `convert-format` into the two-file layout, which the current version reads without this change (the released versions don't, see the risk above).
 
 ## Open Questions
 

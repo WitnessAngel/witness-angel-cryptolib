@@ -134,7 +134,7 @@ Development
     on failure" rules of the command apply
   - New `write_flightbox_file_to_stream()` and `copy_flightbox_file_ciphertext()` functions, writing a flightbox file
     into an open stream, and copying the ciphertext of a flightbox file into one
-  - Tools built on older versions don't list `.flightbox` files, and can't read them (unpack them for these tools)
+  - Tools built on older versions don't list `.flightbox` files, and can't read them
 * Flightbox files are written by every flightbox port but MicroPython (OpenSpec change
   `generalize-flightbox-file-format`, section 11 of `docs/specifications/flightbox_file_format.md`): an encryptor
   created for a flightbox file writes the label and the head, then commits its destination, at creation; at most one
@@ -204,9 +204,9 @@ Development
     `CRYPTAINER_JSON_SUFFIX`, `CRYPTAINER_CBOR_SUFFIX` and `CRYPTAINER_SUFFIXES` constants, and the
     `get_cryptainer_suffix()`, `split_cryptainer_suffix()` and `get_cryptainer_file_format_from_filename()` helpers
   - Low-level functions given an explicit cryptainer path keep writing to that exact path, in the format its suffix implies
-  - Tools built on older versions only list `*.crypt` files, so they don't see the new cryptainers; to downgrade,
-    rename each Extended JSON cryptainer `x.crypt.json` to `x.crypt`, and its offloaded payload `x.crypt.json.payload`
-    to `x.crypt.payload` (WA-CBOR cryptainers must first be converted with `flightbox convert-format`)
+  - Tools built on older versions only list `*.crypt` files, so they don't see the new cryptainers; renaming them
+    doesn't allow a downgrade, since released versions (0.11 on PyPI, and the 0.12 tag) can't decrypt any cryptainer
+    written by this version, whose `payload_signatures` field was renamed `payload_ciphertext_signatures`
   - Creating a cryptainer whose basename already exists in the other format (or as a legacy `.crypt`) logs a warning
     and proceeds
 * The recognized extensions `.crypt`, `.json`, `.cbor`, and the suffixes `.crypt.json` and `.crypt.cbor`, are matched

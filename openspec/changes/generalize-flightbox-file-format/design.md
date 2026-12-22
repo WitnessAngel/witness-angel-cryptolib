@@ -221,7 +221,7 @@ Task group 1 edits the shared documents, and no port task starts before it is do
 
 `ports/bindings/README.md` and `ports/README.md` follow once the API exists.
 
-Group 1 was written on 2026-12-21 (tasks 1.1 to 1.4). The maintainer review of task 1.5 is pending; its date goes here.
+Group 1 was written on 2026-12-21 (tasks 1.1 to 1.4). The maintainer reviewed it on 2026-12-22 (task 1.5), after groups 2 to 9, together with the comparison with the implementations of task 10.3 (`review_10_3_deviations.md`): each deviation was fixed in the code or written into the documents, as the maintainer decided.
 
 ### D13. Helper signature
 

@@ -26,7 +26,8 @@
 
   Verify that `grep -n "Only CPython\|only CPython"` finds no line about flightbox files, and that the table has a cell for every covered implementation.
 - [x] 1.4 In `docs/flightbox_specifications/flightbox_cli_specification.md`, specify `--format flightbox` in sections 3.1 to 3.8, following D8 and D9: synopsis and usage lines, the `.flightbox` suffix stripped by the basename normalization, output names, order of operations with lazy creation, existing final and `~` files, `--force` without `.tmp-NNN` and `.old-NNN`, messages, stdout. Also specify `--output-flightbox` in section 4.5, the new tests in section 6, and the Swift tool in section 1.1 if `add-swift-flightbox-cli` has not added it. Verify that every message quoted in the C, Rust and Swift scenarios of this change is quoted in the document.
-- [ ] 1.5 Have the maintainer review the three documents of group 1 (design D12). Apply the corrections to the documents and to the delta specs, so that they agree. Verify with `openspec validate generalize-flightbox-file-format --strict`, and with the review date recorded in design.md (D12). No task of groups 2 to 9 starts before this one is done.
+- [x] 1.5 Have the maintainer review the three documents of group 1 (design D12). Apply the corrections to the documents and to the delta specs, so that they agree. Verify with `openspec validate generalize-flightbox-file-format --strict`, and with the review date recorded in design.md (D12). No task of groups 2 to 9 starts before this one is done.
+  - _2026-12-22: reviewed by the maintainer after the implementation rather than before it, together with 10.3; the corrections are in the documents and the deltas, `openspec validate generalize-flightbox-file-format --strict` passes, and the date is in design.md (D12)._
 
 ## 2. Rust library writer
 
@@ -94,7 +95,8 @@
 
 - [x] 10.1 Update `ports/README.md` and `ports/bindings/README.md`: the flightbox layout of every port, and the output convention with its commit points. Verify that the bindings README names the commit points of TypeScript, Java and Swift, and promises no API that does not exist.
 - [x] 10.2 Add the CHANGELOG entry. Verify that it names the new calls of each language, the CLI options and the interop checks.
-- [ ] 10.3 Compare the documents of group 1 with the implementations: each deviation found during groups 2 to 9 is either fixed in the code, or written into the documents with the maintainer's agreement. Verify with the diff of `docs/` since the review of 1.5, reviewed by the maintainer.
+- [x] 10.3 Compare the documents of group 1 with the implementations: each deviation found during groups 2 to 9 is either fixed in the code, or written into the documents with the maintainer's agreement. Verify with the diff of `docs/` since the review of 1.5, reviewed by the maintainer.
+  - _2026-12-22: `review_10_3_deviations.md` lists the 11 deviations, 6 out-of-date statements and 4 amendments found, each with the maintainer's decision: fixed in the code (D1, D2, D4, D6 in C, D7, D9) or written into the documents (D3, D5, D6, D8, D10, D11, S1 to S6), and P1 to P4 agreed._
 - [x] 10.4 Run every tox environment of the ports (`rust_flightbox`, `go_flightbox`, `typescript_flightbox`, `java_flightbox`, `swift_flightbox`; `c_flightbox` in CI), the main Python suite, and the interop suite against every build. Verify that all pass, and list in the pull request description those that could not run on this machine.
 - [x] 10.5 Run `openspec validate generalize-flightbox-file-format --strict`, and list each scenario of the deltas with the test that covers it. Verify that the list is in the pull request description, and that no scenario lacks a test.
 

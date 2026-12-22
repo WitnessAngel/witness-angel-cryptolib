@@ -703,7 +703,7 @@ def test_document_format_detection():
     assert detect_document_format(cbor_bytes) == DocumentFormat.CBOR
     assert detect_document_format(b"\x80") == DocumentFormat.CBOR
     assert detect_document_format(b"\xd9\xd9\xf7\xa0") == DocumentFormat.CBOR  # Self-described CBOR prefix
-    for undetectable in [b"", b"   ", b"\x01", b"\xc0", b"\xd9\x01\x02", b"abc", b"\xef\xbb\xbf"]:
+    for undetectable in [b"", b"   ", b"\x01", b"\xc0", b"\xd9\x01\x02", b"abc", b"\xef\xbb\xbf", b"\xef\xbb\xbf \r\n\tx{}"]:
         with pytest.raises(DocumentFormatError, match="couldn't be detected"):
             detect_document_format(undetectable)
 

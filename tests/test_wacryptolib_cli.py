@@ -221,6 +221,12 @@ def test_cli_format_option_is_long_only(tmp_path):
     assert result.exit_code == 0, result.stderr
     assert load_from_json_str(result.stdout) == []
 
+    # The --help of each command tells a display format from a file format
+    result = runner.invoke(cli, ["cryptainer", "list", "--help"], catch_exceptions=False)
+    assert "--format [plain|json] Display format of the output" in " ".join(result.stdout.split())
+    result = runner.invoke(cli, ["encrypt", "--help"], catch_exceptions=False)
+    assert "--format [json|cbor|flightbox] File format of the cryptainer" in " ".join(result.stdout.split())
+
 
 def test_ensure_paths_not_existing(tmp_path):
     existing_file = tmp_path / "existing.txt"
@@ -2161,6 +2167,11 @@ def test_cli_cryptoconf_readers_accept_both_file_formats(tmp_path):
         result = runner.invoke(cli, ["cryptoconf", "summarize", "-"], input=cryptoconf_bytes, catch_exceptions=False)
         assert result.exit_code == 0, result.stderr
         assert "AES_CBC" in result.stdout
+
+    # On STDIN, a document starting with neither Extended JSON nor WA-CBOR, after a BOM and JSON whitespace, is refused
+    result = runner.invoke(cli, ["cryptoconf", "validate", "-"], input=b"\xef\xbb\xbf \r\n\tx{}")
+    assert result.exit_code == 2, result.stderr
+    assert "Format of document couldn't be detected from its content" in result.stderr
 
     data_file = tmp_path / "data.txt"
     data_file.write_bytes(b"some data")

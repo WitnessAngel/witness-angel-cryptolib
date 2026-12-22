@@ -1,11 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Swift file encryption tool
-The Swift layer SHALL come with a host command-line tool named `wa_flightbox_encrypt_file_cli`, running on macOS and Linux, which encrypts a file into a cryptainer through the public API of the Swift layer, with the randomness and the clock of the operating system. It SHALL have the options, defaults, help text, output lines, error messages and exit statuses of the Rust tool of the same name in a build with both document formats: status 0 on success and for `--help`, 1 for a failure, 2 for a usage error.
+The Swift layer SHALL come with a host command-line tool named `wa_flightbox_encrypt_file_cli`, running on macOS and Linux, which encrypts a file into a cryptainer through the public API of the Swift layer, with the randomness and the clock of the operating system.
 
 #### Scenario: Encrypt a file from the command line
 - **WHEN** the tool is run with a device profile exported from the compatibility corpus, a WA-CBOR metadata file and a payload file, once per document format, offloaded and with `--bundle`
 - **THEN** it exits with status 0 and prints the path of the cryptainer file, then that of the payload file when offloaded, and wacryptolib decrypts each result to the payload, with its metadata
+
+### Requirement: Swift tool command line like the Rust tool
+The Swift tool SHALL have the options, defaults, help text, output lines, error messages and exit statuses of the Rust tool of the same name in a build with both document formats: status 0 on success and for `--help`, 1 for a failure, 2 for a usage error.
 
 #### Scenario: Same help and usage errors as the Rust tool
 - **WHEN** the Swift and Rust tools are run with `--help`, then with an unknown option, an option without its value, an unknown format, an invalid chunk size, a second input file, no profile, and stdin used twice
@@ -26,16 +29,19 @@ The Swift tool SHALL report a refused input on one line of its standard error, w
 - **WHEN** the tool is run with metadata nested over 64 levels, then over 65 levels
 - **THEN** the first is reported as a failed cryptainer creation and the second as invalid metadata, both with the nesting-too-deep status, and no file is created
 
-### Requirement: Swift tool output files
-The Swift tool SHALL name its outputs like the other tools: a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` of the basename, in any letter case, is replaced by the lowercase suffix of the format, and the payload file is named after the cryptainer file with `.payload` appended. It SHALL:
-- refuse existing output files, the payload file included when the cryptainer is inline, unless `--force` is given;
-- refuse an output file that is one of its input files, whatever the path or link used, even with `--force`;
-- create no output file before the profile, the metadata and the options are accepted;
-- complete the payload file, written to the storage device, before the cryptainer file is created.
+### Requirement: Swift tool output file names
+The Swift tool SHALL name its outputs like the other tools: a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` of the basename, in any letter case, is replaced by the lowercase suffix of the format, and the payload file is named after the cryptainer file with `.payload` appended.
 
 #### Scenario: Typed suffix normalized
 - **WHEN** the tool is run with the output basename `Clip.CRYPT` and the WA-CBOR format
 - **THEN** it writes `Clip.crypt.cbor`
+
+### Requirement: Swift tool output files
+The Swift tool SHALL:
+- refuse existing output files, the payload file included when the cryptainer is inline, unless `--force` is given;
+- refuse an output file that is one of its input files, whatever the path or link used, even with `--force`;
+- create no output file before the profile, the metadata and the options are accepted;
+- complete the payload file, written to the storage device, before the cryptainer file is created.
 
 #### Scenario: Existing output refused
 - **WHEN** an output file already exists and the tool is run without `--force`

@@ -34,6 +34,7 @@
 
 - [x] 5.1 Document the tool in `ports/bindings/swift/README.md`: building, an example run, its place as a development tool. Verified by running the commands as written.
 - [x] 5.2 Update `ports/bindings/README.md` and the `CHANGELOG`. Verified by review against the final behaviour.
-- [ ] 5.3 Run `openspec validate add-swift-flightbox-cli --strict`. Verified by it passing.
+- [x] 5.3 Run `openspec validate add-swift-flightbox-cli --strict`. Verified by it passing.
   - _Not run: `openspec` is not installed on this Mac. The structure of the deltas was checked by a script (requirements with SHALL and scenarios with WHEN and THEN)._
+  - _2026-12-22, openspec 2.3.0 on Windows: the strict run failed on two requirements longer than 500 characters. "Swift file encryption tool" is split, its command-line parity with the Rust tool becoming "Swift tool command line like the Rust tool", and "Swift tool output files" loses its naming rule to "Swift tool output file names"; no wording changed. The strict run then passes._
 - [x] 5.4 Record in `unify-flightbox-encryptor-apis` that its Swift renames (8.1) include the host tool. Verified by the note being there, or by the tool using the new names if that change was applied first.

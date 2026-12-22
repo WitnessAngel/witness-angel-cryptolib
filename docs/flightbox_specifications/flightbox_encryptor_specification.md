@@ -1552,7 +1552,7 @@ is updated in the same change as any operation it names.
 | Is a flightbox file | `wa_cryptainer_encryptor_is_flightbox_file` | `is_flightbox_file()` | `IsFlightboxFile()` | `isFlightboxFile` | `isFlightboxFile()` | `isFlightboxFile` |
 | Finalize | `wa_cryptainer_encryptor_finalize_cryptainer` | `finalize_cryptainer` | `FinalizeCryptainer` | `finalizeCryptainer()` | `finalizeCryptainer()` | `finalizeCryptainer()` |
 | Finished cryptainer document | `wa_cryptainer_encryptor_write_cryptainer` | `FinishedCryptainer::write_to` | `FinishedCryptainer.WriteTo` | `document` | `toByteArray()`, `writeTo(OutputStream)` | `document`, `write(to:)` |
-| Its format and suffix | `wa_cryptainer_encryptor_get_document_format`, `wa_document_format_get_cryptainer_suffix` | `document_format()`, `cryptainer_suffix()` | `DocumentFormat()`, `CryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` | `getDocumentFormat()`, `getCryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` |
+| Its format and suffix | `wa_cryptainer_encryptor_get_document_format`, `wa_cryptainer_encryptor_get_cryptainer_suffix` | `document_format()`, `cryptainer_suffix()` | `DocumentFormat()`, `CryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` | `getDocumentFormat()`, `getCryptainerSuffix()` | `documentFormat`, `cryptainerSuffix` |
 | Payload ciphertext left at finalization | pushed to the sink | pushed to the sink | written to the writer | `remainingPayloadCiphertext` | written to the stream | given to the closure or written to the file |
 | Flightbox file bytes left at finalization (last chunk and tail) | pushed to the sink, then committed | pushed to the sink, then committed | written to the writer, then synced | `remainingFileBytes` | written to the output, then committed | written to the handle or closure, then committed |
 | Release | `wa_cryptainer_encryptor_destroy`, `wa_device_profile_destroy` | drop | `Close` (encryptor) | `close()` | `close()` | `close()` |
@@ -1568,9 +1568,10 @@ is updated in the same change as any operation it names.
 
 A flightbox file encryptor reports the WA-CBOR document format, and `isOffloaded` as true, since its documents carry
 the offloaded marker; its finished cryptainer gives the tail as its document, and `.flightbox` as its cryptainer
-suffix. `normalizeCryptainerBasename` also strips a trailing `.flightbox`, in any letter case, and
-`flightboxFileName` appends `.flightbox` to the normalized basename. The C and Rust libraries have no file helper:
-their host tools name the files (`docs/flightbox_specifications/flightbox_cli_specification.md`, section 3).
+suffix. C has no finished cryptainer object: its encryptor gives the format and this suffix, in every state.
+`normalizeCryptainerBasename` also strips a trailing `.flightbox`, in any letter case, and `flightboxFileName`
+appends `.flightbox` to the normalized basename. The C and Rust libraries have no file helper: their host tools name
+the files (`docs/flightbox_specifications/flightbox_cli_specification.md`, section 3).
 
 The build information holds at least `implementation` (`c`, `rust`, `go`, `typescript`, `java` or `swift`),
 `version`, `backend`, `document_formats` and `test_support`, in the casing of each language; the bindings add the

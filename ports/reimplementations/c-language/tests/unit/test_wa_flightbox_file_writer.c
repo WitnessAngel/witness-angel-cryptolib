@@ -641,6 +641,14 @@ static void offloaded_run_release(offloaded_run_t *run)
     byte_vector_release(&run->payload_ciphertext);
 }
 
+/* The cryptainer suffix of `encryptor` is WA_FLIGHTBOX_FILE_SUFFIX, the same static string in every state */
+static void check_flightbox_file_suffix(const wa_cryptainer_encryptor_t *encryptor)
+{
+    const char *suffix = wa_cryptainer_encryptor_get_cryptainer_suffix(encryptor);
+    WA_CHECK(suffix != NULL && strcmp(suffix, ".flightbox") == 0);
+    WA_CHECK(suffix != NULL && strcmp(suffix, WA_FLIGHTBOX_FILE_SUFFIX) == 0);
+}
+
 /* A flightbox file encryption, with the length of the file after the creation, after each chunk call and after the
  * finalization */
 typedef struct flightbox_file_run {
@@ -672,19 +680,23 @@ static int run_flightbox_file(const wa_device_profile_t *device_profile, const w
         WA_CHECK(wa_cryptainer_encryptor_is_flightbox_file(encryptor));
         WA_CHECK(wa_cryptainer_encryptor_is_offloaded(encryptor));
         WA_CHECK(wa_cryptainer_encryptor_get_document_format(encryptor) == WA_DOCUMENT_FORMAT_CBOR);
+        check_flightbox_file_suffix(encryptor);
         run->call_ends[run->call_end_count++] = run->destination.bytes.length;
     }
     for (index = 0; status == WA_STATUS_OK && index < plan->count; ++index) {
         status = wa_cryptainer_encryptor_encrypt_chunk(encryptor, plan->payload + plan->offsets[index],
                                                        plan->lengths[index]);
+        check_flightbox_file_suffix(encryptor);
         run->call_ends[run->call_end_count++] = run->destination.bytes.length;
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_finalize_cryptainer(encryptor);
+        check_flightbox_file_suffix(encryptor);
         run->call_ends[run->call_end_count++] = run->destination.bytes.length;
     }
     if (status == WA_STATUS_OK) {
         status = wa_cryptainer_encryptor_write_cryptainer(encryptor, &tail_sink);
+        check_flightbox_file_suffix(encryptor);
     }
     run->random_call_count = platform->random_generator.call_count;
     wa_cryptainer_encryptor_destroy(encryptor);
@@ -865,6 +877,7 @@ static void test_constants_and_options_of_flightbox_files(void)
                         WA_STATUS_OK);
         WA_CHECK(wa_cryptainer_encryptor_get_document_format(encryptor) == WA_DOCUMENT_FORMAT_CBOR);
         WA_CHECK(wa_cryptainer_encryptor_is_offloaded(encryptor) && wa_cryptainer_encryptor_is_flightbox_file(encryptor));
+        check_flightbox_file_suffix(encryptor);
         wa_cryptainer_encryptor_destroy(encryptor);
         encryptor = NULL;
         recording_destination_release(&destination);
@@ -876,15 +889,20 @@ static void test_constants_and_options_of_flightbox_files(void)
     WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_inline(device_profile, NULL, &options, &encryptor, NULL, 0),
                       WA_STATUS_OK);
     WA_CHECK(!wa_cryptainer_encryptor_is_flightbox_file(encryptor) && !wa_cryptainer_encryptor_is_offloaded(encryptor));
+    WA_CHECK(wa_cryptainer_encryptor_get_cryptainer_suffix(encryptor) ==
+             wa_document_format_get_cryptainer_suffix(WA_DOCUMENT_FORMAT_BUILD_DEFAULT));
     wa_cryptainer_encryptor_destroy(encryptor);
     wa_test_memory_sink_initialize(&payload_sink);
     WA_REQUIRE_STATUS(wa_cryptainer_encryptor_create_offloaded(device_profile, NULL, &options, &payload_sink.sink,
                                                                &encryptor, NULL, 0),
                       WA_STATUS_OK);
     WA_CHECK(!wa_cryptainer_encryptor_is_flightbox_file(encryptor) && wa_cryptainer_encryptor_is_offloaded(encryptor));
+    WA_CHECK(wa_cryptainer_encryptor_get_cryptainer_suffix(encryptor) ==
+             wa_document_format_get_cryptainer_suffix(WA_DOCUMENT_FORMAT_BUILD_DEFAULT));
     wa_cryptainer_encryptor_destroy(encryptor);
     wa_test_memory_sink_release(&payload_sink);
     WA_CHECK(!wa_cryptainer_encryptor_is_flightbox_file(NULL));
+    WA_CHECK(wa_cryptainer_encryptor_get_cryptainer_suffix(NULL) == NULL);
 
     /* An explicit Extended JSON, an unknown format, missing hooks or arguments: invalid arguments, refused before any
      * random draw and any write */
@@ -1637,6 +1655,7 @@ static void test_payload_secrets_are_wiped(void)
                 WA_CHECK_STATUS(wa_cryptainer_encryptor_finalize_cryptainer(encryptor), WA_STATUS_SINK_WRITE_FAILURE);
                 break;
             }
+            check_flightbox_file_suffix(encryptor); /* Also once failed */
             WA_CHECK_SIZE(count_live_blocks_with_secrets(tracker), 0);
             WA_CHECK(!tracker->has_overflowed);
             WA_CHECK_SIZE(platform->allocator.unwiped_secret_release_count, 0);
@@ -1759,6 +1778,7 @@ static void test_flightbox_files_need_wa_cbor(void)
     }
     WA_CHECK_SIZE(platform->random_generator.call_count, 0);
     WA_CHECK(!wa_cryptainer_encryptor_is_flightbox_file(NULL));
+    WA_CHECK(wa_cryptainer_encryptor_get_cryptainer_suffix(NULL) == NULL);
     wa_device_profile_destroy(device_profile);
     WA_CHECK(wa_test_allocator_is_clean(&platform->allocator));
     wa_test_platform_destroy(platform);

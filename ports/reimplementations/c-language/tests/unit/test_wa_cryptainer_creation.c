@@ -1324,12 +1324,21 @@ static void test_metadata_error_locations(void)
     wa_test_platform_destroy(platform);
 }
 
-/* The document format and the payload ciphertext location of `encryptor`, as expected */
+/* The document format, the payload ciphertext location and the cryptainer suffix of `encryptor`, as expected (no
+ * suffix for a NULL encryptor) */
 static void check_encryptor_getters(const wa_cryptainer_encryptor_t *encryptor, wa_document_format_t expected_format,
                                     int expected_offloaded)
 {
+    const char *suffix = wa_cryptainer_encryptor_get_cryptainer_suffix(encryptor);
     WA_CHECK(wa_cryptainer_encryptor_get_document_format(encryptor) == expected_format);
     WA_CHECK(wa_cryptainer_encryptor_is_offloaded(encryptor) == expected_offloaded);
+    WA_CHECK(!wa_cryptainer_encryptor_is_flightbox_file(encryptor));
+    if (encryptor == NULL) {
+        WA_CHECK(suffix == NULL);
+    } else {
+        WA_CHECK(suffix != NULL &&
+                 strcmp(suffix, expected_format == WA_DOCUMENT_FORMAT_JSON ? ".crypt.json" : ".crypt.cbor") == 0);
+    }
 }
 
 static void test_encryptor_getters(void)

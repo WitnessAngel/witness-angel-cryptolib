@@ -127,6 +127,11 @@ int wa_cryptainer_encryptor_is_offloaded(const wa_cryptainer_encryptor_t *encryp
  * state. */
 int wa_cryptainer_encryptor_is_flightbox_file(const wa_cryptainer_encryptor_t *encryptor);
 
+/* Lowercase suffix of the cryptainer file, in every state: WA_FLIGHTBOX_FILE_SUFFIX (".flightbox") for a flightbox
+ * file encryptor, else that of the document format (".crypt.json" or ".crypt.cbor", as given by
+ * wa_document_format_get_cryptainer_suffix()); NULL for a NULL encryptor. A static string. */
+const char *wa_cryptainer_encryptor_get_cryptainer_suffix(const wa_cryptainer_encryptor_t *encryptor);
+
 /* Release an encryptor, wiping every secret. NULL is a no-op. */
 void wa_cryptainer_encryptor_destroy(wa_cryptainer_encryptor_t *encryptor_or_null);
 

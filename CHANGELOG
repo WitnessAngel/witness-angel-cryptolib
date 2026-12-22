@@ -147,7 +147,9 @@ Development
   New calls and options:
   - C: `wa_cryptainer_encryptor_create_flightbox_file()` over a `wa_flightbox_file_sink_t` (a sink with a required
     `commit` callback), `wa_cryptainer_encryptor_is_flightbox_file()`, `WA_FLIGHTBOX_FILE_SUFFIX` and
-    `WA_TEMPORARY_FILE_SUFFIX`
+    `WA_TEMPORARY_FILE_SUFFIX`; `wa_cryptainer_encryptor_get_cryptainer_suffix()`, in every state of an encryptor,
+    gives `.flightbox` for a flightbox file encryptor, and `.crypt.json` or `.crypt.cbor` by the document format for
+    the others, like the cryptainer suffix of the finished cryptainer of the other ports
   - Rust: `CryptainerEncryptor::create_flightbox_file()` over a `CommittingSink` (an `OutputSink` with `commit()`;
     `Vec<u8>` commits nothing), `is_flightbox_file()`, `encrypt_chunk_in_pieces()` with `ChunkPieces`,
     `FLIGHTBOX_FILE_SUFFIX` and `TEMPORARY_FILE_SUFFIX`

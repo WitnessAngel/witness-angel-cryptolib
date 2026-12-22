@@ -41,6 +41,10 @@ The finished cryptainer of a flightbox file encryptor SHALL give its tail as its
 - **WHEN** the document of the finished cryptainer of a flightbox file encryptor is written to a separate file
 - **THEN** its bytes equal the tail of the flightbox file, and the cryptainer suffix of the finished cryptainer is `.flightbox`
 
+#### Scenario: C cryptainer suffix
+- **WHEN** a C program calls `wa_cryptainer_encryptor_get_cryptainer_suffix` on an encryptor, C having no finished cryptainer object
+- **THEN** it returns `WA_FLIGHTBOX_FILE_SUFFIX` for a flightbox file encryptor, and `.crypt.json` or `.crypt.cbor`, by the document format, for the others, in every state
+
 ### Requirement: Flightbox suffix constants
 Every covered implementation SHALL expose the flightbox file suffix `.flightbox` and the temporary suffix `~` as public constants.
 

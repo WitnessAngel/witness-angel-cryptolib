@@ -64,8 +64,8 @@ the specification, to be audited against `src/wacryptolib/cryptainer/_flightbox.
    needed for a flightbox file, whose finalization writes the cryptainer), then
    `wa_cryptainer_encryptor_destroy()`, which wipes every secret. `wa_cryptainer_encrypt_payload_in_one_call()`
    does it all for a payload in memory, inline.
-4. Name files with `wa_document_format_get_cryptainer_suffix()`: `<basename>.crypt.json` or
-   `<basename>.crypt.cbor`, and `<cryptainer file name>` + `WA_OFFLOADED_PAYLOAD_SUFFIX` (`.payload`) for an
+4. Name files with `wa_document_format_get_cryptainer_suffix()` (or, once the encryptor is created,
+   `wa_cryptainer_encryptor_get_cryptainer_suffix()`): `<basename>.crypt.json` or `<basename>.crypt.cbor`, and `<cryptainer file name>` + `WA_OFFLOADED_PAYLOAD_SUFFIX` (`.payload`) for an
    offloaded payload ciphertext; a flightbox file is `<basename>` + `WA_FLIGHTBOX_FILE_SUFFIX` (`.flightbox`), written
    as `<flightbox file name>` + `WA_TEMPORARY_FILE_SUFFIX` (`~`) until it is complete. The library has no Unicode
    tables and uses names as given: a host should pass a basename in Unicode NFC (CLI specification section 2.5), as
@@ -83,7 +83,9 @@ space, `.`, `[`, `]` and backslash characters, written as `\xNN` (two uppercase 
 
 Every state of an encryptor answers `wa_cryptainer_encryptor_get_document_format()` (`WA_DOCUMENT_FORMAT_JSON` or
 `WA_DOCUMENT_FORMAT_CBOR`, the build default being resolved), `wa_cryptainer_encryptor_is_offloaded()` (also 1 for
-a flightbox file, whose documents carry the offloaded marker) and `wa_cryptainer_encryptor_is_flightbox_file()`.
+a flightbox file, whose documents carry the offloaded marker), `wa_cryptainer_encryptor_is_flightbox_file()` and
+`wa_cryptainer_encryptor_get_cryptainer_suffix()` (`WA_FLIGHTBOX_FILE_SUFFIX` for a flightbox file, else the suffix
+of the document format).
 
 `WA_FLIGHTBOX_VERSION` is the version of the library (that of the CMake project), and
 `wa_flightbox_get_build_information()` describes the build in a static JSON string, with the keys of the other

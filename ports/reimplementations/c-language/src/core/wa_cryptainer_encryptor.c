@@ -400,6 +400,15 @@ int wa_cryptainer_encryptor_is_flightbox_file(const wa_cryptainer_encryptor_t *e
     return encryptor != NULL && encryptor->is_flightbox_file;
 }
 
+const char *wa_cryptainer_encryptor_get_cryptainer_suffix(const wa_cryptainer_encryptor_t *encryptor)
+{
+    if (encryptor == NULL) {
+        return NULL;
+    }
+    return encryptor->is_flightbox_file ? WA_FLIGHTBOX_FILE_SUFFIX
+                                        : wa_document_format_get_cryptainer_suffix(encryptor->resolved_format);
+}
+
 void wa_cryptainer_encryptor_destroy(wa_cryptainer_encryptor_t *encryptor_or_null)
 {
     const wa_platform_hooks_t *platform_hooks;

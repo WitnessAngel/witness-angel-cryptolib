@@ -2,7 +2,7 @@
 
 Date: 2026-12-22, on branch `dev`.
 
-How this list was made: each `#### Scenario:` of the 7 delta specs under `specs/` (177 scenarios, including the ones
+How this list was made: each `#### Scenario:` of the 7 delta specs under `specs/` (178 scenarios, including the ones
 repeated by MODIFIED requirements) was compared with the body of the tests, looking for assertions which check its
 WHEN and THEN; names alone were not trusted. The test names were checked with `pytest --collect-only` on the six
 test modules below; the suites themselves were not run for this list (task 9.1 runs them). The scenarios needing
@@ -31,7 +31,7 @@ Test modules, abbreviated in the tables:
 
 | Requirement | Scenario | Covering tests | Notes |
 |---|---|---|---|
-| Document format detected from the content | Unrecognized first byte | `UT::test_document_format_detection` | **partly**: `abc`, a lone BOM and BOM + whitespace + `[` are tested, but not BOM + whitespace followed by `x`, and not through a CLI command reading STDIN |
+| Document format detected from the content | Unrecognized first byte | `UT::test_document_format_detection`, `CLI::test_cli_cryptoconf_readers_accept_both_file_formats` | covered: a BOM, JSON whitespace and `x` are refused by the detection, and by `cryptoconf validate -` reading them from STDIN |
 | Flightbox files are not documents | Flightbox file read as a document | `FB::test_document_reading_refuses_flightbox_content`, `FB::test_document_reading_refuses_flightbox_name`, `FB::test_filesystem_recognition_by_content` | covered: renamed `x.cbor` (with and without explicit format), and content without a name as read from STDIN (`detect_document_format`, `load_from_document_bytes`); the CLI pipe itself is not run |
 | Document file writing format | Explicit format contradicting the extension | `UT::test_document_file_api` | covered (`conf3.JSON` with CBOR, `conf3.cbor` with JSON; nothing written) |
 | Document file format recognition | Corpus asset without format extension | `UT::test_document_format_detection`, `UT::test_document_file_api`, `CLI::test_cli_convert_format_of_simple_documents` | covered |
@@ -56,7 +56,8 @@ Test modules, abbreviated in the tables:
 | Cryptainer packed into a flightbox file | Missing source payload | `CLI::test_cli_convert_format_packs_flightbox_files` | covered |
 | Encrypt to a flightbox file | Encrypt to a flightbox file | `CLI::test_cli_encrypt_to_flightbox_file` | covered |
 | Encrypt to a flightbox file | Bundle flag | `CLI::test_cli_encrypt_to_flightbox_file` | covered (`-o bundled --format FlightBox --bundle`) |
-| Cryptainer commands report flightbox findings | Decrypting an inconsistent file | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | **partly**: the report holds the `FLIGHTBOX_FILE_ERROR` entry naming `cryptainer_metadata`, but the payload is written only with `--allow-errors`; without it the command exits 1 and writes nothing, which the test asserts. The scenario contradicts the code (see the summary) |
+| Cryptainer commands report flightbox findings | Decrypting an inconsistent file | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered: the report holds the `FLIGHTBOX_FILE_ERROR` entry naming `cryptainer_metadata`, the command exits 1 and writes nothing (scenario corrected on 2026-12-22) |
+| Cryptainer commands report flightbox findings | Decrypting an inconsistent file with --allow-errors | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered: same entry, and the payload decrypted with the tail is written |
 | Cryptainer commands report flightbox findings | Validating an inconsistent file | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered |
 | Cryptainer commands report flightbox findings | Validating a consistent file | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered |
 | Summary without the ciphertext | Summarizing a big recording | `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered, on a 3 MiB file instead of 1 GiB: bytes read by `list` and `summarize` counted below 64 KiB, summary equal to the one of the last document |
@@ -64,7 +65,7 @@ Test modules, abbreviated in the tables:
 | Writing of the convert-format target | WA-CBOR target written by the default writer | `CLI::test_cli_convert_format_of_simple_documents` | covered (`-o OTHER.CBOR` gives the `dump_to_cbor_bytes()` bytes in `OTHER.cbor`) |
 | Payload file of a packed or unpacked document | No payload file for a flightbox target | `CLI::test_cli_convert_format_packs_flightbox_files` | covered with an offloaded `x.crypt.cbor` source rather than `x.crypt.json` |
 | File format of a generated cryptoconf | CBOR cryptoconf written to STDOUT | `CLI::test_cli_cryptoconf_generate_simple_with_file_format` | covered |
-| Display format option of listing and viewing commands | Display format of a listing | `CLI::test_cli_format_option_is_long_only`, `CLI::test_cli_encrypt_with_file_format`, `CLI::test_cli_cryptainer_commands_with_flightbox_files` | **partly**: the JSON listing is tested, the `--help` texts of `cryptainer list` and `encrypt` are not |
+| Display format option of listing and viewing commands | Display format of a listing | `CLI::test_cli_format_option_is_long_only`, `CLI::test_cli_encrypt_with_file_format`, `CLI::test_cli_cryptainer_commands_with_flightbox_files` | covered: the JSON listing, and the `--help` of `cryptainer list` (display format) and of `encrypt` (file format) |
 | Cryptainer suffix stripped from the encrypt basename | Premature flightbox suffix stripped | `CLI::test_cli_encrypt_to_flightbox_file` | covered (`-o Clip.FLIGHTBOX --format cbor` gives `Clip.crypt.cbor`) |
 | Default output name of cryptainer decrypt | Flightbox file decrypted | `CLI::test_cli_encrypt_to_flightbox_file` | covered (also `Other.FLIGHTBOX` gives `Other`) |
 | convert-format command | Cryptoconf to CBOR | `CLI::test_cli_convert_format_of_simple_documents` | covered |
@@ -243,26 +244,19 @@ Test modules, abbreviated in the tables:
 
 | Spec | Scenarios | Covered | Partly | Pending 8.3/8.4 | Uncovered |
 |---|---|---|---|---|---|
-| cbor-document-format | 7 | 6 | 1 | 0 | 0 |
-| cli-format-conversion | 50 | 48 | 2 | 0 | 0 |
+| cbor-document-format | 7 | 7 | 0 | 0 | 0 |
+| cli-format-conversion | 51 | 51 | 0 | 0 | 0 |
 | cli-overwrite-protection | 15 | 15 | 0 | 0 | 0 |
 | compatibility-fixtures | 19 | 19 | 0 | 0 | 0 |
 | cryptainer-file-naming | 26 | 26 | 0 | 0 | 0 |
 | flightbox-file-format | 50 | 50 | 0 | 0 | 0 |
 | key-ciphertext-format | 10 | 10 | 0 | 0 | 0 |
-| **Total** | **177** | **174** | **3** | **0** | **0** |
+| **Total** | **178** | **178** | **0** | **0** | **0** |
 
-Partly covered:
-
-- cbor-document-format / Unrecognized first byte: no test of a BOM and JSON whitespace followed by `x`, nor of a CLI
-  command reading it from STDIN.
-- cli-format-conversion / Decrypting an inconsistent file: the scenario says the decrypted payload is written, but
-  `cryptainer decrypt` refuses to write it when the report holds an error entry (exit status 1, "Decryption report has
-  1 error(s), so the decrypted content was not written"), unless `--allow-errors` is given;
-  `CLI::test_cli_cryptainer_commands_with_flightbox_files` asserts this. The spec delta (requirement "Cryptainer
-  commands report flightbox findings", which says the command "SHALL still write the payload") or the code must change.
-- cli-format-conversion / Display format of a listing: the `--help` texts of `cryptainer list` (display format) and
-  `encrypt` (file format) are not checked.
+Partly covered: none. The three scenarios formerly partly covered were completed on 2026-12-22: tests of a BOM, JSON
+whitespace and `x` (also on STDIN) and of the two `--help` texts were added, and the scenario "Decrypting an
+inconsistent file" was corrected to what the command does (no output without `--allow-errors`), with a new
+scenario for `--allow-errors`.
 
 Pending 8.3/8.4: none, the `2026_flightbox_files` generation and its tests covering the seven scenarios formerly
 pending.

@@ -50,11 +50,13 @@ type EncryptedFiles struct {
 	PayloadFile string
 }
 
-// NormalizeCryptainerBasename returns basename without a trailing ".crypt", ".crypt.json", ".crypt.cbor" or
-// ".flightbox" suffix, in any ASCII letter case: "Clip.CRYPT.JSON" gives "Clip". Only one suffix is removed:
-// "Clip.crypt.crypt" gives "Clip.crypt".
+// NormalizeCryptainerBasename returns basename in Unicode NFC (CLI specification section 2.5, rule 14 of section 11.1
+// of the encryptor specification), without a trailing ".crypt", ".crypt.json", ".crypt.cbor" or ".flightbox" suffix,
+// in any ASCII letter case: "Clip.CRYPT.JSON" gives "Clip", and "Cafe" followed by U+0301 gives "Caf" followed by
+// U+00E9. Only one suffix is removed: "Clip.crypt.crypt" gives "Clip.crypt". NFC, not NFKC: compatibility characters
+// such as U+FB01 are kept. A basename that is not valid UTF-8 is used as given.
 func NormalizeCryptainerBasename(basename string) string {
-	return hosttools.NormalizeCryptainerBasename(basename)
+	return hosttools.NormalizeCryptainerBasename(hosttools.NFCName(basename))
 }
 
 // CryptainerFileName returns the name of the cryptainer file of a basename in a document format: the normalized

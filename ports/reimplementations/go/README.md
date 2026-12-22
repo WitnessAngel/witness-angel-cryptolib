@@ -103,8 +103,10 @@ _, err = finished.WriteTo(cryptainerFile) // "rec" + finished.CryptainerSuffix()
 - The payload writer receives the ciphertext as it is produced. Name its file after the cryptainer's with
   `flightbox.OffloadedPayloadSuffix` (".payload") appended, as wacryptolib expects. Write it completely, then the
   cryptainer, which tells a reader that the recording is finished.
-- The library uses file names as given, with no Unicode tables. A host should pass basenames in Unicode NFC (CLI
-  specification section 2.5), as the encrypt-file tool does.
+- `NormalizeCryptainerBasename`, `CryptainerFileName`, `FlightboxFileName` and `EncryptToFiles` convert the basename
+  to Unicode NFC (CLI specification section 2.5) before removing its cryptainer suffix, as the encrypt-file tool and
+  the file helpers of the bindings do; a basename that is not valid UTF-8 is used as given, and the directory of
+  `EncryptToFiles` is used as given.
 - `finished.Cryptainer()` returns a copy of the cryptainer as native values, and `WriteTo` can be called again;
   `finished.DocumentFormat()` and `finished.CryptainerSuffix()` (".crypt.json" or ".crypt.cbor", or ".flightbox"
   for a flightbox file) give its format.
@@ -355,7 +357,7 @@ the build graph may only contain the modules of [`dependency_allowlist.txt`](dep
 | `golang.org/x/crypto` | v0.59.0 | BSD-3-Clause | `chacha20` and `poly1305`, composed into a streamed ChaCha20-Poly1305 (the standard library does not export one) |
 | `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | CPU feature detection, pulled by `x/crypto`; `windows.MoveFileEx` for the write-through renaming of the encrypt-file tool on Windows; `unix.Renameat2` (Linux) and `unix.RenamexNp` (Apple systems), and `windows.MoveFileEx`, for the renaming of flightbox files without replacement |
 | `filippo.io/bigmod` | v0.1.0 | BSD-3-Clause | Constant-time modular exponentiation for the raw RSA operation, a re-export of the standard library's internal `bigmod` |
-| `golang.org/x/text` | v0.45.0 | BSD-3-Clause | `unicode/norm`, for the Unicode NFC of the output names of the encrypt-file tool; in the tools only, never imported by the `flightbox` package |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause | `unicode/norm`, for the Unicode NFC of the file names of the `flightbox` file helpers and of the encrypt-file tool |
 
 `go.sum` is committed; build with `GOFLAGS=-mod=readonly` and `GOTOOLCHAIN=local`.
 

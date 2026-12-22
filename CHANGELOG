@@ -43,6 +43,8 @@ Development
       `NewEncryptorLimits()`
     - new: `Encryptor.DocumentFormat()` and `IsOffloaded()`, `EncryptPayloadInOneCall()`, `EncryptToFiles()` with
       `EncryptedFiles`, `NormalizeCryptainerBasename()`, `CryptainerFileName()`, `Version`, `GetBuildInformation()`
+    - `NormalizeCryptainerBasename()`, and so `CryptainerFileName()`, `FlightboxFileName()` and `EncryptToFiles()`,
+      convert the basename to Unicode NFC before removing its suffix, like the file helpers of the bindings
   - TypeScript (`ports/bindings/typescript/`, `@witnessangel/flightbox-wasm`):
     - `CryptainerEncryptor.create(profile, options)` -> `CryptainerEncryptor.createInline(profile, metadata?,
       options?)` and `createOffloaded(profile, metadata?, options?)`; the options `ciphertextLocation`, `metadata`

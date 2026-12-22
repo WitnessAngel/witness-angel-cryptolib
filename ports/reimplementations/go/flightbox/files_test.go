@@ -181,6 +181,52 @@ func TestEncryptToFilesWritesAFlightboxFile(t *testing.T) {
 	}
 }
 
+// Rule 14 of section 11.1 of the encryptor specification: the basename is converted to Unicode NFC (not NFKC) before
+// its suffix is removed, a basename that is not valid UTF-8 being used as given, and the directory as given.
+func TestFileHelpersUseNFCNames(t *testing.T) {
+	const nfdName, nfcName = "Cafe\u0301", "Caf\u00e9"
+	for basename, expected := range map[string]string{
+		nfdName + ".CRYPT":         nfcName,
+		nfcName:                    nfcName,
+		"\u1112\u1161\u11ab.crypt": "\ud55c",
+		"\ufb01le.flightbox":       "\ufb01le", // A compatibility character, kept
+		nfdName + "\xff.crypt":     nfdName + "\xff",
+	} {
+		if got := flightbox.NormalizeCryptainerBasename(basename); got != expected {
+			t.Errorf("NormalizeCryptainerBasename(%q): %q", basename, got)
+		}
+	}
+	if flightbox.CryptainerFileName(nfdName, flightbox.FormatCBOR) != nfcName+".crypt.cbor" ||
+		flightbox.FlightboxFileName(nfdName+".mp4") != nfcName+".mp4.flightbox" {
+		t.Fatal("file names not in NFC")
+	}
+
+	profile := loadExampleProfile(t)
+	for _, variant := range []struct {
+		layout flightbox.CryptainerLayout
+		files  []string
+	}{
+		{flightbox.OffloadedLayout, []string{nfcName + ".crypt.cbor", nfcName + ".crypt.cbor.payload"}},
+		{flightbox.FlightboxFileLayout, []string{nfcName + ".flightbox"}},
+	} {
+		directory := filepath.Join(t.TempDir(), "Dossie\u0301r") // Used as given
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, nfdName,
+			variant.layout, deterministicOptions(flightbox.FormatCBOR))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files.CryptainerFile != filepath.Join(directory, variant.files[0]) {
+			t.Fatalf("%+v", files)
+		}
+		if names := listDirectory(t, directory); !slices.Equal(names, variant.files) {
+			t.Fatalf("files %q", names)
+		}
+	}
+}
+
 // Scenario "Existing cryptainer file", and an existing payload, flightbox or temporary file: refused before anything
 // is created, the existing file unchanged.
 func TestEncryptToFilesRefusesExistingFiles(t *testing.T) {

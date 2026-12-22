@@ -96,7 +96,12 @@
               "canonical_extjson",
               "legacy_keystore_metadata_filename",
               "des3_protected_private_key",
-              "mixed_key_ciphertext_formats"
+              "mixed_key_ciphertext_formats",
+              "flightbox_amendment",
+              "flightbox_cut_item",
+              "flightbox_inconsistent_documents",
+              "flightbox_invalid_item",
+              "flightbox_other_label_tag"
             ]
           },
           "uniqueItems": true

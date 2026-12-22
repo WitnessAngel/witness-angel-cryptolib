@@ -11,10 +11,13 @@ Add a NEW generation of compatibility fixtures, produced by the in-tree wacrypto
     python scripts/compatibility/generate_current.py edge_cases 2026_edge_cases
     python scripts/compatibility/generate_current.py cbor_pairs 2026_cbor_pairs
     python scripts/compatibility/generate_current.py cbor_key_ciphertexts 2026_cbor_key_ciphertexts
+    python scripts/compatibility/generate_current.py flightbox_files 2026_flightbox_files
 
 Missing shared plaintexts are added too. All names of the generation are lowercase, and its document assets end with
 the extension of their format ("x.cipherdict.json", "x.crypt.cbor"...); profiles with "document_pairs" write each
-document both as an Extended JSON asset and as a WA-CBOR asset. The generation is staged, then committed into the corpus, then fully
+document both as an Extended JSON asset and as a WA-CBOR asset. The "flightbox_files" profile writes flightbox files
+("x.flightbox"): genuine ones written by the library, and synthesized ones assembled from the items of a genuine one
+(amended, cut, inconsistent, damaged or refused files), each with the findings its reading must give. The generation is staged, then committed into the corpus, then fully
 checked like the test suite does; it is removed again if any check fails. Existing generations are never touched.
 """
 
@@ -24,6 +27,7 @@ import copy
 import datetime
 import filecmp
 import shutil
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -36,15 +40,23 @@ from _corpus import corpus
 from wacryptolib.authenticator import initialize_authenticator
 from wacryptolib.cipher import encrypt_bytestring
 from wacryptolib.cryptainer import (
+    CRYPTAINER_STATES,
+    FLIGHTBOX_FILE_LABEL,
     KEY_CIPHERTEXT_FORMAT_CBOR,
     KEY_CIPHERTEXT_FORMAT_JSON,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
     SHARED_SECRET_ALGO_MARKER,
+    SIGNATURE_POLICIES,
+    CryptainerEncryptionPipeline,
     FlightBox,
     dump_cryptainer_to_filesystem,
+    dump_flightbox_document,
     encrypt_payload_and_stream_cryptainer_to_filesystem,
     encrypt_payload_into_cryptainer,
+    extract_metadata_from_cryptainer,
+    read_flightbox_file,
 )
+from wacryptolib.exceptions import FlightboxFileError
 from wacryptolib.keygen import (
     _serialize_key_object_to_pem_bytestring,
     generate_keypair,
@@ -62,6 +74,7 @@ from wacryptolib.utilities import (
     dump_to_cbor_bytes,
     load_from_cbor_bytes,
 )
+from wacryptolib.utilities.wacbor import _scan_well_formed_item
 
 # Sizes around AES blocks (16), RSA-OAEP chunks (60), and multi-chunk sizes which are multiples of neither
 PLAINTEXT_SIZES = (0, 1, 15, 16, 17, 31, 32, 33, 59, 60, 61, 255, 256, 257, 4099, 65539, 1048579)
@@ -874,12 +887,86 @@ def build_cbor_key_ciphertexts_profile():
     )
 
 
+LUCY = AuthenticatorSpec("lucy", "1c1c0000-0000-4000-8000-00000000000c", ("RSA_OAEP", "ECIES_X25519"))
+
+FLIGHTBOX_PLAINTEXT_SIZE = 4099
+FLIGHTBOX_WRITE_SIZE = 1000  # Size of the plaintext pieces given to the encryption pipeline, hence several chunks
+
+
+def build_flightbox_files_profile():
+    authenticators = [LUCY]
+    success_scenario = dict(
+        name="all_passphrases",
+        description="The authenticator passphrase is provided",
+        passphrase_mapper={LUCY.trustee_id: [LUCY.passphrase]},
+        expected="success",
+    )
+    no_passphrase_scenario = dict(
+        name="no_passphrase",
+        description="The authenticator passphrase is missing",
+        passphrase_mapper={},
+        expected="failure",
+        expected_errors=["ASYMMETRIC_DECRYPTION_ERROR"],
+    )
+    cryptoconfs = {
+        "01_streamed_signed": dict(
+            level=5,
+            description="AES_CBC payload layer whose key is wrapped by a local RSA_OAEP key, then a "
+            "CHACHA20_POLY1305 payload layer whose key is wrapped by a local ECIES_X25519 key, then by the RSA_OAEP "
+            "key of an authenticator, with an ECC_DSS ciphertext signature and an RSA_PSS plaintext signature",
+            cryptoconf=cryptoconf(
+                payload_layer("AES_CBC", [local_key_layer("RSA_OAEP")]),
+                payload_layer(
+                    "CHACHA20_POLY1305",
+                    [local_key_layer("ECIES_X25519"), LUCY.key_layer("RSA_OAEP")],
+                    [local_signature("ECC_DSS", "SHA256")],
+                ),
+                plaintext_signatures=[local_signature("RSA_PSS", "SHA3_256", LOCAL_KEYCHAIN_UID2)],
+            ),
+            authenticators=authenticators,
+        ),
+        "02_single_layer": dict(
+            level=1,
+            description="Single AES_EAX payload layer, its key wrapped with a local RSA_OAEP key",
+            cryptoconf=cryptoconf(payload_layer("AES_EAX", [local_key_layer("RSA_OAEP")])),
+        ),
+        "03_stream_cipher": dict(
+            level=1,
+            description="Single CHACHA20_POLY1305 payload layer, its key wrapped with a local ECIES_X25519 key",
+            cryptoconf=cryptoconf(payload_layer("CHACHA20_POLY1305", [local_key_layer("ECIES_X25519")])),
+        ),
+    }
+    return dict(
+        pool_name="flightbox_files_pool",
+        pool_description="Local keyfactory (RSA_OAEP, RSA_PSS, ECC_DSS, ECIES_X25519 keys of three keychains, "
+        "unprotected) and one imported authenticator with passphrase-protected RSA_OAEP and ECIES_X25519 keys",
+        local_key_algos=("RSA_OAEP", "RSA_PSS", "ECC_DSS", "ECIES_X25519"),
+        authenticators=authenticators,
+        cipher_algos=(),
+        signature_algos=(),
+        digest_list_vector=False,
+        tampered_signature_algo=None,
+        cryptoconfs=cryptoconfs,
+        invalid_cryptoconfs={},
+        cryptainers={},
+        flightbox_files=dict(
+            recording_metadata={
+                "compat_device": "compat-flightbox-camera",
+                "compat_index": 12,
+                "compat_recorded_at": datetime.datetime(2026, 12, 21, 18, 45, 30, tzinfo=datetime.timezone.utc),
+            },
+            recording_scenarios=[success_scenario, no_passphrase_scenario],
+        ),
+    )
+
+
 PROFILES = dict(
     classic=build_classic_profile,
     post_quantum=build_post_quantum_profile,
     edge_cases=build_edge_cases_profile,
     cbor_pairs=build_cbor_pairs_profile,
     cbor_key_ciphertexts=build_cbor_key_ciphertexts_profile,
+    flightbox_files=build_flightbox_files_profile,
 )
 
 DOCUMENT_FORMAT_LABELS = {DocumentFormat.JSON: "Extended JSON", DocumentFormat.CBOR: "WA-CBOR"}
@@ -930,6 +1017,8 @@ class CurrentGenerationBuilder:
         cryptoconf_paths = self.build_cryptoconfs()
         self.build_invalid_cbor_documents()
         self.build_cryptainers(cryptoconf_paths)
+        if self.profile.get("flightbox_files"):
+            FlightboxFilesBuilder(self, cryptoconf_paths).build()
         self.check_pool_untouched()
 
     # Keystore pool
@@ -1460,6 +1549,513 @@ class CurrentGenerationBuilder:
                 requirements=self._structure_requirements(conf, cryptoconf_spec.get("authenticators")),
                 **fields
             )
+
+
+# FLIGHTBOX FILES #
+
+FLIGHTBOX_UNFINISHED_MESSAGE = "is unfinished, although its file has a final name"  # Fragment of the reader finding
+
+
+def split_flightbox_file_items(file_bytes: bytes) -> list:
+    """Return the items (documents and chunks) following the label of a well-formed flightbox file, as bytes."""
+    assert file_bytes.startswith(FLIGHTBOX_FILE_LABEL), file_bytes[: len(FLIGHTBOX_FILE_LABEL)]
+    items = []
+    offset = len(FLIGHTBOX_FILE_LABEL)
+    while offset < len(file_bytes):
+        end = _scan_well_formed_item(file_bytes, offset)
+        items.append(file_bytes[offset:end])
+        offset = end
+    return items
+
+
+def is_flightbox_chunk(item: bytes) -> bool:
+    return item[0] >> 5 == 2  # CBOR byte string, whereas documents are CBOR maps
+
+
+def get_flightbox_chunk_content(chunk: bytes) -> bytes:
+    """Content of a chunk of a flightbox file (a definite-length CBOR byte string), without its header."""
+    additional_info = chunk[0] & 0x1F
+    header_size = 1 if additional_info < 24 else 1 + (1 << (additional_info - 24))
+    return chunk[header_size:]
+
+
+class FlightboxFilesBuilder:
+    """Write the flightbox files of a generation, with their sidecars.
+
+    Genuine files are written by the library: a recording streamed by the encryption pipeline in several chunks,
+    with signatures and metadata; a file written in one call, with its two-file WA-CBOR equivalent; a streamed
+    empty payload. Synthesized files are assembled from the items (head, chunks, tail) of the recording: amended,
+    cut, inconsistent, damaged and refused files. The findings, state and ciphertext size which their reading must
+    give are computed here from their items, independently of the reader, and then checked against it."""
+
+    def __init__(self, generation_builder: CurrentGenerationBuilder, cryptoconf_paths: dict):
+        self.generation_builder = generation_builder
+        self.writer = generation_builder.writer
+        self.profile = generation_builder.profile
+        self.settings = self.profile["flightbox_files"]
+        self.cryptoconf_paths = cryptoconf_paths
+        self.work_dir = generation_builder.work_dir
+
+    def build(self):
+        recording_items = self.build_streamed_recording()
+        self.build_one_call_pair()
+        self.build_streamed_empty_payload()
+        self.build_synthesized_files(recording_items)
+
+    def _get_plaintext(self, size: int) -> bytes:
+        return self.generation_builder._plaintext_path(size).read_bytes()
+
+    def _stream_into_flightbox_file(self, cryptoconf_name: str, plaintext: bytes, cryptainer_metadata) -> bytes:
+        """Encrypt a plaintext with the encryption pipeline into a flightbox file, in pieces of FLIGHTBOX_WRITE_SIZE
+        bytes like a recording does, and return the bytes of this file."""
+        output_dir = Path(tempfile.mkdtemp(dir=self.work_dir, prefix="flightbox-"))
+        output_path = output_dir / "recording.flightbox"
+        pipeline = CryptainerEncryptionPipeline(
+            output_path,
+            cryptoconf=self.profile["cryptoconfs"][cryptoconf_name]["cryptoconf"],
+            cryptainer_metadata=cryptainer_metadata,
+            signature_policy=SIGNATURE_POLICIES.REQUIRE_SIGNING,
+            keystore_pool=self.generation_builder._get_pool_copy(),
+            key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_CBOR,
+        )
+        for start in range(0, len(plaintext), FLIGHTBOX_WRITE_SIZE):
+            pipeline.encrypt_chunk(plaintext[start : start + FLIGHTBOX_WRITE_SIZE])
+        pipeline.finalize_cryptainer()
+        assert [path.name for path in output_dir.iterdir()] == [output_path.name]  # No payload file
+        return output_path.read_bytes()
+
+    def _write_fixture(
+        self,
+        name: str,
+        file_bytes: bytes,
+        *,
+        cryptoconf_name: str,
+        plaintext_size: int,
+        description: str,
+        provenance: dict,
+        expected_state=CRYPTAINER_STATES.FINISHED,
+        expected_findings=(),
+        expected_ciphertext_size=None,
+        expected_rejection=None,
+        scenarios=None,
+        equivalent_asset_path=None,
+    ):
+        """Write a flightbox file and its sidecar, after checking that the reader of the library gives the expected
+        findings (criticity, offset, message fragment), state and ciphertext size, or refuses the file."""
+        asset_path = self.writer.get_final_path("cryptainers", name + corpus.FLIGHTBOX_FILE_SUFFIX)
+        self.writer.write_bytes(asset_path, file_bytes)
+        staging_path = self.writer.get_staging_path(asset_path)
+        cryptoconf_spec = self.profile["cryptoconfs"][cryptoconf_name]
+        fields = dict(
+            plaintext=_corpus.to_relpath(self.generation_builder._plaintext_path(plaintext_size), asset_path),
+            keystore_pool=_corpus.to_relpath(self.generation_builder.pool_path, asset_path),
+            cryptoconf=_corpus.to_relpath(self.cryptoconf_paths[cryptoconf_name], asset_path),
+        )
+        if expected_rejection:
+            try:
+                read_flightbox_file(staging_path)
+            except FlightboxFileError as exc:
+                assert expected_rejection in str(exc), (name, str(exc))
+            else:
+                raise AssertionError("Flightbox file %s was not refused" % name)
+            fields.update(
+                document_format=corpus.FLIGHTBOX_DOCUMENT_FORMAT,
+                payload_offloaded=False,
+                expected_rejection=expected_rejection,
+            )
+        else:
+            expected_load_findings = [
+                dict(criticity=criticity, offset=offset, message=message)
+                for criticity, offset, message in expected_findings
+            ]
+            content = read_flightbox_file(staging_path)
+            corpus.check_flightbox_findings(content.findings, expected_load_findings, name)
+            assert content.cryptainer["cryptainer_state"] == expected_state, name
+            assert content.ciphertext_size == expected_ciphertext_size, (name, content.ciphertext_size)
+            fields.update(
+                # Plain JSON sidecars record metadata in its relaxed Extended JSON form (e.g. {"$date": ...})
+                cryptainer_metadata=convert_to_extjson(extract_metadata_from_cryptainer(content.cryptainer)),
+                key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_CBOR,
+                document_format=corpus.FLIGHTBOX_DOCUMENT_FORMAT,
+                payload_offloaded=False,
+                expected_state=expected_state,
+                expected_load_findings=expected_load_findings,
+                expected_ciphertext_size=expected_ciphertext_size,
+            )
+            if scenarios:  # None for unfinished files, which can't be decrypted
+                fields["decryption_scenarios"] = scenarios
+        if equivalent_asset_path:
+            fields["equivalent_asset"] = _corpus.to_relpath(equivalent_asset_path, asset_path)
+        self.writer.write_sidecar(
+            asset_path,
+            fixture_kind="cryptainer",
+            description=description,
+            provenance=provenance,
+            requirements=self.generation_builder._structure_requirements(
+                cryptoconf_spec["cryptoconf"], cryptoconf_spec.get("authenticators")
+            ),
+            **fields
+        )
+        return asset_path
+
+    # Genuine files
+
+    def build_streamed_recording(self) -> list:
+        """Write the recording, and return its items: head, chunks (several), tail."""
+        file_bytes = self._stream_into_flightbox_file(
+            "01_streamed_signed",
+            self._get_plaintext(FLIGHTBOX_PLAINTEXT_SIZE),
+            cryptainer_metadata=self.settings["recording_metadata"],
+        )
+        items = split_flightbox_file_items(file_bytes)
+        head, *chunks, tail = items
+        assert not is_flightbox_chunk(head) and not is_flightbox_chunk(tail), "Documents expected around chunks"
+        assert len(chunks) >= 3 and all(is_flightbox_chunk(chunk) for chunk in chunks), len(chunks)
+        self._write_fixture(
+            "01_streamed_signed_with_metadata",
+            file_bytes,
+            cryptoconf_name="01_streamed_signed",
+            plaintext_size=FLIGHTBOX_PLAINTEXT_SIZE,
+            description="Recording streamed by the encryption pipeline in pieces of %d bytes, hence %d chunks, "
+            "through two payload layers, with ciphertext and plaintext signatures, an authenticator key layer and "
+            "cryptainer metadata" % (FLIGHTBOX_WRITE_SIZE, len(chunks)),
+            provenance=self.generation_builder.provenance,
+            expected_ciphertext_size=sum(len(get_flightbox_chunk_content(chunk)) for chunk in chunks),
+            scenarios=self.settings["recording_scenarios"],
+        )
+        return items
+
+    def build_one_call_pair(self):
+        """Write a cryptainer encrypted in one call both as a flightbox file and as a two-file WA-CBOR cryptainer,
+        with the filesystem writer of the library."""
+        name, cryptoconf_name = "02_one_call", "02_single_layer"
+        cryptoconf_spec = self.profile["cryptoconfs"][cryptoconf_name]
+        cryptainer = encrypt_payload_into_cryptainer(
+            self._get_plaintext(FLIGHTBOX_PLAINTEXT_SIZE),
+            cryptoconf=cryptoconf_spec["cryptoconf"],
+            cryptainer_metadata=None,
+            keystore_pool=self.generation_builder._get_pool_copy(),
+            key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_CBOR,
+        )
+        flightbox_path = self.writer.get_final_path("cryptainers", name + corpus.FLIGHTBOX_FILE_SUFFIX)
+        pair_path = self.writer.get_final_path("cryptainers", name + ".crypt.cbor")
+
+        output_path = Path(tempfile.mkdtemp(dir=self.work_dir, prefix="flightbox-")) / flightbox_path.name
+        dump_cryptainer_to_filesystem(output_path, copy.deepcopy(cryptainer))
+        self._write_fixture(
+            name,
+            output_path.read_bytes(),
+            cryptoconf_name=cryptoconf_name,
+            plaintext_size=FLIGHTBOX_PLAINTEXT_SIZE,
+            description="Cryptainer encrypted in one call, written by the filesystem writer of the library (head, "
+            "one chunk, tail) (flightbox asset of a flightbox / two-file WA-CBOR pair)",
+            provenance=self.generation_builder.provenance,
+            expected_ciphertext_size=len(cryptainer["payload_ciphertext_struct"]["ciphertext_value"]),
+            scenarios=NO_PASSPHRASE_SCENARIOS,
+            equivalent_asset_path=pair_path,
+        )
+
+        pair_staging_path = self.writer.get_staging_path(pair_path)
+        dump_cryptainer_to_filesystem(pair_staging_path, copy.deepcopy(cryptainer), offload_payload_ciphertext=True)
+        self.writer.write_sidecar(
+            pair_path,
+            fixture_kind="cryptainer",
+            description="Same cryptainer, written by the filesystem writer of the library as a WA-CBOR cryptainer "
+            "with its offloaded payload (two-file WA-CBOR asset of a flightbox / two-file WA-CBOR pair)",
+            provenance=self.generation_builder.provenance,
+            requirements=self.generation_builder._structure_requirements(cryptoconf_spec["cryptoconf"], None),
+            plaintext=_corpus.to_relpath(self.generation_builder._plaintext_path(FLIGHTBOX_PLAINTEXT_SIZE), pair_path),
+            keystore_pool=_corpus.to_relpath(self.generation_builder.pool_path, pair_path),
+            cryptoconf=_corpus.to_relpath(self.cryptoconf_paths[cryptoconf_name], pair_path),
+            cryptainer_metadata=None,
+            key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_CBOR,
+            document_format=DocumentFormat.CBOR,
+            payload_offloaded=True,
+            equivalent_asset=_corpus.to_relpath(flightbox_path, pair_path),
+            decryption_scenarios=NO_PASSPHRASE_SCENARIOS,
+        )
+
+    def build_streamed_empty_payload(self):
+        file_bytes = self._stream_into_flightbox_file("03_stream_cipher", b"", cryptainer_metadata=None)
+        items = split_flightbox_file_items(file_bytes)
+        assert len(items) == 2 and not any(is_flightbox_chunk(item) for item in items), "Chunks of an empty payload"
+        self._write_fixture(
+            "03_empty_payload_stream_cipher",
+            file_bytes,
+            cryptoconf_name="03_stream_cipher",
+            plaintext_size=0,
+            description="Empty payload streamed by the encryption pipeline through a stream cipher, hence a head "
+            "and a tail without any chunk",
+            provenance=self.generation_builder.provenance,
+            expected_ciphertext_size=0,
+            scenarios=NO_PASSPHRASE_SCENARIOS,
+        )
+
+    # Synthesized files
+
+    def build_synthesized_files(self, recording_items: list):
+        warning, error = "WARNING", "ERROR"
+        label = FLIGHTBOX_FILE_LABEL
+        head, *chunks, tail = recording_items
+        head_offset = len(label)
+        chunks_bytes = b"".join(chunks)
+        tail_offset = head_offset + len(head) + len(chunks_bytes)
+        recording_prefix = label + head + chunks_bytes  # Up to the tail
+        recording = recording_prefix + tail
+        chunk_contents = [get_flightbox_chunk_content(chunk) for chunk in chunks]
+        ciphertext_size = sum(len(content) for content in chunk_contents)
+        tail_document = load_from_cbor_bytes(tail)
+        assert dump_flightbox_document(tail_document) == tail  # Synthesized documents are encoded like genuine ones
+        assert tail_document["cryptainer_state"] == CRYPTAINER_STATES.FINISHED
+
+        recording_scenarios = self.settings["recording_scenarios"]
+        success_scenario = recording_scenarios[0]
+        assert success_scenario["expected"] == "success", success_scenario
+
+        def _unfinished(offset):
+            return (warning, offset, FLIGHTBOX_UNFINISHED_MESSAGE)
+
+        def _write(name, file_bytes, legacy_forms, notes, **kwargs):
+            kwargs.setdefault("expected_ciphertext_size", None if kwargs.get("expected_rejection") else ciphertext_size)
+            self._write_fixture(
+                name,
+                file_bytes,
+                cryptoconf_name="01_streamed_signed",
+                plaintext_size=FLIGHTBOX_PLAINTEXT_SIZE,
+                provenance=_corpus.build_provenance("synthesized", legacy_forms=legacy_forms, notes=notes),
+                **kwargs
+            )
+
+        # Amended file: an earlier tail without the plaintext signature, then the tail adding it
+        earlier_tail_document = copy.deepcopy(tail_document)
+        del earlier_tail_document["payload_plaintext_signatures"][0]["payload_signature_struct"]
+        _write(
+            "04_amended_signature_added",
+            recording_prefix + dump_flightbox_document(earlier_tail_document) + tail,
+            ["flightbox_amendment"],
+            "Items of the 01 recording, whose tail is preceded by a copy without the signature struct of its plaintext "
+            "signature, so that the tail is an amendment adding this signature",
+            description="Amended recording: a first tail without the plaintext signature, then an amendment adding "
+            "it, so the amendment is the cryptainer loaded, without any finding",
+            scenarios=recording_scenarios,
+        )
+
+        # Unfinished files, cut in a chunk and in the tail
+        cut_chunk, cut_content = chunks[1], chunk_contents[1]
+        cut_chunk_offset = head_offset + len(head) + len(chunks[0])
+        kept_size = len(cut_content) // 2
+        _write(
+            "05_unfinished_cut_in_chunk",
+            label + head + chunks[0] + cut_chunk[: len(cut_chunk) - len(cut_content) + kept_size],
+            ["flightbox_cut_item"],
+            "Items of the 01 recording, up to the middle of the content of its second chunk",
+            description="Interrupted recording, cut in the content of its second chunk: unfinished cryptainer of the "
+            "head, with the ciphertext present (not decryptable)",
+            expected_state=CRYPTAINER_STATES.STARTED,
+            expected_findings=[
+                _unfinished(head_offset),
+                (
+                    warning,
+                    cut_chunk_offset,
+                    "Incomplete chunk at offset %d, %d of its %d bytes present"
+                    % (cut_chunk_offset, kept_size, len(cut_content)),
+                ),
+            ],
+            expected_ciphertext_size=len(chunk_contents[0]) + kept_size,
+        )
+        _write(
+            "06_unfinished_cut_in_tail",
+            recording_prefix + tail[: len(tail) // 2],
+            ["flightbox_cut_item"],
+            "Items of the 01 recording, up to the middle of its tail",
+            description="Interrupted recording, cut in its tail: unfinished cryptainer of the head, with all the "
+            "ciphertext (not decryptable)",
+            expected_state=CRYPTAINER_STATES.STARTED,
+            expected_findings=[
+                _unfinished(head_offset),
+                (warning, tail_offset, "Incomplete document at offset %d" % tail_offset),
+            ],
+        )
+
+        # Inconsistent files
+        renamed_device_document = copy.deepcopy(tail_document)
+        renamed_device_document["cryptainer_metadata"]["compat_device"] = "compat-flightbox-camera-renamed"
+        _write(
+            "07_inconsistent_tail_metadata",
+            recording_prefix + dump_flightbox_document(renamed_device_document),
+            ["flightbox_inconsistent_documents"],
+            "Items of the 01 recording, whose tail has another value of the compat_device metadata than the head",
+            description="Recording whose tail has other cryptainer metadata than its head: the tail is loaded, with "
+            "an error finding, and decrypted, its metadata differing from the copy protected by the key layers",
+            expected_findings=[
+                (
+                    error,
+                    tail_offset,
+                    "Document at offset %d differs from the document at offset %d, at "
+                    "cryptainer_metadata.compat_device" % (tail_offset, head_offset),
+                )
+            ],
+            scenarios=[
+                dict(
+                    success_scenario,
+                    description="Decryption succeeds, with the inconsistency and the metadata mismatch reported",
+                    expected_warnings=["FLIGHTBOX_FILE_ERROR", "METADATA_INTEGRITY_ERROR"],
+                )
+            ],
+        )
+
+        other_cryptainer = encrypt_payload_into_cryptainer(
+            self._get_plaintext(FLIGHTBOX_PLAINTEXT_SIZE),
+            cryptoconf=self.profile["cryptoconfs"]["01_streamed_signed"]["cryptoconf"],
+            cryptainer_metadata=self.settings["recording_metadata"],
+            keystore_pool=self.generation_builder._get_pool_copy(),
+            key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_CBOR,
+        )
+        other_key_document = copy.deepcopy(tail_document)
+        other_key_ciphertext = other_cryptainer["payload_cipher_layers"][1]["key_ciphertext"]
+        assert other_key_ciphertext != other_key_document["payload_cipher_layers"][1]["key_ciphertext"]
+        other_key_document["payload_cipher_layers"][1]["key_ciphertext"] = other_key_ciphertext
+        _write(
+            "08_inconsistent_tail_key_ciphertext",
+            recording_prefix + dump_flightbox_document(other_key_document),
+            ["flightbox_inconsistent_documents"],
+            "Items of the 01 recording, whose tail has, in its second payload layer, the key ciphertext of another "
+            "encryption with the same cryptoconf",
+            description="Recording whose tail has another key ciphertext than its head: the tail is loaded, with an "
+            "error finding, and its decryption fails at the MAC tag check of the payload layer of this key",
+            expected_findings=[
+                (
+                    error,
+                    tail_offset,
+                    "Document at offset %d differs from the document at offset %d, at "
+                    "payload_cipher_layers[1].key_ciphertext" % (tail_offset, head_offset),
+                )
+            ],
+            scenarios=[
+                dict(
+                    success_scenario,
+                    description="All keys are available, but the key of the tail doesn't decrypt the ciphertext",
+                    expected="failure",
+                    expected_errors=["FLIGHTBOX_FILE_ERROR", "SYMMETRIC_DECRYPTION_ERROR"],
+                )
+            ],
+        )
+
+        replacing_document = copy.deepcopy(tail_document)
+        signature_struct = replacing_document["payload_cipher_layers"][1]["payload_ciphertext_signatures"][0][
+            "payload_signature_struct"
+        ]
+        signature_struct["signature_value"] = _corrupt_bytes(signature_struct["signature_value"])
+        amendment_offset = tail_offset + len(tail)
+        _write(
+            "09_inconsistent_amendment_replacing_signature",
+            recording + dump_flightbox_document(replacing_document),
+            ["flightbox_amendment", "flightbox_inconsistent_documents"],
+            "Items of the 01 recording, followed by an amendment copying its tail, but with a corrupted signature "
+            "value of its ciphertext signature",
+            description="Recording with an amendment replacing a ciphertext signature (by a corrupted one): the "
+            "amendment is loaded, with an error finding, and decrypted, its signature failing",
+            expected_findings=[
+                (
+                    error,
+                    amendment_offset,
+                    "Document at offset %d replaces payload_cipher_layers[1].payload_ciphertext_signatures[0]."
+                    "payload_signature_struct, present in the document at offset %d" % (amendment_offset, tail_offset),
+                )
+            ],
+            scenarios=[
+                dict(
+                    success_scenario,
+                    description="Decryption succeeds, with the inconsistency and the corrupted signature reported",
+                    expected_warnings=["FLIGHTBOX_FILE_ERROR", "SIGNATURE_ERROR"],
+                )
+            ],
+        )
+
+        _write(
+            "10_inconsistent_two_started_documents",
+            recording_prefix + head,
+            ["flightbox_inconsistent_documents"],
+            "Items of the 01 recording, whose tail is replaced by a copy of its head",
+            description="Recording whose second document is a STARTED one, a copy of the head: this second document "
+            "is loaded, unfinished, with an error finding (not decryptable)",
+            expected_state=CRYPTAINER_STATES.STARTED,
+            expected_findings=[
+                (
+                    error,
+                    tail_offset,
+                    "Document at offset %d has cryptainer_state 'STARTED' instead of 'FINISHED'" % tail_offset,
+                ),
+                _unfinished(tail_offset),
+            ],
+        )
+
+        # Damaged files
+        garbage = bytes(16)
+        _write(
+            "11_damaged_garbage_after_chunks",
+            recording_prefix + garbage + tail,
+            ["flightbox_invalid_item"],
+            "Items of the 01 recording, with %d zero bytes inserted between its chunks and its tail" % len(garbage),
+            description="Recording with garbage after its chunks: reading stops there, with an error finding, so "
+            "the head is loaded, unfinished, with all the ciphertext (not decryptable)",
+            expected_state=CRYPTAINER_STATES.STARTED,
+            expected_findings=[
+                _unfinished(head_offset),
+                (
+                    error,
+                    tail_offset,
+                    "Invalid item at offset %d: neither a byte string nor a map (initial byte 0x00)" % tail_offset,
+                ),
+            ],
+        )
+        after_tail_offset = tail_offset + len(tail)
+        _write(
+            "12_damaged_chunk_after_tail",
+            recording + chunks[0],
+            ["flightbox_invalid_item"],
+            "Items of the 01 recording, followed by a copy of its first chunk",
+            description="Recording with a chunk after its tail: reading stops there, with an error finding, and the "
+            "tail is loaded and decrypted, with the ciphertext of the chunks before it",
+            expected_findings=[
+                (error, after_tail_offset, "Invalid item at offset %d: chunk after the tail of the file" % after_tail_offset)
+            ],
+            scenarios=[
+                dict(
+                    success_scenario,
+                    description="Decryption succeeds, with the damaged item reported",
+                    expected_warnings=["FLIGHTBOX_FILE_ERROR"],
+                )
+            ],
+        )
+
+        # Refused files
+        other_label = label[:4] + struct.pack(">I", 0x57414354) + label[8:]  # Tag "WACT" instead of "WACS"
+        assert len(other_label) == len(label) and other_label != label
+        _write(
+            "13_refused_other_label_tag",
+            other_label + recording[len(label) :],
+            ["flightbox_other_label_tag"],
+            "The 01 recording, whose label has the tag 0x57414354 (\"WACT\") instead of 0x57414353 (\"WACS\")",
+            description="Recording whose label has another tag: it is not a flightbox file, and is refused",
+            expected_rejection="is not a flightbox file: it doesn't start with the flightbox label",
+        )
+        _write(
+            "14_refused_cut_in_head",
+            label + head[: len(head) // 2],
+            ["flightbox_cut_item"],
+            "The label and the first half of the head of the 01 recording",
+            description="Recording cut in its head: it holds no complete cryptainer, and is refused",
+            expected_rejection="holds no complete cryptainer: Incomplete document at offset %d" % head_offset,
+        )
+        _write(
+            "15_refused_chunk_before_head",
+            label + chunks[0] + head,
+            ["flightbox_invalid_item"],
+            "The label, the first chunk and the head of the 01 recording, in this order",
+            description="File whose first item is a chunk: it holds no complete cryptainer, and is refused",
+            expected_rejection="holds no complete cryptainer: Chunk at offset %d before any document" % head_offset,
+        )
 
 
 def generate_current_generation(profile_name: str, generation: str, corpus_dir: Path = _corpus.CORPUS_DIR) -> list:

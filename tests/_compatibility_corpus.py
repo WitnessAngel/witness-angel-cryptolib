@@ -41,6 +41,10 @@ ASSET_SUFFIXES_TO_KINDS = {
 DOCUMENT_FORMAT_EXTENSIONS = (".json", ".cbor")
 DOCUMENT_FIXTURE_KINDS = ("cipherdict", "signature", "cryptoconf", "cryptainer")
 
+# Flightbox files ("x.flightbox") are cryptainers in a layout of their own, without format extension
+FLIGHTBOX_FILE_SUFFIX = ".flightbox"
+FLIGHTBOX_DOCUMENT_FORMAT = "flightbox"  # Their "document_format" in sidecars, besides "json" and "cbor"
+
 # Directories of the corpus which are split into generations (plaintexts are shared by all generations)
 GENERATION_KIND_DIRNAMES = ("keystores", "cipherdicts", "signatures", "cryptoconfs", "cryptainers")
 
@@ -89,11 +93,13 @@ def is_sidecar_path(path: Path) -> bool:
 
 
 def get_fixture_kind_from_asset_name(asset_name: str):
-    """Return the fixture kind of a file asset given by its name (e.g. "cryptainer" for "x.crypt", "x.crypt.json"
-    and "x.crypt.cbor"), or None if this name is not the one of an asset."""
+    """Return the fixture kind of a file asset given by its name (e.g. "cryptainer" for "x.crypt", "x.crypt.json",
+    "x.crypt.cbor" and "x.flightbox"), or None if this name is not the one of an asset."""
     has_format_extension = asset_name.endswith(DOCUMENT_FORMAT_EXTENSIONS)
     if has_format_extension:
         asset_name = asset_name.rsplit(".", 1)[0]
+    if PurePosixPath(asset_name).suffix == FLIGHTBOX_FILE_SUFFIX:
+        return None if has_format_extension else "cryptainer"  # E.g. "x.flightbox.json" can only be a sidecar
     fixture_kind = ASSET_SUFFIXES_TO_KINDS.get(PurePosixPath(asset_name).suffix)
     if has_format_extension and fixture_kind not in DOCUMENT_FIXTURE_KINDS:
         return None  # E.g. "x.bin.json", which can only be a sidecar
@@ -185,10 +191,14 @@ def compute_file_sha256(path: Path) -> str:
 
 
 def list_asset_files(asset_path: Path) -> list:
-    """Return the files making up an asset: the file itself (plus an offloaded payload), or all files of a directory."""
+    """Return the files making up an asset: the file itself (plus an offloaded payload), or all files of a directory.
+
+    A flightbox file holds its ciphertext, so a file named after it with ".payload" is not part of it."""
     if asset_path.is_dir():
         return sorted(p for p in asset_path.rglob("*") if p.is_file())
     files = [asset_path]
+    if asset_path.name.endswith(FLIGHTBOX_FILE_SUFFIX):
+        return files
     offloaded_payload_path = asset_path.with_name(asset_path.name + ".payload")
     if offloaded_payload_path.exists():
         files.append(offloaded_payload_path)
@@ -438,10 +448,15 @@ def get_declared_document_format(sidecar: dict) -> str:
 
 def load_document_asset(sidecar_path: Path):
     """Load the document tree of a cipherdict, signature, cryptoconf or cryptainer asset (without its offloaded
-    payload), whatever its format."""
+    payload), whatever its format; for a flightbox file, this is its last complete document, with the offloaded
+    payload marker (FlightboxFileError is raised for a file to refuse)."""
+    from wacryptolib.cryptainer import read_flightbox_file
     from wacryptolib.utilities import load_from_document_file
 
-    return load_from_document_file(get_asset_path(sidecar_path))
+    asset_path = get_asset_path(sidecar_path)
+    if asset_path.name.endswith(FLIGHTBOX_FILE_SUFFIX):
+        return read_flightbox_file(asset_path, include_payload_ciphertext=False).cryptainer
+    return load_from_document_file(asset_path)
 
 
 def get_raw_extjson_tree(asset_path: Path, document):
@@ -449,6 +464,8 @@ def get_raw_extjson_tree(asset_path: Path, document):
     validation): the asset itself if it is Extended JSON, else the RELAXED Extended JSON form of its tree."""
     from wacryptolib.utilities import DocumentFormat, detect_document_format, dump_to_json_bytes
 
+    if asset_path.name.endswith(FLIGHTBOX_FILE_SUFFIX):  # Documents of flightbox files are WA-CBOR
+        return json.loads(dump_to_json_bytes(document))
     raw_document = asset_path.read_bytes()
     if detect_document_format(raw_document, filename=asset_path.name) == DocumentFormat.JSON:
         return json.loads(raw_document)
@@ -456,20 +473,32 @@ def get_raw_extjson_tree(asset_path: Path, document):
 
 
 def check_document_format(sidecar_path: Path, sidecar: dict):
-    """The format of a document asset, recognized like the library does, must be the one its sidecar declares."""
+    """The format of a document asset, recognized like the library does, must be the one its sidecar declares;
+    flightbox files are recognized by their name, since some of them are to be refused for their content."""
+    from wacryptolib.cryptainer import FLIGHTBOX_FILE_FORMAT, get_cryptainer_file_format_from_filename
     from wacryptolib.utilities import detect_document_format
 
     asset_path = get_asset_path(sidecar_path)
+    is_flightbox_file = get_cryptainer_file_format_from_filename(asset_path.name) == FLIGHTBOX_FILE_FORMAT
+    if is_flightbox_file or get_declared_document_format(sidecar) == FLIGHTBOX_DOCUMENT_FORMAT:
+        assert is_flightbox_file and get_declared_document_format(sidecar) == FLIGHTBOX_DOCUMENT_FORMAT, (
+            "Asset %s is %sa flightbox file, unlike what its sidecar declares"
+            % (asset_path, "" if is_flightbox_file else "not ")
+        )
+        return
     detected_format = detect_document_format(asset_path.read_bytes(), filename=asset_path.name)
     assert detected_format == get_declared_document_format(sidecar), (
         "Asset %s is in %s format, unlike what its sidecar declares" % (asset_path, detected_format)
     )
 
 
-def check_equivalent_asset(sidecar_path: Path, sidecar: dict):
+def check_equivalent_asset(sidecar_path: Path, sidecar: dict, work_dir: Path = None):
     """Check that the Extended JSON and WA-CBOR assets of a pair, which reference each other, load to equal trees,
     and that converting either one with the library reproduces the other byte for byte (offloaded payloads
-    included)."""
+    included).
+
+    For a pair made of a flightbox file and a two-file WA-CBOR cryptainer, the conversions are written into
+    temporary directories (inside `work_dir`, if given)."""
     from wacryptolib.utilities import convert_document_tree_to_bytes
 
     asset_path = get_asset_path(sidecar_path)
@@ -482,6 +511,10 @@ def check_equivalent_asset(sidecar_path: Path, sidecar: dict):
     )
     equivalent_format = get_declared_document_format(equivalent_sidecar)
     assert equivalent_format != get_declared_document_format(sidecar), (asset_path, equivalent_asset_path)
+
+    if FLIGHTBOX_DOCUMENT_FORMAT in (get_declared_document_format(sidecar), equivalent_format):
+        _check_equivalent_cryptainer_layouts(asset_path, equivalent_asset_path, equivalent_sidecar, work_dir=work_dir)
+        return
 
     document = load_document_asset(sidecar_path)
     equivalent_document = load_document_asset(equivalent_sidecar_path)
@@ -498,6 +531,35 @@ def check_equivalent_asset(sidecar_path: Path, sidecar: dict):
     assert [path.read_bytes() for path in payload_files] == [path.read_bytes() for path in equivalent_payload_files], (
         "Offloaded payloads of %s and %s differ" % (asset_path, equivalent_asset_path)
     )
+
+
+def _check_equivalent_cryptainer_layouts(asset_path: Path, equivalent_asset_path: Path, equivalent_sidecar: dict,
+                                         work_dir: Path = None):
+    """Check that a flightbox file and a two-file WA-CBOR cryptainer load to equal cryptainers, and that writing
+    the cryptainer of one asset in the layout of the other, with the filesystem writer of the library, reproduces
+    the files of the other asset byte for byte (the convert-format command of the CLI is checked by the test suite)."""
+    import tempfile
+
+    from wacryptolib.cryptainer import dump_cryptainer_to_filesystem, load_cryptainer_from_filesystem
+    from wacryptolib.utilities import dump_to_cbor_bytes
+
+    cryptainer = load_cryptainer_from_filesystem(asset_path)
+    equivalent_cryptainer = load_cryptainer_from_filesystem(equivalent_asset_path)
+    assert dump_to_cbor_bytes(cryptainer) == dump_to_cbor_bytes(equivalent_cryptainer), (
+        "Assets %s and %s have different cryptainers" % (asset_path, equivalent_asset_path)
+    )
+
+    with tempfile.TemporaryDirectory(dir=work_dir, prefix="equivalent-") as output_dir:
+        output_path = Path(output_dir) / equivalent_asset_path.name
+        dump_cryptainer_to_filesystem(
+            output_path, cryptainer, offload_payload_ciphertext=equivalent_sidecar["payload_offloaded"]
+        )
+        expected_files = {path.name: path.read_bytes() for path in list_asset_files(equivalent_asset_path)}
+        written_files = {path.name: path.read_bytes() for path in sorted(Path(output_dir).iterdir())}
+        assert written_files == expected_files, "Converting %s doesn't reproduce %s byte for byte" % (
+            asset_path,
+            equivalent_asset_path,
+        )
 
 
 # BEHAVIORAL CHECKS OF FIXTURES (raising AssertionError, or another exception, on failure) #
@@ -742,15 +804,20 @@ def count_cryptainer_signatures(cryptainer: dict) -> int:
 TRUSTEE_DEPENDENT_ERROR_TYPES = {"ASYMMETRIC_DECRYPTION_ERROR"}
 
 
-def run_cryptainer_decryption_scenario(cryptainer_path: Path, keystore_pool, scenario: dict) -> tuple:
+def run_cryptainer_decryption_scenario(cryptainer_path: Path, keystore_pool, scenario: dict, return_report=False):
     """Decrypt a freshly loaded cryptainer, and return (payload or None, sorted list of the distinct error types of
-    the decryption report, count of the signature verifications performed)."""
+    the decryption report, count of the signature verifications performed), plus the report if `return_report`.
+
+    As in applications, the loading and the decryption share one operation report, which starts with the findings
+    of the loading of a flightbox file (entries of type FLIGHTBOX_FILE_ERROR)."""
     from unittest import mock
 
     import wacryptolib.cryptainer._decryptor as decryptor_module
-    from wacryptolib.cryptainer import decrypt_payload_from_cryptainer, load_cryptainer_from_filesystem
+    from wacryptolib.cryptainer import OperationReport, decrypt_payload_from_cryptainer
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
 
-    cryptainer = load_cryptainer_from_filesystem(cryptainer_path)
+    operation_report = OperationReport()
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_path, operation_report=operation_report)
     verified_signature_count = 0
 
     def _verify_message_signature(**kwargs):
@@ -763,18 +830,21 @@ def run_cryptainer_decryption_scenario(cryptainer_path: Path, keystore_pool, sce
     with mock.patch.object(
         decryptor_module, "verify_message_signature", side_effect=_verify_message_signature
     ) as verify_message_signature_spy:
-        payload, operation_report = decrypt_payload_from_cryptainer(
+        payload, returned_operation_report = decrypt_payload_from_cryptainer(
             cryptainer,
             keystore_pool=keystore_pool,
             passphrase_mapper=parse_passphrase_mapper(scenario["passphrase_mapper"]),
+            operation_report=operation_report,
         )
+    assert returned_operation_report is operation_report
     error_entries = operation_report.get_error_entries()
     if payload is not None:
         error_entries = check_and_strip_unauthenticated_payload_entry(
             cryptainer, operation_report, has_verified_signature=bool(verified_signature_count)
         )
     error_types = sorted({entry["entry_type"] for entry in error_entries})
-    return payload, error_types, verify_message_signature_spy.call_count
+    result = (payload, error_types, verify_message_signature_spy.call_count)
+    return result + (operation_report,) if return_report else result
 
 
 def check_and_strip_unauthenticated_payload_entry(cryptainer, operation_report, has_verified_signature: bool) -> list:
@@ -855,12 +925,97 @@ def check_key_ciphertext_formats(cryptainer: dict, declared_key_ciphertext_forma
     assert key_ciphertext_formats == expected_formats, (key_ciphertext_formats, declared_key_ciphertext_format)
 
 
+def is_cryptainer_expected_valid(sidecar: dict) -> bool:
+    """Whether a cryptainer fixture must pass the cryptainer validation of the library: all of them, but flightbox
+    files expected to be refused, to be unfinished, or to be loaded with an error finding."""
+    return (
+        "expected_rejection" not in sidecar
+        and sidecar.get("expected_state", "FINISHED") == "FINISHED"
+        and not any(finding["criticity"] == "ERROR" for finding in sidecar.get("expected_load_findings", ()))
+    )
+
+
+def check_flightbox_findings(findings, expected_findings: list, location):
+    """Check the findings of the reading of a flightbox file against the "expected_load_findings" of its sidecar:
+    same number, same order, and each with its criticity, its offset and its message fragment."""
+    actual_findings = [(finding.criticity, finding.offset, finding.message) for finding in findings]
+    assert len(actual_findings) == len(expected_findings), ("Unexpected findings of %s" % location, actual_findings)
+    for (criticity, offset, message), expected in zip(actual_findings, expected_findings):
+        assert (criticity, offset) == (expected["criticity"], expected["offset"]) and expected["message"] in message, (
+            "Unexpected finding of %s" % location,
+            (criticity, offset, message),
+            expected,
+        )
+
+
+def check_flightbox_report_entries(operation_report, expected_findings: list, location):
+    """Check that an operation report starts with one FLIGHTBOX_FILE_ERROR entry per expected finding of a flightbox
+    file (with its criticity, offset and message fragment), and has no other entry of this type."""
+    from wacryptolib.cryptainer import DecryptionErrorType
+
+    entries = operation_report.get_all_entries()
+    flightbox_entries = [entry for entry in entries if entry["entry_type"] == DecryptionErrorType.FLIGHTBOX_FILE_ERROR]
+    assert entries[: len(flightbox_entries)] == flightbox_entries, "Late flightbox file entries for %s" % (location,)
+    assert len(flightbox_entries) == len(expected_findings), (
+        "Unexpected flightbox file entries for %s" % (location,),
+        [entry["entry_message"] for entry in flightbox_entries],
+    )
+    for entry, expected in zip(flightbox_entries, expected_findings):
+        assert entry["entry_criticity"] == expected["criticity"], (location, entry, expected)
+        assert ", at offset %d: " % expected["offset"] in entry["entry_message"], (location, entry, expected)
+        assert expected["message"] in entry["entry_message"], (location, entry, expected)
+
+
+def check_flightbox_file_loading(sidecar_path: Path, sidecar: dict) -> bool:
+    """Check how a flightbox file fixture loads, with and without its ciphertext: refused with the expected error,
+    or read in the expected state, with the expected ciphertext size and findings, which the standard loader adds
+    to an operation report. Return False for a refused file, which has nothing else to check."""
+    from wacryptolib.cryptainer import CRYPTAINER_STATES, OperationReport, load_cryptainer_from_filesystem
+    from wacryptolib.cryptainer import read_flightbox_file
+    from wacryptolib.exceptions import FlightboxFileError
+    from wacryptolib.utilities import dump_to_cbor_bytes
+
+    asset_path = get_asset_path(sidecar_path)
+
+    if "expected_rejection" in sidecar:
+        for include_payload_ciphertext in (True, False):
+            try:
+                load_cryptainer_from_filesystem(asset_path, include_payload_ciphertext=include_payload_ciphertext)
+            except FlightboxFileError as exc:
+                assert sidecar["expected_rejection"] in str(exc), (asset_path, str(exc))
+            else:
+                raise AssertionError("Flightbox file %s was not refused" % asset_path)
+        return False
+
+    expected_findings = sidecar.get("expected_load_findings", [])
+    content = read_flightbox_file(asset_path)
+    check_flightbox_findings(content.findings, expected_findings, asset_path)
+    assert content.cryptainer["cryptainer_state"] == sidecar.get("expected_state", CRYPTAINER_STATES.FINISHED)
+    assert len(content.payload_ciphertext) == content.ciphertext_size
+    if "expected_ciphertext_size" in sidecar:
+        assert content.ciphertext_size == sidecar["expected_ciphertext_size"], (asset_path, content.ciphertext_size)
+
+    # Reading without the ciphertext (e.g. to analyse a cryptainer) gives the same document and findings
+    light_content = read_flightbox_file(asset_path, include_payload_ciphertext=False)
+    assert light_content.findings == content.findings, asset_path
+    assert dump_to_cbor_bytes(light_content.cryptainer) == dump_to_cbor_bytes(content.cryptainer), asset_path
+    assert light_content.payload_ciphertext is None and light_content.ciphertext_size == content.ciphertext_size
+
+    # The standard loader, as used by applications, gives the same cryptainer and adds the findings to a report
+    operation_report = OperationReport()
+    cryptainer = load_cryptainer_from_filesystem(asset_path, operation_report=operation_report)
+    check_flightbox_report_entries(operation_report, expected_findings, asset_path)
+    assert cryptainer["payload_ciphertext_struct"]["ciphertext_value"] == content.payload_ciphertext
+    return True
+
+
 def check_cryptainer_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
     import shutil
 
-    from wacryptolib.cryptainer import ReadonlyCryptainerStorage, check_cryptainer_sanity
-    from wacryptolib.cryptainer import extract_metadata_from_cryptainer, load_cryptainer_from_filesystem
-    from wacryptolib.keystore import FilesystemKeystorePool
+    from wacryptolib.cryptainer import CRYPTAINER_STATES, ReadonlyCryptainerStorage, check_cryptainer_sanity
+    from wacryptolib.cryptainer import decrypt_payload_from_cryptainer, extract_metadata_from_cryptainer
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
+    from wacryptolib.exceptions import SchemaValidationError, ValidationError
     from wacryptolib.utilities import convert_to_extjson
 
     asset_path = get_asset_path(sidecar_path)
@@ -869,25 +1024,49 @@ def check_cryptainer_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
         assert is_canonical == (sidecar["extjson_flavor"] == "canonical"), "Unexpected extended JSON flavor"
     assert asset_path.with_name(asset_path.name + ".payload").exists() == sidecar["payload_offloaded"]
 
-    check_cryptainer_sanity(get_raw_extjson_tree(asset_path, load_document_asset(sidecar_path)), jsonschema_mode=True)
+    if get_declared_document_format(sidecar) == FLIGHTBOX_DOCUMENT_FORMAT:
+        if not check_flightbox_file_loading(sidecar_path, sidecar):
+            return  # Refused as expected, so there is nothing to decrypt
+    expected_load_findings = sidecar.get("expected_load_findings", [])
+    has_error_finding = any(finding["criticity"] == "ERROR" for finding in expected_load_findings)
+
+    # Only finished cryptainers, loaded without error finding, must pass the validation
+    is_expected_valid = is_cryptainer_expected_valid(sidecar)
     cryptainer = load_cryptainer_from_filesystem(asset_path)
-    check_cryptainer_sanity(cryptainer)
+    if is_expected_valid:
+        check_cryptainer_sanity(
+            get_raw_extjson_tree(asset_path, load_document_asset(sidecar_path)), jsonschema_mode=True
+        )
+        check_cryptainer_sanity(cryptainer)
     if "cryptainer_metadata" in sidecar:  # Recorded in relaxed Extended JSON form
         assert convert_to_extjson(extract_metadata_from_cryptainer(cryptainer)) == sidecar["cryptainer_metadata"]
     check_key_ciphertext_formats(cryptainer, sidecar.get("key_ciphertext_format", "json"))
     expected_signature_count = count_cryptainer_signatures(cryptainer)
 
     pool_sidecar = load_referenced_pool_sidecar(sidecar_path, sidecar["keystore_pool"])
-    _check_cryptainer_analysis(asset_path, pool_sidecar)
+    if is_expected_valid:
+        _check_cryptainer_analysis(asset_path, pool_sidecar)
 
     plaintext = get_cryptainer_plaintext(sidecar_path, sidecar)
 
-    for scenario in sidecar["decryption_scenarios"]:
+    if cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED:
+        # E.g. an interrupted recording, which the decryptor refuses, since its payload MACs are missing
+        try:
+            decrypt_payload_from_cryptainer(
+                cryptainer, keystore_pool=copy_keystore_pool(sidecar_path, sidecar["keystore_pool"], work_dir)
+            )
+        except SchemaValidationError:
+            pass
+        else:
+            raise AssertionError("Unfinished cryptainer %s was decrypted" % asset_path)
+
+    for scenario in sidecar.get("decryption_scenarios", []):
         # Each scenario gets fresh copies, so that no state (e.g. cached keys) leaks between scenarios
         keystore_pool = copy_keystore_pool(sidecar_path, sidecar["keystore_pool"], work_dir)
-        payload, error_types, signature_verification_count = run_cryptainer_decryption_scenario(
-            asset_path, keystore_pool, scenario
+        payload, error_types, signature_verification_count, operation_report = run_cryptainer_decryption_scenario(
+            asset_path, keystore_pool, scenario, return_report=True
         )
+        check_flightbox_report_entries(operation_report, expected_load_findings, (asset_path, scenario["name"]))
         if scenario["expected"] == "success":
             assert payload == plaintext, "Scenario %r did not return the original plaintext" % scenario["name"]
             expected_error_types = set(scenario.get("expected_warnings", [])) - TRUSTEE_DEPENDENT_ERROR_TYPES
@@ -903,8 +1082,7 @@ def check_cryptainer_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
             assert error_types, scenario["name"]
             assert set(scenario.get("expected_errors", [])) <= set(error_types), (scenario["name"], error_types)
 
-    # Decryption through a storage of cryptainers, as done by applications
-    first_scenario = sidecar["decryption_scenarios"][0]
+    # Listing, validation and decryption through a storage of cryptainers, as done by applications
     storage_dir = Path(work_dir) / ("storage-" + asset_path.name)
     storage_dir.mkdir()
     for asset_file in list_asset_files(asset_path):
@@ -913,10 +1091,24 @@ def check_cryptainer_fixture(sidecar_path: Path, sidecar: dict, work_dir: Path):
         storage_dir, keystore_pool=copy_keystore_pool(sidecar_path, sidecar["keystore_pool"], work_dir)
     )
     assert storage.list_cryptainer_names() == [Path(asset_path.name)]
-    storage.check_cryptainer_sanity(asset_path.name)
-    payload, _operation_report = storage.decrypt_cryptainer_from_storage(
+    if is_expected_valid:
+        storage.check_cryptainer_sanity(asset_path.name)
+    elif has_error_finding:  # The storage refuses files whose loading has an error finding
+        try:
+            storage.check_cryptainer_sanity(asset_path.name)
+        except ValidationError as exc:
+            error_messages = [finding["message"] for finding in expected_load_findings if finding["criticity"] == "ERROR"]
+            assert any(message in str(exc) for message in error_messages), str(exc)
+        else:
+            raise AssertionError("Cryptainer %s passed the validation of its storage" % asset_path)
+    if not sidecar.get("decryption_scenarios"):
+        return  # Unfinished cryptainer, which can't be decrypted
+    first_scenario = sidecar["decryption_scenarios"][0]
+    payload, operation_report = storage.decrypt_cryptainer_from_storage(
         asset_path.name, passphrase_mapper=parse_passphrase_mapper(first_scenario["passphrase_mapper"])
     )
+    if expected_load_findings:
+        check_flightbox_report_entries(operation_report, expected_load_findings, (asset_path, "storage"))
     expected_payload = plaintext if first_scenario["expected"] == "success" else None
     assert payload == expected_payload, "Unexpected outcome of decryption from storage"
 
@@ -949,7 +1141,7 @@ def check_fixture(sidecar_path: Path, work_dir: Path, backend_name: str = None, 
     if sidecar["fixture_kind"] in DOCUMENT_FIXTURE_KINDS:
         check_document_format(sidecar_path, sidecar)
     if "equivalent_asset" in sidecar:
-        check_equivalent_asset(sidecar_path, sidecar)
+        check_equivalent_asset(sidecar_path, sidecar, work_dir=Path(work_dir))
     fixture_checker = FIXTURE_CHECKERS[sidecar["fixture_kind"]]
     missing_requirements = get_missing_requirements(sidecar, backend_name)
     if missing_requirements:
@@ -1040,6 +1232,8 @@ def find_forbidden_trustees(corpus_dir: Path = CORPUS_DIR) -> list:
             asset_path = get_asset_path(sidecar_path)
             if not asset_path.is_file():
                 continue  # Reported as orphan
+            if "expected_rejection" in sidecar:
+                continue  # Flightbox file holding no complete cryptainer, hence no trustee
             forbidden_trustee_types = collect_trustee_types(load_document_asset(sidecar_path)) - ALLOWED_TRUSTEE_TYPES
             if forbidden_trustee_types:
                 problems.append("Forbidden trustee types %s in %s" % (sorted(forbidden_trustee_types), asset_path))

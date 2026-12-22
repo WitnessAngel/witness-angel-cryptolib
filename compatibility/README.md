@@ -27,7 +27,7 @@ compatibility/
   cryptoconfs/<generation>/         NN_<label>.cryptoconf[.json|.cbor] + sidecars; invalid/ holds cryptoconfs that
                                     must be rejected
   cryptainers/<generation>/         NN_<label>.crypt, or .crypt.json / .crypt.cbor (+ <name>.payload when
-                                    offloaded) + sidecars
+                                    offloaded), or NN_<label>.flightbox + sidecars
 ```
 
 `<ALGO>` (and `<KEY_ALGO>` in key file names, see the keystore pools below) is the algorithm name in uppercase in the
@@ -35,6 +35,7 @@ generations produced before the WA-CBOR one (e.g. `AES_CBC/`), and in lowercase 
 `aes_cbc/`), see "Letter case of names" below. Document assets of generations produced before the WA-CBOR one have
 no format extension (`x.cipherdict`, `x.crypt`...) and are all in Extended JSON; from the WA-CBOR generation on, they
 end with the extension of their format (`x.cipherdict.json`, `x.cipherdict.cbor`, `x.crypt.json`, `x.crypt.cbor`...).
+Flightbox files, from the `2026_flightbox_files` generation on, end with `.flightbox`, which has no format extension.
 
 A **generation** is a set of fixtures produced together, by one library version and one method. Its name is
 `<year>_<label>` (e.g. `2022_v0.9_genuine`, `2026_current`), and it appears as a subdirectory of each fixture kind
@@ -52,6 +53,7 @@ generation.
 | `2026_edge_cases` | current development version | Authenticator private keys protected like wacryptolib <= 0.12 did (DES3 for DSA_DSS), tampered cipherdicts, CANONICAL extjson with the current signature naming, corrupted signature in the legacy `payload_signatures` field, corrupted payload MAC tag, `digest_list` key ciphertexts |
 | `2026_cbor_pairs` | current development version | Extended JSON / WA-CBOR pairs of cipherdicts, signatures, cryptoconfs and cryptainers (inline and offloaded `.crypt.json` / `.crypt.cbor`), invalid WA-CBOR documents; first generation with lowercase names only |
 | `2026_cbor_key_ciphertexts` | current development version | WA-CBOR key ciphertexts (`key_ciphertext_format: "cbor"`) in `.crypt.json` / `.crypt.cbor` pairs, inline and offloaded, with RSA_OAEP, ECIES_X25519 and ML_KEM_768, a 2-of-3 Shamir shared secret over authenticators, nested symmetric key layers, metadata holding a datetime and a float; an Extended JSON twin of the simplest cryptainer, as a size reference; a synthesized cryptainer mixing both key ciphertext formats |
+| `2026_flightbox_files` | current development version | Flightbox files (`.flightbox`, see "Flightbox files" below): a recording streamed in several chunks, with plaintext and ciphertext signatures and metadata; a file written in one call, with its two-file WA-CBOR equivalent; an empty payload encrypted with a stream cipher; synthesized amended, unfinished, inconsistent, damaged and refused files |
 
 ### Letter case of names
 
@@ -114,7 +116,8 @@ cryptainers) are in Extended JSON (see "Extended JSON flavors" below), or, from 
   WA-CBOR one, then `.crypt.json` (Extended JSON) or `.crypt.cbor` (WA-CBOR). When the payload is **offloaded**, the
   cryptainer's `payload_ciphertext_struct` is the marker `{"ciphertext_location": "offloaded"}`, and the ciphertext is
   in the sibling `<name>.payload` file (raw bytes), e.g. `x.crypt.payload`, `x.crypt.json.payload` or
-  `x.crypt.cbor.payload`.
+  `x.crypt.cbor.payload`. From the `2026_flightbox_files` generation on, a cryptainer may also be a **flightbox
+  file** (`x.flightbox`), which holds its ciphertext, hence never has a payload file (see "Flightbox files" below).
   Independently of the file format, the structures serialized then encrypted into each `key_ciphertext` (symkeys,
   shards, key structs, intermediate cipherdicts) are in Extended JSON, or in WA-CBOR when the payload cipher layer or
   symmetric key layer holding that `key_ciphertext` has a `key_ciphertext_format: "cbor"` field (absent means
@@ -148,6 +151,44 @@ In the WA-CBOR generation, each cipherdict, signature, valid cryptoconf and cryp
 `flightbox convert-format`) reproduces the other byte for byte; the offloaded payloads of a cryptainer pair are
 identical too.
 
+### Flightbox files
+
+A flightbox file holds a whole cryptainer in a single file, as specified in
+`docs/specifications/flightbox_file_format.md` of the repository. It is a sequence of CBOR items:
+
+- a 12-byte label, `D9 D9 F8 DA 57 41 43 53 43 42 4F 52`: the CBOR sequence label of RFC 9277, i.e. tag 55800
+  around the tag `0x57414353` (ASCII `WACS`) around the byte string `BOR`, so that a hex dump shows `WACSCBOR`;
+- a head: the WA-CBOR cryptainer document in state `STARTED`, written when the recording starts;
+- chunks: CBOR byte strings of definite length, whose contents, concatenated, are the payload ciphertext;
+- a tail: the `FINISHED` document, written at finalization;
+- possibly amendments: later `FINISHED` documents (e.g. adding a signature), which the library does not write yet.
+
+Every document has the offloaded payload marker as its `payload_ciphertext_struct`. A reader returns the last complete
+document, with the ciphertext of the chunks, and reports **findings** about cut items, invalid items and documents
+which disagree, each with a criticity (`WARNING` or `ERROR`), the offset of the item concerned and a message. Some
+files are **refused** outright, e.g. those with another label, or without any complete document.
+
+The `2026_flightbox_files` generation holds:
+
+- genuine files, written by the library:
+  - `01_`: a recording streamed by the encryption pipeline in pieces of 1000 bytes, hence 6 chunks, with signatures
+    and metadata;
+  - `02_one_call.flightbox`: a cryptainer encrypted in one call, with its two-file WA-CBOR equivalent
+    `02_one_call.crypt.cbor` and its payload file;
+  - `03_`: an empty payload encrypted with CHACHA20_POLY1305, hence a head and a tail without any chunk;
+- synthesized files, assembled from the items of the `01_` recording, under 20 KB each:
+  - `04_`: an amended file;
+  - `05_`, `06_`: unfinished files, cut in a chunk and in the tail;
+  - `07_` to `10_`: inconsistent files (a tail with other metadata, a tail with another key ciphertext, an amendment
+    replacing a signature, two `STARTED` documents);
+  - `11_`, `12_`: damaged files (garbage after the chunks, a chunk after the tail);
+  - `13_` to `15_`: files to refuse (another label tag, a cut in the head, a chunk before the head).
+
+The flightbox file and the two-file cryptainer of `02_one_call` form a **flightbox / two-file WA-CBOR pair**, whose
+sidecars reference each other with `equivalent_asset`. Both load to equal cryptainers. Writing the cryptainer of
+either one in the layout of the other, with the filesystem writer of the library or with `flightbox convert-format`,
+reproduces the files of the other byte for byte.
+
 
 ## Sidecars
 
@@ -161,7 +202,7 @@ Since assets may be `.json` files too, a `.json` file is a **sidecar if and only
 holding `b.crypt.json` and `b.crypt.json.json`, `b.crypt.json` is a cryptainer asset and `b.crypt.json.json` its
 sidecar. The fixture kind of a file asset is given by its last suffix, after an optional final `.json` / `.cbor`
 format extension: `.bin` (plaintext, never with a format extension), `.cipherdict`, `.signature`, `.cryptoconf`,
-`.crypt`.
+`.crypt`, and `.flightbox` (cryptainer, never with a format extension: `x.flightbox.json` is a sidecar).
 
 Sidecars only use standard JSON:
 
@@ -189,8 +230,8 @@ field references by relative path. All schemas forbid unknown fields.
 
 | Field | Meaning |
 |---|---|
-| `document_format` | Format of the asset: `json` (Extended JSON) or `cbor` (WA-CBOR). Absent means `json`. It always matches the format that wacryptolib recognizes from the asset name and content. |
-| `equivalent_asset` | For the assets of an Extended JSON / WA-CBOR pair: relative path to the other asset of the pair, whose sidecar references this asset back. |
+| `document_format` | Format of the asset: `json` (Extended JSON), `cbor` (WA-CBOR), or `flightbox` (flightbox file, for cryptainers only; its documents are in WA-CBOR). Absent means `json`. It always matches the format that wacryptolib recognizes from the asset name and content; for flightbox files, from the name only, since some of them must be refused for their content. |
+| `equivalent_asset` | For the assets of an Extended JSON / WA-CBOR pair, or of a flightbox / two-file WA-CBOR pair: relative path to the other asset of the pair, whose sidecar references this asset back. |
 
 **`provenance`**:
 
@@ -202,7 +243,7 @@ field references by relative path. All schemas forbid unknown fields.
 | `python_version` | Python version used. |
 | `crypto_backend` | `pycryptodome` (native) or `fallback` (pure Python) backend of wacryptolib. |
 | `produced_on` | Production date. |
-| `legacy_forms` | Legacy wire forms present in the asset (mandatory for `synthesized` ones): `canonical_extjson` (CANONICAL extended JSON), `payload_signatures_field` (former name of `payload_ciphertext_signatures`), `rsa_oaep_digest_list_field` (former name of the RSA-OAEP `ciphertext_chunks`), `des3_protected_private_key` (private keys exported with the PEM protections of wacryptolib <= 0.12, including DES-EDE3-CBC for DSA_DSS keys), `mixed_key_ciphertext_formats` (Extended JSON and WA-CBOR key ciphertexts in one cryptainer, which the library reads but never writes, since it uses one key ciphertext format per cryptainer). |
+| `legacy_forms` | Legacy wire forms present in the asset (mandatory for `synthesized` ones): `canonical_extjson` (CANONICAL extended JSON), `payload_signatures_field` (former name of `payload_ciphertext_signatures`), `rsa_oaep_digest_list_field` (former name of the RSA-OAEP `ciphertext_chunks`), `des3_protected_private_key` (private keys exported with the PEM protections of wacryptolib <= 0.12, including DES-EDE3-CBC for DSA_DSS keys), `mixed_key_ciphertext_formats` (Extended JSON and WA-CBOR key ciphertexts in one cryptainer, which the library reads but never writes, since it uses one key ciphertext format per cryptainer). For flightbox files assembled from the items of a genuine one: `flightbox_amendment` (a document after the tail, which the library does not write yet), `flightbox_cut_item` (a file cut inside an item), `flightbox_inconsistent_documents` (documents which disagree, or a document in the wrong state), `flightbox_invalid_item` (an item where it is not allowed: garbage, a chunk after the tail or before the head), `flightbox_other_label_tag` (a label with another tag than "WACS"). |
 | `notes` | Free-form remarks (e.g. dependency versions used for old releases). |
 
 **`requirements`**: `algorithms` lists the cipher, key and signature algorithms involved, and `pem_protections`
@@ -295,9 +336,18 @@ of them must skip the fixture, and must check all others. PEM protections are:
 | `cryptoconf` | Relative path to the cryptoconf the cryptainer was produced from, if any. |
 | `cryptainer_metadata` | Expected unencrypted metadata of the cryptainer (`null` if none), in relaxed Extended JSON form, since sidecars are plain JSON (e.g. `{"$date": "2026-11-17T08:30:15.250Z"}` for a datetime). |
 | `key_ciphertext_format` | Format of the key ciphertexts, as stated by the `key_ciphertext_format` fields of the cryptainer: `json`, `cbor`, or `mixed` (both formats in one cryptainer). Absent means `json`. |
-| `extjson_flavor` | `canonical` or `relaxed`, see above; only for Extended JSON assets (absent for WA-CBOR ones). |
-| `payload_offloaded` | `true` if the ciphertext is in the sibling `<name>.payload` file. |
-| `decryption_scenarios` | Decryption attempts and their expected outcomes, see below. |
+| `extjson_flavor` | `canonical` or `relaxed`, see above; only for Extended JSON assets (absent for WA-CBOR assets and flightbox files). |
+| `payload_offloaded` | `true` if the ciphertext is in the sibling `<name>.payload` file; always `false` for flightbox files. |
+| `decryption_scenarios` | Decryption attempts and their expected outcomes, see below. Optional (and empty in the corpus) for unfinished flightbox files (`expected_state` `STARTED`), which the decryptor refuses; absent for flightbox files to refuse. |
+| `expected_state` | For flightbox files not to refuse: the `cryptainer_state` of the loaded cryptainer, i.e. of the last complete document: `STARTED` (unfinished, e.g. an interrupted recording) or `FINISHED`. Absent means `FINISHED`. |
+| `expected_load_findings` | For flightbox files not to refuse: the findings that loading the file must give, all of them and in this order, each with its `criticity` (`WARNING` or `ERROR`), its `offset` (in bytes from the start of the file, e.g. 12 for the head) and a fragment of its `message` as worded by wacryptolib (e.g. `Incomplete chunk at offset 5123, 504 of its 1008 bytes present`). Absent or empty means none. wacryptolib adds them to the operation report of the loading, and of the decryption, as entries of type `FLIGHTBOX_FILE_ERROR`. |
+| `expected_ciphertext_size` | For flightbox files not to refuse: size in bytes of the payload ciphertext read from the chunks (for a chunk cut short, the bytes present count). |
+| `expected_rejection` | For flightbox files to refuse: a fragment of the error message of wacryptolib (e.g. `holds no complete cryptainer: Chunk at offset 12 before any document`). Loading the file, with or without its ciphertext, must fail. Such sidecars have no other expectation. |
+
+Only finished cryptainers whose sidecar expects neither a rejection nor an `ERROR` finding must pass the cryptainer
+validation of the library. A finished flightbox file loaded with an `ERROR` finding (inconsistent documents, or a
+damaged item after its tail) is still decrypted as its scenarios state, but a cryptainer storage refuses it when
+checking its sanity.
 
 Each **decryption scenario** has:
 
@@ -329,6 +379,11 @@ Each **decryption scenario** has:
    (with `expected_decoding_error`) are rejected by your decoder. For cryptainers, also check that each
    `key_ciphertext` loads in the format stated by its `key_ciphertext_format` field (WA-CBOR ones with a strict
    WA-CBOR decoder), and that these formats match the sidecar's `key_ciphertext_format`.
+6. For flightbox files, load each file, with and without its ciphertext, and check the expected rejection, or the
+   expected state, findings and ciphertext size. Then decrypt it with the passphrases of each scenario; in
+   wacryptolib's decryption report, the findings come first, as `FLIGHTBOX_FILE_ERROR` entries. If your
+   implementation writes flightbox files or two-file cryptainers, write the cryptainer of each asset of the
+   flightbox / two-file WA-CBOR pair in the layout of the other, and compare the files byte for byte.
 
 `tests/_compatibility_corpus.py` is the reference implementation of these checks.
 
@@ -345,6 +400,7 @@ PYTHONPATH=src python scripts/compatibility/generate_current.py post_quantum 202
 PYTHONPATH=src python scripts/compatibility/generate_current.py edge_cases 2027_edge_cases
 PYTHONPATH=src python scripts/compatibility/generate_current.py cbor_pairs 2027_cbor_pairs
 PYTHONPATH=src python scripts/compatibility/generate_current.py cbor_key_ciphertexts 2027_cbor_key_ciphertexts
+PYTHONPATH=src python scripts/compatibility/generate_current.py flightbox_files 2027_flightbox_files
 
 # Fixtures of old releases, each run in its own throwaway virtualenv (or synthesized when it cannot run)
 PYTHONPATH=src python scripts/compatibility/build_legacy_generations.py --only 0.9
@@ -355,7 +411,9 @@ current library, and remove the new generation again if any check fails. Missing
 `plaintexts/`, existing ones are never touched. New generations have lowercase names only, and their document assets
 end with their format extension (e.g. `.cipherdict.json`, `.crypt.json`); the `cbor_pairs` profile writes each
 document as an Extended JSON / WA-CBOR pair, plus invalid WA-CBOR documents, and the `cbor_key_ciphertexts`
-profile writes such pairs of cryptainers with WA-CBOR key ciphertexts. Then run
+profile writes such pairs of cryptainers with WA-CBOR key ciphertexts. The `flightbox_files` profile writes genuine
+flightbox files, and synthesized ones assembled from the items of its streamed recording; it first checks that the
+reader of the library gives, for each of them, the state, findings and ciphertext size it computed. Then run
 `pytest tests/test_compatibility_fixtures.py`, and commit the new generation as-is.
 
 New algorithms must get vectors: the test suite fails when a cipher, signature or asymmetric key algorithm of the

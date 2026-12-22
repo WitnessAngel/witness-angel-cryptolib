@@ -434,8 +434,10 @@ temporary file is the commit, and needs no rollback.
 
 - **Without `--force`**, the rename MUST NOT replace a file: it is done with `renameat2()` and `RENAME_NOREPLACE` on
   Linux, `renamex_np()` and `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
-  `MOVEFILE_REPLACE_EXISTING` on Windows, or else `link()` then `unlink()`. Where none of them is available (a file
-  system without hard links), the tool checks that the flightbox file does not exist, then renames. A flightbox file
+  `MOVEFILE_REPLACE_EXISTING` on Windows, or else `link()` then `unlink()`, which a tool that reaches these calls only
+  through unsafe code or a native shim MAY use on every system (section 11.3 of the flightbox file format
+  specification; the Rust and Java tools, and the Swift tool on Linux, see section 7). Where none of them is available
+  (a file system without hard links), the tool checks that the flightbox file does not exist, then renames. A flightbox file
   which appeared during the run gives `Error: <path> already exists (use --force to overwrite it)`, and is left as it
   is.
 - **With `--force`**, steps 2 (permissions of a replaced regular file) and 3 (read-only flightbox file, Windows) apply
@@ -763,7 +765,7 @@ As of 2026-12-21. "C" is the reference; a port not named on a row behaves like C
 | Directory flush after the commit | Java and Swift have none |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
-| Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>` |
+| Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>`; Java uses `Files.createLink()` then a deletion on every system, Windows included; Swift uses `renamex_np()` on Apple systems, and `link()` then `unlink()` on Linux |
 | Status of write failures | Java and Swift report every failure of the cryptainer output as `WA_STATUS_SINK_WRITE_FAILURE`, in the context `cryptainer writing failed`. In Java, the finalization flushes the payload buffer (64 KiB), so a failure of the last buffered write comes as `finalization failed` with `WA_STATUS_SINK_WRITE_FAILURE`, and `Error: cannot write <payload file>` is left for a failure of the sync or of the close. Swift handles the payload output like C, with a 64 KiB buffer |
 | Error locations | C truncates them to 255 bytes, never inside a `\xNN` escape; Swift to 4095 bytes (the capacity of its location buffers), at a UTF-8 character boundary only, so possibly inside an escape |
 | Java and Swift metadata check | the Java and Swift CLIs decode metadata through a test-support function of the native library |

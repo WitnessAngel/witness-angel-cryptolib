@@ -428,12 +428,17 @@ specification).
 
 A file helper never replaces a file. Its rename fails when `<final>` exists: `renameat2()` with `RENAME_NOREPLACE` on
 Linux, `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
-`MOVEFILE_REPLACE_EXISTING` on Windows, and elsewhere `link()` then `unlink()`. Where none of them is available (a
-file system without hard links), it checks that `<final>` does not exist, then renames, and documents the remaining
+`MOVEFILE_REPLACE_EXISTING` on Windows, and elsewhere `link()` then `unlink()`. A layer whose runtime reaches these
+calls only through unsafe code or a native shim MAY use `link()` then `unlink()` on every system instead, since the link
+refuses an existing `<final>` just as atomically: the Rust host tool (`std::fs::hard_link`, `CreateHardLinkW()` on
+Windows), the Node.js file helper (`fs.link()`), and the Swift file helper and host tool on Linux, whose Glibc module
+does not declare `renameat2()`. Compared with the single call, a crash between both steps leaves `<final>~` beside the
+complete `<final>`, and on Windows the rename is not written through. Where neither is available (a file system without
+hard links, such as FAT and exFAT), it checks that `<final>` does not exist, then renames, and documents the remaining
 race. The Java binding, which reaches none of these calls, uses `Files.createLink()` then a deletion, its file helper
 using `Files.move()` without replacement on Windows instead (a `MoveFileExW()` without write-through), and checks then
 renames where hard links are refused (application directories of Android 10 and later) or `java.nio.file` is missing
-(Android 7).
+(Android 7); the Java host tool uses `Files.createLink()` then a deletion on every system, Windows included.
 
 A host tool behaves as a file helper, `<final>` and `<final>~` both counting as existing outputs, unless it is given
 `--force`. It then deletes a leftover `<final>~` (a symbolic link is removed, not followed), creates `<final>~`

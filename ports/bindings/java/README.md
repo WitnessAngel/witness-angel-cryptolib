@@ -25,7 +25,7 @@ GPL-2.0-or-later like the repository, and an app that links it is a combined wor
 
 | Part | State |
 |---|---|
-| `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08) and on Linux x86_64 (WSL, 2026-12-10): JDK 11, JDK 25, `-Xcheck:jni`, and the release library; with flightbox files (77 JUnit tests), on JDK 21 and JDK 25 under `-Xcheck:jni`, and through `tox -e java_flightbox` in WSL (2026-12-21) |
+| `flightbox` (the JAR), `flightbox-test-support`, `flightbox-natives-desktop` | built and tested on Windows x86_64 (2026-12-08) and on Linux x86_64 (WSL, 2026-12-10): JDK 11, JDK 25, `-Xcheck:jni`, and the release library; with flightbox files (77 JUnit tests), on JDK 21 and JDK 25 under `-Xcheck:jni`, and through `tox -e java_flightbox` in WSL (2026-12-21); on macOS 27.3 arm64 (2026-12-23), `tox -e java_flightbox` passes, the Gradle tests running on JDK 11 and JDK 25, under `-Xcheck:jni` and against the release library |
 | `flightbox-android` (the AAR) | built, with Android lint and the 16 KB alignment check; run in the R8 release build of `android-test-app` |
 | `kotlin-usage-check` | the Kotlin example below, compiled with warnings as errors and run, and the nullness check |
 | `android-test-app` | the instrumented tests pass on API 24 and on an API 36 16 KB page emulator (2026-12-08), driven by hand with `adb`, and the R8 release build creates a cryptainer on both; the same on a Fairphone FP3 phone (Android 13, 2026-12-10); with flightbox files, the 67 instrumented tests pass on both emulators (2026-12-21), not yet run on the phone |

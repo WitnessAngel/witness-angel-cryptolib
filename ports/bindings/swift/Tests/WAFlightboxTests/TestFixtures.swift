@@ -12,8 +12,15 @@ import Testing
 @Suite(.serialized) struct WAFlightboxTests {}
 
 enum TestFixtures {
-    /// The root of the repository, from the path of this file (ports/bindings/swift/Tests/WAFlightboxTests/).
+    /// The root of the repository, from the path of this file (ports/bindings/swift/Tests/WAFlightboxTests/), or
+    /// the copy of the files which the tests read in the host application of a physical device, whose sandbox has
+    /// not the sources (ports/bindings/swift/device_test_host/).
     static let repositoryDirectory: URL = {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("repository"),
+            FileManager.default.fileExists(atPath: bundled.path)
+        {
+            return bundled
+        }
         var directory = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 {
             directory.deleteLastPathComponent()

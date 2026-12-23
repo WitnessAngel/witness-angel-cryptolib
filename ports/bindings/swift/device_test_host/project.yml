@@ -1,0 +1,71 @@
+# This file is part of Witness Angel Cryptolib
+# SPDX-FileCopyrightText: Copyright Prolifik SARL
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# The host application which runs the tests of Tests/WAFlightboxTests on a physical iOS device (task 7.4 of
+# add-java-swift-flightbox-bindings): Xcode refuses to run the tests of a Swift package on a device without a host
+# application. The Xcode project is generated from this file by `xcodegen` and is not committed. See README.md.
+name: WAFlightboxTestHost
+options:
+  bundleIdPrefix: com.prolifik
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: ""   # set with DEVELOPMENT_TEAM=<team id> on the xcodebuild command line
+    CODE_SIGN_STYLE: Automatic
+packages:
+  WAFlightbox:
+    path: ..
+targets:
+  WAFlightboxTestHost:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.prolifik.WAFlightboxTestHost
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    dependencies:
+      - package: WAFlightbox
+    postBuildScripts:
+      - name: Copy the repository files read by the tests
+        basedOnDependencyAnalysis: false
+        script: |
+          # TestFixtures.repositoryDirectory uses this copy when it exists, the sources not being on the device
+          repo="$SRCROOT/../../../.."
+          dest="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/repository"
+          rm -rf "$dest"
+          for file in ports/bindings/golden_parity_cases/cases.json \
+              ports/reimplementations/rust/test_vectors/device_profile_samples.json \
+              ports/bindings/swift/README.md ports/bindings/swift/Tests/WAFlightboxTests/ReadmeExampleTests.swift; do
+            mkdir -p "$dest/$(dirname "$file")"
+            cp "$repo/$file" "$dest/$file"
+          done
+  WAFlightboxHostedTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ../Tests/WAFlightboxTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.prolifik.WAFlightboxHostedTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/WAFlightboxTestHost.app/WAFlightboxTestHost
+        BUNDLE_LOADER: $(TEST_HOST)
+        # As the test target of Package.swift: the declarations of the test-support entry points
+        OTHER_SWIFT_FLAGS: "-Xcc -DWA_FFI_TEST_SUPPORT"
+        ENABLE_TESTABILITY: YES
+    dependencies:
+      - target: WAFlightboxTestHost
+      - package: WAFlightbox
+schemes:
+  WAFlightboxHosted:
+    build:
+      targets:
+        WAFlightboxTestHost: all
+        WAFlightboxHostedTests: [test]
+    test:
+      targets: [WAFlightboxHostedTests]

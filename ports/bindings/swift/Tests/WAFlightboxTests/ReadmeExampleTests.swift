@@ -63,7 +63,10 @@ extension WAFlightboxTests {
             let readmeExample = Self.linesBetween(section, start: "```swift", end: "```")
                 .filter { !$0.hasPrefix("import ") }
                 .drop { $0.isEmpty }
-            let thisFile = try String(contentsOf: URL(fileURLWithPath: #filePath), encoding: .utf8)
+            // This file, from the repository directory (which is the copy bundled in the host application on a device)
+            let thisFile = try String(
+                contentsOf: swiftDirectory.appendingPathComponent("Tests/WAFlightboxTests/ReadmeExampleTests.swift"),
+                encoding: .utf8)
             let testedExample = Self.linesBetween(thisFile, start: "// \(marker) start", end: "// \(marker) end")
             #expect(!testedExample.isEmpty)
             #expect(Array(readmeExample) == testedExample)

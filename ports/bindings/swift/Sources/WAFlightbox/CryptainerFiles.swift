@@ -115,15 +115,15 @@ public enum CryptainerFiles {
         if layout == .flightboxFile {
             return try encryptToFlightboxFile(
                 profile: profile, metadata: metadata, options: options,
-                flightboxFile: directory.appendingPathComponent(flightboxFileName(basename: basename)),
+                flightboxFile: fileURL(path: pathOf(directory, joining: flightboxFileName(basename: basename))),
                 nextChunk: nextChunk
             )
         }
         // From the basename, not the stem: the suffix is removed once (clip.crypt.json.crypt names clip.crypt.json)
         let fileName = cryptainerFileName(basename: basename, format: options.documentFormat)
-        let cryptainerFile = directory.appendingPathComponent(fileName)
+        let cryptainerFile = fileURL(path: pathOf(directory, joining: fileName))
         let payloadFile = layout == .offloaded
-            ? directory.appendingPathComponent(fileName + offloadedPayloadSuffix) : nil
+            ? fileURL(path: pathOf(directory, joining: fileName + offloadedPayloadSuffix)) : nil
         for file in [payloadFile, cryptainerFile].compactMap({ $0 }) {
             // An early refusal only: the exclusive creation below is what guarantees that nothing is overwritten
             if FileManager.default.fileExists(atPath: file.path) {
@@ -204,7 +204,7 @@ public enum CryptainerFiles {
         flightboxFile: URL,
         nextChunk: () throws -> Data?
     ) throws -> EncryptedFiles {
-        let temporaryFile = URL(fileURLWithPath: flightboxFile.path + temporaryFileSuffix)
+        let temporaryFile = fileURL(path: flightboxFile.path + temporaryFileSuffix)
         for file in [flightboxFile, temporaryFile] where pathIsTaken(file) {
             // An early refusal only: the exclusive creation and the renaming are what guarantee that nothing is
             // overwritten
@@ -325,6 +325,27 @@ public enum CryptainerFiles {
         guard synchronizationErrorCode == 0 || synchronizationErrorCode == EINVAL else {
             throw posixError(synchronizationErrorCode, file: directory)
         }
+    }
+
+    /// The path of the file `name` in `directory`, joined as strings: the URL methods (`appendingPathComponent`)
+    /// decompose names on Apple systems, which would undo their NFC form.
+    private static func pathOf(_ directory: URL, joining name: String) -> String {
+        let directoryPath = directory.path
+        return directoryPath.hasSuffix("/") ? directoryPath + name : directoryPath + "/" + name
+    }
+
+    /// A file URL whose `path` has exactly the bytes of `path`. `URL(fileURLWithPath:)` decomposes names on Apple
+    /// systems, whereas a percent-encoded `file` URL keeps them as they are, so that the path of the URL, which
+    /// goes to the operating system as it is, keeps the NFC form of the names.
+    private static func fileURL(path: String) -> URL {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "%")
+        if let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed),
+            let url = URL(string: "file://" + encoded), url.path.utf8.elementsEqual(path.utf8)
+        {
+            return url
+        }
+        return URL(fileURLWithPath: path)
     }
 
     fileprivate static func posixError(_ code: Int32, file: URL) -> NSError {

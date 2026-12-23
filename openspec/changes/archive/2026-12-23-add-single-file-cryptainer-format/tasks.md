@@ -1,8 +1,9 @@
 ## 0. Prerequisites
 
 - [x] 0.1 Get the maintainer's answer on each line of "Decisions confirmed" in design.md (P4 to P7, P10, P11; P1 to P3, P8 and P9 are decided), and update proposal.md, the spec deltas, design.md and this file where an answer differs from the provisional choice. Verify with `openspec validate add-single-file-cryptainer-format` (its only warnings being the length of MODIFIED requirements, inherited from the main specs), and by a search showing no leftover of a replaced suffix, tag or option name in the change directory.
-- [ ] 0.2 Check again that the label tag is unassigned in the IANA "CBOR Tags" registry (`tags.csv`), and write the registration request (tag, data item, semantics, reference to the format specification) for the maintainer to submit. Verify that the request text is in the change directory, and that the maintainer has confirmed it was sent, or has chosen to wait.
-  - _2026-12-22: set aside by the maintainer, who chose to wait: no registration request for now. Kept open._
+- 0.2 (moved) Check again that the label tag is unassigned in the IANA "CBOR Tags" registry (`tags.csv`), and write the registration request (tag, data item, semantics, reference to the format specification) for the maintainer to submit. Verify that the request text is in the change directory, and that the maintainer has confirmed it was sent, or has chosen to wait.
+  - _2026-12-22: set aside by the maintainer, who chose to wait: no registration request for now._
+  - _2026-12-23: moved, at the maintainer's request, to its own change `register-flightbox-cbor-tag` (tasks 1.1 to 1.3), so that this change can be archived while the request waits._
 - [x] 0.3 Check which of `move-bindings-and-reimplementations-to-ports` and `unify-flightbox-encryptor-apis` are applied, and note in design.md (Migration Plan) the paths and method names this change must use. Verify that the paths given in tasks 1.3 and 4.1 exist in the working tree.
 
 ## 1. Format specification

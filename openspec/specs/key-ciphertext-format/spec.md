@@ -43,7 +43,7 @@ The `key_ciphertext` of a symmetric key layer met in the chain SHALL follow the 
 - **AND** no attempt is made to parse the key ciphertext as Extended JSON
 
 ### Requirement: Encryption with a chosen key ciphertext format
-The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` and `CryptainerStorage` SHALL accept a `key_ciphertext_format` parameter, `"json"` or `"cbor"`. One format SHALL be used for a whole cryptainer. With `"cbor"`, every payload cipher layer and every symmetric key cipher layer SHALL get `key_ciphertext_format: "cbor"`. With `"json"`, no `key_ciphertext_format` field SHALL be written, so that the cryptainer has exactly the form produced before this change. The default SHALL be `"json"`, except for `CryptainerStorage`, where it SHALL be the storage's cryptainer file format. An unknown value SHALL raise an error before any key is generated. Metadata that the chosen format can't encode inside a key struct SHALL make encryption fail before anything is written.
+The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` and `CryptainerStorage` SHALL accept a `key_ciphertext_format` parameter, `"json"` or `"cbor"`. One format SHALL be used for a whole cryptainer. With `"cbor"`, every payload cipher layer and every symmetric key cipher layer SHALL get `key_ciphertext_format: "cbor"`. With `"json"`, no `key_ciphertext_format` field SHALL be written, so that the cryptainer has exactly the form produced before this change.
 
 #### Scenario: JSON mode unchanged
 - **WHEN** a payload is encrypted with the default `key_ciphertext_format`
@@ -58,7 +58,7 @@ The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` 
 - **THEN** the WA-CBOR `key_ciphertext` holds 2 RSA-OAEP chunks, and the Extended JSON one holds 6
 
 ### Requirement: CLI key ciphertext format option
-`flightbox encrypt` SHALL accept a long-only `--key-ciphertext-format json|cbor` option, defaulting to the value of its `--format` option. Its `--help` text SHALL state that it governs the encrypted key structures, while `--format` governs the cryptainer file. `convert-format` SHALL leave key ciphertexts and their `key_ciphertext_format` fields unchanged.
+`flightbox encrypt` SHALL accept a long-only `--key-ciphertext-format json|cbor` option, defaulting to the value of its `--format` option, and to `cbor` for `--format flightbox`. Its `--help` text SHALL state that it governs the encrypted key structures, while `--format` governs the cryptainer file. `convert-format` SHALL leave key ciphertexts and their `key_ciphertext_format` fields unchanged.
 
 #### Scenario: CBOR file, default key ciphertext format
 - **WHEN** `flightbox encrypt video.mp4 --format cbor` is run
@@ -72,6 +72,14 @@ The encryption functions, `CryptainerEncryptor`, `CryptainerEncryptionPipeline` 
 - **WHEN** a `.crypt.cbor` cryptainer with WA-CBOR key ciphertexts is converted to `.crypt.json`
 - **THEN** its `key_ciphertext` bytes and `key_ciphertext_format` fields are unchanged, and it still decrypts
 
+#### Scenario: Flightbox file, default key ciphertext format
+- **WHEN** `flightbox encrypt video.mp4 --format flightbox` is run without `--key-ciphertext-format`
+- **THEN** the key ciphertexts of `video.mp4.flightbox` are WA-CBOR
+
+#### Scenario: Flightbox file with JSON key ciphertexts
+- **WHEN** `flightbox encrypt video.mp4 --format flightbox --key-ciphertext-format json` is run
+- **THEN** the flightbox file is written, its documents hold no `key_ciphertext_format` field, and it decrypts to the content of `video.mp4`
+
 ### Requirement: Revelation requests stay Extended JSON
 The revelation request data built for a remote trustee by `gather_decryptable_symkeys()` SHALL be the Extended JSON serialization of the asymmetric layer's cipherdict, whatever the key ciphertext format. For `"json"`, it SHALL be byte-identical to the layer's key ciphertext, as before. For `"cbor"`, it SHALL be transcoded from WA-CBOR. The decryptor SHALL match revelation responses to layers through the same request data. It SHALL parse the returned key struct in the format stated for the layer, and use the first response that passes the key struct checks.
 
@@ -82,3 +90,17 @@ The revelation request data built for a remote trustee by `gather_decryptable_sy
 #### Scenario: Remote decryption round trip
 - **WHEN** a revelation response for such a request carries the key struct bytes, decrypted by the authenticator key and re-encrypted with the response key
 - **THEN** the decryptor uses that response for the matching layer, and decrypts the payload without a key ciphertext format error
+
+### Requirement: Default key ciphertext format
+The default `key_ciphertext_format` SHALL be `"json"`, except for `CryptainerStorage`, where it SHALL be the storage's cryptainer file format, `"cbor"` for a storage set to the flightbox format, whose documents are WA-CBOR.
+
+#### Scenario: Flightbox storage default
+- **WHEN** a `CryptainerStorage` with `cryptainer_file_format="flightbox"` and no `key_ciphertext_format` encrypts a file
+- **THEN** the `.flightbox` cryptainer has `key_ciphertext_format: "cbor"` on every payload layer and symmetric key layer
+
+### Requirement: Errors before encryption with a key ciphertext format
+An unknown `key_ciphertext_format` value SHALL raise an error before any key is generated. Metadata that the chosen format can't encode inside a key struct SHALL make encryption fail before anything is written.
+
+#### Scenario: Unknown key ciphertext format
+- **WHEN** a payload is encrypted with `key_ciphertext_format="yaml"`
+- **THEN** an error is raised before any key is generated

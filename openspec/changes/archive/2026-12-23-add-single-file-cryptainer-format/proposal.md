@@ -84,4 +84,4 @@ No delta for:
   - `unify-flightbox-encryptor-apis` adds `finalize_cryptainer()` to `CryptainerEncryptionPipeline` and edits `flightbox_encryptor_specification.md`; whichever change lands second keeps both method names working for flightbox files, and merges the specification edits.
   - `move-bindings-and-reimplementations-to-ports` edits the same specification for paths only.
 - Naming: "flightbox" already names the CLI, the encryptor family and the device profiles. Documentation says "flightbox file" for this format.
-- External: a request to IANA to register the label tag (first come, first served), before the fixtures are generated.
+- External: a request to IANA to register the label tag (first come, first served), before the fixtures are generated. Set aside on 2026-12-22 and moved on 2026-12-23 to the change `register-flightbox-cbor-tag`.

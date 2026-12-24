@@ -183,11 +183,21 @@ fn main() {
         }
     };
 
+    // The C library of MSVC (stdlib.h of the UCRT, in C) defines min() and max() macros, whatever NOMINMAX says,
+    // after wolfSSL looks for them: wolfSSL is told to use them instead of defining its own functions, as in its
+    // own Windows builds
+    let mut defines = vec!["WOLFSSL_USER_SETTINGS"];
+    if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|target_env| target_env == "msvc") {
+        defines.extend(["WOLFSSL_HAVE_MIN", "WOLFSSL_HAVE_MAX"]);
+    }
+
     // The option checks first: a missing option is reported by name
     let mut option_checks = cc::Build::new();
+    for define in &defines {
+        option_checks.define(define, None);
+    }
     option_checks
         .file("src/wolfcrypt_option_checks.c")
-        .define("WOLFSSL_USER_SETTINGS", None)
         .include(&wolfssl_directory)
         .include(&settings_directory)
         .cargo_metadata(false);
@@ -206,8 +216,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", wolfssl_directory.join("wolfssl").display());
     println!("cargo:rerun-if-changed={}", wolfcrypt_source_directory.display());
     let mut wolfcrypt = cc::Build::new();
+    for define in &defines {
+        wolfcrypt.define(define, None);
+    }
     wolfcrypt
-        .define("WOLFSSL_USER_SETTINGS", None)
         .include(&wolfssl_directory)
         .include(&settings_directory)
         .warnings(false);
@@ -218,7 +230,7 @@ fn main() {
 
     let mut bindings = bindgen::Builder::default()
         .header("src/wolfcrypt_bindings.h")
-        .clang_arg("-DWOLFSSL_USER_SETTINGS")
+        .clang_args(defines.iter().map(|define| format!("-D{define}")))
         .clang_arg(format!("-I{}", to_c_path(&wolfssl_directory)))
         .clang_arg(format!("-I{}", to_c_path(&settings_directory)))
         .use_core()

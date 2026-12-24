@@ -113,8 +113,8 @@ static size_t wa_wolfcrypt_chunk_length(size_t remaining)
     return remaining < WA_WOLFCRYPT_MAXIMUM_CHUNK ? remaining : WA_WOLFCRYPT_MAXIMUM_CHUNK;
 }
 
-/* AES-256: aes->reg is the CBC chaining value and the CTR counter alike, so it is loaded before each call and read
- * back after it; whole blocks only, so no keystream is ever left over in aes->tmp. */
+/* AES-256: the CBC chaining value and the CTR counter are loaded into wolfCrypt (wc_AesSetIV) before each call, and
+ * computed by these functions after it (see below); whole blocks only, so no keystream is ever left over in aes->tmp. */
 
 struct wa_crypto_backend_aes_256 {
     const wa_platform_hooks_t *platform_hooks;

@@ -131,6 +131,21 @@ What a finished cryptainer at rest gives, against someone who can read and rewri
   JSON (§2.1) so that both document formats compare equal, and report any difference as an integrity error;
   wacryptolib then adds a `METADATA_INTEGRITY_ERROR` entry to the operation report, the payload being still
   returned. Matching root metadata is only as trustworthy as these key structs.
+- **Plaintext signatures disclose a digest of the plaintext**: each conf of `payload_plaintext_signatures`
+  stores its `payload_digest_value` (§8), an unsalted SHA-2 or SHA-3 digest of the whole plaintext, in clear,
+  even under `SKIP_SIGNING`. Anyone reading the cryptainer can thus confirm a guessed plaintext by hashing
+  it, and the signature, verifiable with the signer's public key, confirms the same digest. This matters for
+  payloads that can be guessed: short, low-entropy, or taken from a known set (e.g. a known file, a yes/no
+  answer). The confs of `payload_ciphertext_signatures` only disclose digests of ciphertexts, and should be
+  preferred for such payloads.
+- **Trustee locations come from the cryptainer**: trustee descriptions (`key_cipher_trustee`,
+  `payload_signature_trustee`, and so the `jsonrpc_url` of `jsonrpc_api` trustees) are cleartext fields
+  too. A reader that contacts the remote trustees named in a cryptainer, as wacryptolib's decryptor does,
+  can be made by a rewritten `jsonrpc_url` to contact any host, revealing to it that, and when, the
+  cryptainer is opened, and sending it the key ciphertexts and the root metadata of the revelation
+  requests; the key struct such a host answers is then used like a genuine one. Readers SHOULD only contact
+  trustees they know out of band, e.g. by checking the URL of each `jsonrpc_api` trustee against a list of
+  their own before decrypting.
 
 ---
 
@@ -1164,6 +1179,9 @@ function inject_digests_and_signatures(signature_confs, payload_digests,
 Signature policies: `SKIP_SIGNING`, `ATTEMPT_SIGNING` (default in CPython), `REQUIRE_SIGNING`.
 A constrained device without access to signing trustees SHOULD use `SKIP_SIGNING` (digests are
 still stored) or a cryptoconf without signature confs.
+
+`payload_digest_value` is stored in clear whatever the policy: for the confs of
+`payload_plaintext_signatures`, it discloses a digest of the plaintext (§1.3).
 
 An implementation that computes no digests at all (like the C one) MUST reject, at validation time
 (§5.2), every cryptoconf with a non-empty `payload_plaintext_signatures`, `payload_ciphertext_signatures`

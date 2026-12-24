@@ -309,12 +309,15 @@ def test_check_fails_on_a_wrong_payload_digest(tmp_path):
     ids=lambda arguments: repr(arguments)[1:-1] or "none",
 )
 def test_swift_cli_messages_are_those_of_the_rust_cli(arguments, tmp_path):
+    # Both paths first, since a missing tool skips the test, before anything is run
+    cli_paths = {implementation: CLI_PATH_GETTERS[implementation]().resolve() for implementation in ("rust", "swift")}
+    if os.name == "nt" and any(isinstance(argument, bytes) for argument in arguments):
+        pytest.skip("Windows command lines are Unicode: an undecodable argument cannot be passed")
     results = []
-    for implementation in ("rust", "swift"):
+    for implementation, cli_path in cli_paths.items():
         work_dir = tmp_path / implementation
         work_dir.mkdir()
         (work_dir / "input.bin").write_bytes(b"not a profile")
-        cli_path = CLI_PATH_GETTERS[implementation]().resolve()
         process = subprocess.run(
             [str(cli_path), *arguments], capture_output=True, cwd=work_dir, stdin=subprocess.DEVNULL, timeout=600
         )

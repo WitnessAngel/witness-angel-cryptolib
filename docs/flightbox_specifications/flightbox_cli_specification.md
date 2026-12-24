@@ -511,8 +511,10 @@ wa_flightbox_test_driver SUBCOMMAND ARGUMENTS...
 
 Each call runs one function of the port and prints one JSON object on stdout. The driver is a test tool. It reaches
 internal functions of the port and a deterministic platform, and MUST NOT be shipped as a production tool. So it is
-left out of default builds and installs: C builds it only when `BUILD_TESTING` is ON (with `WA_BUILD_TOOLS`), Rust
-only with the `test-driver` feature of `wa_flightbox_host_tools`, and Go only with the `wa_test_driver` build tag.
+never installed, and left out of default builds where the build system allows it: C builds it only when
+`BUILD_TESTING` is ON (with `WA_BUILD_TOOLS`), which is the CTest default, so a plain C build has it in its build tree
+but installs no driver; Rust only with the `test-driver` feature of `wa_flightbox_host_tools`, and Go only with the
+`wa_test_driver` build tag.
 
 ### 4.2 Arguments, output and exit codes
 
@@ -787,8 +789,8 @@ As of 2026-12-22. "C" is the reference; a port not named on a row behaves like C
 Decisions to take before this draft becomes normative:
 
 1. **Divergences of section 7.** Bring Rust, Java and Swift to the C file handling (read-only check, permissions,
-   directory flush, write-through renames, and for Rust a same-file check by device and inode), or relax sections 3.5
-   to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
+   directory flush, write-through renames, and for Rust on Windows a same-file check that does not open the files), or
+   relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,
    Swift), and apply it to both tools of every port.

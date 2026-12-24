@@ -6,8 +6,6 @@
 //! feature combination of the host tools, and the `build-info` subcommand of the test driver, which prints the same
 //! fields (capability flightbox-encryptor-api, requirement "Version and build information").
 
-use std::process::Command;
-
 use wa_flightbox::crypto_backend::CryptoBackend;
 use wa_flightbox::{DocumentFormat, VERSION, build_information};
 use wa_flightbox_host_tools::{ToolBackend, enabled_document_format_names};
@@ -37,9 +35,11 @@ fn the_build_information_names_this_build() {
     assert!(!information.test_support);
 }
 
+// The test driver is only built with the `test-driver` feature: without it, its path is set but the file is missing
+#[cfg(feature = "test-driver")]
 #[test]
 fn the_test_driver_prints_the_build_information() {
-    let output = Command::new(env!("CARGO_BIN_EXE_wa_flightbox_test_driver"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_wa_flightbox_test_driver"))
         .arg("build-info")
         .output()
         .unwrap();

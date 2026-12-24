@@ -359,7 +359,6 @@ def test_flightbox_existing_file(c_build, tmp_path):
     assert len(new_ciphertext) > len(old_bytes)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Symbolic links need a privilege on Windows")
 @pytest.mark.parametrize(
     "output_suffix", [FLIGHTBOX_SUFFIX, FLIGHTBOX_SUFFIX + TEMPORARY_SUFFIX], ids=["final", "temporary"]
 )
@@ -370,7 +369,10 @@ def test_flightbox_dangling_link_is_an_existing_output(c_build, output_suffix, t
     _prepare(tmp_path)
     output_name = "out" + output_suffix
     target_path = tmp_path / "no_such_target"
-    os.symlink(target_path, tmp_path / output_name)
+    try:
+        os.symlink(target_path, tmp_path / output_name)
+    except OSError as exc:  # On Windows, without Developer Mode or the privilege to create symbolic links
+        pytest.skip("Cannot create a symbolic link here: %s" % exc)
     files_before = _list_files(tmp_path)
 
     process = _encrypt_flightbox(c_build, tmp_path, "-o", "out")
@@ -378,7 +380,10 @@ def test_flightbox_dangling_link_is_an_existing_output(c_build, output_suffix, t
     assert process.returncode == 1, stderr
     assert "%s already exists" % output_name in stderr and "--force" in stderr, stderr
     assert not process.stdout
-    assert os.readlink(tmp_path / output_name) == str(target_path)
+    link_target = os.readlink(tmp_path / output_name)
+    if os.name == "nt" and link_target.startswith("\\\\?\\"):
+        link_target = link_target[4:]  # The extended-length prefix that Windows gives to absolute targets
+    assert link_target == str(target_path)
     assert not target_path.exists()
     assert _list_files(tmp_path) == files_before
 

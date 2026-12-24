@@ -1259,8 +1259,8 @@ UUIDs replaced by illustrative values:
 }
 ```
 
-(The demo passes UUIDs as plain strings; a real cryptoconf MUST use UUID values, serialized
-as `{"$uuid": ...}`.) Decoding the base64 of `key_ciphertext` yields
+(UUIDs are shown as plain strings for brevity: the demo passes UUID values, as every cryptoconf MUST,
+serialized as `{"$uuid": ...}`.) Decoding the base64 of `key_ciphertext` yields
 `{"ciphertext_chunks": [{"$binary": ...}, ... 256-byte chunks ...]}`.
 
 After step 2 and 3: `cryptainer_state` becomes `"FINISHED"`, `payload_macs` becomes `{"tag": <16 bytes>}`, and
@@ -1314,7 +1314,12 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   use `CHACHA20_POLY1305` for payloads, as its demo `main.py` does;
 - trustees: `authenticator` only, public keys provided as an in-memory dict
   `{keystore_uid: {keychain_uid: {"n": int, "e": int, "x25519": bytes(32)}}}`;
-- validation errors raised as `RuntimeError`; no upfront schema validation;
+- inputs validated upfront by `ValidatingFlightBox` (`src/cryptainer/input_validation.py`), before any
+  random draw: the cryptoconf against the grammar of §5 and the subset implemented by the port, the nesting
+  depths (key cipher layers up to 8 levels, metadata up to 63), the metadata, and the availability and the
+  constraints of every public key; errors are subclasses of `FlightboxError` (`InvalidInputError`,
+  `UnsupportedFeatureError`, `NestingTooDeepError`, `MissingPublicKeyError`, `KeyConstraintError`,
+  `RandomnessError`), itself a `RuntimeError` for compatibility with earlier versions of the port;
 - the metadata given to `generate_cryptainer_base_and_secrets()` is final (§6.5): integrators MUST NOT
   change the `cryptainer_metadata` of the cryptainer afterwards;
 - every text string of the cryptoconf and of the metadata (keys and values, at any depth) checked to be a

@@ -19,7 +19,6 @@ else:
     _lib_index = next((index for index, path in enumerate(sys.path)
                        if os.path.normcase(os.path.abspath(path)) in _site_dirs), len(sys.path))
     sys.path.insert(_lib_index, _LIB_DIR)
-print("SYSPATHS", sys.path)
 
 import logging
 
@@ -49,22 +48,6 @@ SIMPLE_CRYPTOCONF = dict(
                                             keystore_uid=TRUSTEE_UID_1,
                                         ),
                      keychain_uid=KEYCHAIN_UID_1),
-                # dict(
-                #     key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
-                #     key_shared_secret_threshold=1,
-                #     key_shared_secret_shards=[
-                #         dict(
-                #             key_cipher_layers=[
-                #                 dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
-                #             ]
-                #         ),
-                #         dict(
-                #             key_cipher_layers=[
-                #                 dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
-                #             ]
-                #         ),
-                #     ],  # Beware, same trustee for the 2 shards, for now
-                # ),
             ],
             payload_ciphertext_signatures=[],
         )

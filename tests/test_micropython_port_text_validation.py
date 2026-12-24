@@ -5,7 +5,8 @@
 """Tests of the text string check of the MicroPython flightbox port (ports/reimplementations/micropython/), run with
 CPython: a MicroPython str may hold ill-formed UTF-8 (encoded surrogates, overlong forms...), which wacryptolib can't
 load, so the port must refuse it before any random draw (finding MPY3-1). Such strings are simulated here by a str
-subclass whose encode() returns the raw bytes, like MicroPython's."""
+subclass whose encode() returns the raw bytes, like MicroPython's. The same checks are also run in a subprocess, by
+CPython and by a MicroPython interpreter if any (see _micropython_port_interpreters.py), with real MicroPython str."""
 
 import base64
 import importlib
@@ -22,6 +23,8 @@ from wacryptolib.cryptainer import check_cryptainer_sanity, decrypt_payload_from
 from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring
 from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_storage
 from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
+
+from _micropython_port_interpreters import INTERPRETERS, find_mismatches, make_case, run_validation_driver
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
@@ -50,6 +53,14 @@ ILL_FORMED_UTF8_SAMPLES = (
     b"\xe9t\xe9",  # Latin-1
     b"\xff",
 )
+
+# Samples refused by the bytes.decode() of MicroPython, which only checks the structure of UTF-8 sequences (utf8_check()
+# of its py/unicode.c): stray continuation bytes, truncated sequences, lead bytes beyond 0xF7. Its str can't hold them
+MICROPYTHON_UNDECODABLE_SAMPLES = ILL_FORMED_UTF8_SAMPLES[11:]
+
+# Ranges of the code points whose chr() is checked: all of the first ones (which include the surrogates), then a sample
+CODE_POINT_RANGES = [(0, 0x3000, 1), (0x3000, 0x110000, 251), (0xFFFF, 0x10001, 1), (0x10FFFF, 0x110000, 1)]
+CODE_POINTS_SAMPLE = [code_point for code_point_range in CODE_POINT_RANGES for code_point in range(*code_point_range)]
 
 # Valid non-ASCII text, at the boundaries of each UTF-8 sequence length and around the surrogates
 WELL_FORMED_TEXTS = (
@@ -181,7 +192,7 @@ def test_micropython_utf8_check_matches_a_strict_decoder(port):
         assert is_well_formed_utf8(text.encode()), text
 
     # Every scalar value is accepted, and every encoded surrogate refused
-    for code_point in list(range(0, 0x3000)) + list(range(0x3000, 0x110000, 251)) + [0xFFFF, 0x10000, 0x10FFFF]:
+    for code_point in CODE_POINTS_SAMPLE:
         if 0xD800 <= code_point <= 0xDFFF:
             assert not is_well_formed_utf8(chr(code_point).encode("utf-8", "surrogatepass")), hex(code_point)
         else:
@@ -227,50 +238,68 @@ def test_micropython_text_check_refuses_lone_surrogates_and_ill_formed_bytes(por
         assert not is_well_formed_text(MicroPythonStr(b"label " + raw))
 
 
-def test_micropython_text_check_walks_whole_data_trees(port):
-    find_ill_formed_text = port.text_validation.find_ill_formed_text
+def _data_tree_cases():
+    """Return (data tree, location of its ill-formed text, or None) tuples."""
     bad = MicroPythonStr(b"cam\xed\xa0\x80")
+    cases = [(tree, None) for tree in (None, 12, b"\xed\xa0\x80", KEYCHAIN_UID, True, 1.5, "fine \U0001f600", {}, [], ())]
+    return cases + [
+        ({"é": ["录", ("\U0010ffff", {b"k": b"\xff"}), {1: "x"}]}, None),
+        (bad, ""),
+        ("\ud800", ""),
+        ({"label": bad}, "['label']"),
+        ({bad: 1}, " (a key)"),
+        ({"a": {"b": {bad: None}}}, "['a']['b'] (a key)"),
+        ({"a": [1, {"b": ("x", [bad])}]}, "['a'][1]['b'][1][0]"),
+        ([{"ok": "fine"}, {"x": "\udfff"}], "[1]['x']"),
+    ]
 
-    for tree in (None, 12, b"\xed\xa0\x80", KEYCHAIN_UID, True, 1.5, "fine \U0001f600", {}, [], ()):
-        assert find_ill_formed_text(tree) is None
-    assert find_ill_formed_text({"é": ["录", ("\U0010ffff", {b"k": b"\xff"}), {1: "x"}]}) is None
 
-    assert find_ill_formed_text(bad) == ""
-    assert find_ill_formed_text("\ud800") == ""
-    assert find_ill_formed_text({"label": bad}) == "['label']"
-    assert find_ill_formed_text({bad: 1}) == " (a key)"
-    assert find_ill_formed_text({"a": {"b": {bad: None}}}) == "['a']['b'] (a key)"
-    assert find_ill_formed_text({"a": [1, {"b": ("x", [bad])}]}) == "['a'][1]['b'][1][0]"
-    assert find_ill_formed_text([{"ok": "fine"}, {"x": "\udfff"}]) == "[1]['x']"
+def test_micropython_text_check_walks_whole_data_trees(port):
+    for tree, expected_location in _data_tree_cases():
+        assert port.text_validation.find_ill_formed_text(tree) == expected_location, tree
 
 
-@pytest.mark.parametrize("bad_text_source", ILL_FORMED_UTF8_SAMPLES[:12] + ("\ud800", "x\udfff"), ids=ascii)
-def test_micropython_validating_flightbox_refuses_ill_formed_text_before_any_random_draw(port, bad_text_source):
-    # Bytes give a MicroPython-like str, and a str is one of CPython's lone surrogates
-    bad_text = MicroPythonStr(bad_text_source) if isinstance(bad_text_source, bytes) else bad_text_source
-    flightbox = port.utilities.ValidatingFlightBox(flightbox_utilities=_build_utilities_without_random_draws(port))
+# Sources of the ill-formed text refused by ValidatingFlightBox: bytes give a MicroPython-like str, and a str is one of
+# CPython's lone surrogates
+BAD_TEXT_SOURCES = ILL_FORMED_UTF8_SAMPLES[:12] + ("\ud800", "x\udfff")
 
-    def check_refused(cryptoconf, cryptainer_metadata, expected_location):
-        with pytest.raises(RuntimeError, match="not a sequence of Unicode scalar values") as exc_info:
-            flightbox.generate_cryptainer_base_and_secrets(cryptoconf, cryptainer_metadata=cryptainer_metadata)
-        assert expected_location in str(exc_info.value)
 
+def _get_bad_text(bad_text_source):
+    return MicroPythonStr(bad_text_source) if isinstance(bad_text_source, bytes) else bad_text_source
+
+
+def _ill_formed_text_inputs(bad_text):
+    """Return (cryptoconf, cryptainer metadata, location given by the error) tuples, each holding this text."""
     # Keys and values of the metadata, at any depth
-    check_refused(_cryptoconf(), {"label": bad_text}, "cryptainer_metadata['label']")
-    check_refused(_cryptoconf(), {"k" + bad_text: 1}, "cryptainer_metadata (a key)")
-    check_refused(_cryptoconf(), {"a": [1, {"b": ("x", [bad_text])}]}, "cryptainer_metadata['a'][1]['b'][1][0]")
-    check_refused(_cryptoconf(), {"a": {"b": {bad_text: None}}}, "cryptainer_metadata['a']['b'] (a key)")
+    inputs = [
+        (_cryptoconf(), {"label": bad_text}, "cryptainer_metadata['label']"),
+        (_cryptoconf(), {"k" + bad_text: 1}, "cryptainer_metadata (a key)"),
+        (_cryptoconf(), {"a": [1, {"b": ("x", [bad_text])}]}, "cryptainer_metadata['a'][1]['b'][1][0]"),
+        (_cryptoconf(), {"a": {"b": {bad_text: None}}}, "cryptainer_metadata['a']['b'] (a key)"),
+    ]
 
     # Any text of the cryptoconf, which is copied into the cryptainer
     trustee_layer = _asymmetric_layer("ECIES_X25519", keystore_owner="owner " + bad_text)
-    check_refused(_cryptoconf(trustee_layer), None, "['key_cipher_trustee']['keystore_owner']")
-    check_refused(_cryptoconf(payload_cipher_algo="AES_CBC" + bad_text), None, "['payload_cipher_algo']")
+    inputs.append((_cryptoconf(trustee_layer), None, "['key_cipher_trustee']['keystore_owner']"))
+    inputs.append((_cryptoconf(payload_cipher_algo="AES_CBC" + bad_text), None, "['payload_cipher_algo']"))
     cryptoconf = _cryptoconf()
     cryptoconf["keychain_uid"] = str(KEYCHAIN_UID) + bad_text  # A uid given as text
-    check_refused(cryptoconf, None, "cryptoconf['keychain_uid']")
+    inputs.append((cryptoconf, None, "cryptoconf['keychain_uid']"))
     cryptoconf = _cryptoconf()
     cryptoconf["payload_cipher_layers"][0]["extra_field"] = {bad_text: "value"}
-    check_refused(cryptoconf, None, "cryptoconf['payload_cipher_layers'][0]['extra_field'] (a key)")
+    inputs.append((cryptoconf, None, "cryptoconf['payload_cipher_layers'][0]['extra_field'] (a key)"))
+    return inputs
+
+
+@pytest.mark.parametrize("bad_text_source", BAD_TEXT_SOURCES, ids=ascii)
+def test_micropython_validating_flightbox_refuses_ill_formed_text_before_any_random_draw(port, bad_text_source):
+    bad_text = _get_bad_text(bad_text_source)
+    flightbox = port.utilities.ValidatingFlightBox(flightbox_utilities=_build_utilities_without_random_draws(port))
+
+    for cryptoconf, cryptainer_metadata, expected_location in _ill_formed_text_inputs(bad_text):
+        with pytest.raises(RuntimeError, match="not a sequence of Unicode scalar values") as exc_info:
+            flightbox.generate_cryptainer_base_and_secrets(cryptoconf, cryptainer_metadata=cryptainer_metadata)
+        assert expected_location in str(exc_info.value)
 
     # The base FlightBox class, for comparison, draws random bytes before finding anything
     bare_flightbox = port.flightbox.FlightBox(flightbox_utilities=_build_utilities_without_random_draws(port))
@@ -289,6 +318,84 @@ def test_micropython_json_serialization_refuses_ill_formed_utf8(port, monkeypatc
         utilities.dump_to_json_bytes({"a": "anything"})
     monkeypatch.setattr(port.utilities, "dump_to_json_bytes", lambda data: '{"a": "é"}'.encode())
     assert utilities.dump_to_json_bytes({"a": "anything"}) == '{"a": "é"}'.encode()
+
+
+def _can_hold(interpreter, raw):
+    """Tell whether a str of this interpreter can hold this sample of UTF-8 bytes (else the cases built from it are
+    skipped by the driver)."""
+    if interpreter == "micropython":
+        return raw not in MICROPYTHON_UNDECODABLE_SAMPLES
+    try:
+        raw.decode("utf-8", "surrogatepass")  # CPython only holds lone surrogates
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
+def test_micropython_text_validation_is_the_same_under_each_interpreter(interpreter, tmp_path):
+    """The cases of the tests above, run in a subprocess by CPython, or by a real MicroPython interpreter, whose str
+    may really hold ill-formed UTF-8 (built here by bytes.decode() and chr()), must get the same verdicts."""
+    cases = []
+    expected_skipped_names = set()
+
+    def add_case(name, check, expected, raw=b"", **data):
+        cases.append(make_case(name, check, expected, **data))
+        if not _can_hold(interpreter, raw):
+            expected_skipped_names.add(name)
+
+    def strict_verdict(data):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "0"
+        return "1"
+
+    all_bytes = [bytes([first]) for first in range(256)] + [bytes([f, s]) for f in range(256) for s in range(256)]
+    add_case("utf8_check_on_all_1_and_2_byte_sequences", "well_formed_utf8_sweep",
+             dict(verdicts="".join(strict_verdict(data) for data in all_bytes)))
+    add_case("text_check_on_chr_of_code_points", "chr_sweep",
+             dict(verdicts="".join("0" if 0xD800 <= code_point <= 0xDFFF else "1" for code_point in CODE_POINTS_SAMPLE)),
+             code_point_ranges=CODE_POINT_RANGES)
+
+    for index, text in enumerate(WELL_FORMED_TEXTS):
+        add_case("well_formed_text_%d" % index, "is_well_formed_text", dict(result=True), text=text)
+    for text in ("\ud800", "abc\udfff", "\udc00x", "\ud83d"):  # Built by chr() under MicroPython
+        add_case("lone_surrogate_%s" % ascii(text), "is_well_formed_text", dict(result=False), text=text)
+    for raw in ILL_FORMED_UTF8_SAMPLES:
+        add_case("ill_formed_text_%s" % raw.hex(), "is_well_formed_text", dict(result=False), raw=raw,
+                 text=MicroPythonStr(b"label " + raw))
+
+    for index, (tree, expected_location) in enumerate(_data_tree_cases()):
+        add_case("data_tree_%d" % index, "find_ill_formed_text", dict(result=expected_location), tree=tree)
+
+    for bad_text_source in BAD_TEXT_SOURCES:
+        bad_text = _get_bad_text(bad_text_source)
+        raw = bad_text_source if isinstance(bad_text_source, bytes) else bad_text_source.encode("utf8", "surrogatepass")
+        for index, (cryptoconf, cryptainer_metadata, location) in enumerate(_ill_formed_text_inputs(bad_text)):
+            expected = dict(error="InvalidInputError", flightbox_error=True,
+                            message_contains=["not a sequence of Unicode scalar values", location])
+            add_case("flightbox_refuses_%s_%d" % (raw.hex(), index), "flightbox", expected, raw=raw,
+                     cryptoconf=cryptoconf, kwargs=dict(cryptainer_metadata=cryptainer_metadata))
+        # The base FlightBox class, for comparison, draws random bytes before finding anything
+        add_case("bare_flightbox_accepts_%s" % raw.hex(), "bare_flightbox", dict(error="RandomDrawAttempted"), raw=raw,
+                 cryptoconf=_cryptoconf(), kwargs=dict(cryptainer_metadata={"label": bad_text}))
+
+    # Last resort of a bare FlightBox: MicroPython's json module writes ill-formed strings as is, whereas CPython's
+    # escapes all non-ASCII characters, lone surrogates included, so only the former is refused
+    add_case("json_of_well_formed_text", "dump_to_json_bytes", dict(error=None), data={"a": "é\U0001f600"})
+    add_case("json_of_ill_formed_text", "dump_to_json_bytes",
+             dict(error="InvalidInputError", message_contains=["cryptainer_metadata (in a key struct)"])
+             if interpreter == "micropython" else dict(error=None),
+             data={"a": MicroPythonStr(b"cam\xed\xa0\x80")})
+
+    results = run_validation_driver(interpreter, cases, tmp_path)
+
+    mismatches = find_mismatches(cases, results, expected_skipped_names)
+    assert not mismatches, "%d of %d cases differ under %s:\n%s" % (
+        len(mismatches), len(cases), interpreter, "\n".join(mismatches))
+    json_bytes = bytes.fromhex(next(result for result in results if result["name"] == "json_of_well_formed_text")["value"])
+    assert load_from_json_bytes(json_bytes) == {"a": "é\U0001f600"}
 
 
 @pytest.mark.parametrize("bare", [False, True])

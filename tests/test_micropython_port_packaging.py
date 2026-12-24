@@ -12,7 +12,6 @@ import importlib
 import importlib.util
 import json
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +19,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+
+from _micropython_port_interpreters import INTERPRETERS, get_interpreter_command
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
@@ -231,14 +232,6 @@ with open(output_path, "wb") as output_file:
 '''
 
 
-def _get_micropython_command():
-    command = os.environ.get("WA_MICROPYTHON")  # E.g. the path of a unix port binary
-    if command:
-        return command.split()
-    binary = shutil.which("micropython")
-    return [binary] if binary else None
-
-
 @pytest.fixture(scope="module")
 def port_keystore_pool_and_keys():
     from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_storage
@@ -265,18 +258,13 @@ def port_keystore_pool_and_keys():
     return keystore_pool, keys
 
 
-@pytest.mark.parametrize("interpreter", ["cpython", "micropython"])
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
 def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, port_keystore_pool_and_keys, tmp_path):
     from wacryptolib.cipher import encrypt_bytestring
     from wacryptolib.cryptainer import CRYPTAINER_STATES, check_cryptainer_sanity, decrypt_payload_from_cryptainer
     from wacryptolib.utilities import load_from_json_bytes
 
-    command = [sys.executable, "-I"] if interpreter == "cpython" else _get_micropython_command()
-    if not command:
-        message = "No MicroPython interpreter (set WA_MICROPYTHON, or put micropython in PATH)"
-        if os.environ.get("WA_REQUIRE_MICROPYTHON"):  # E.g. in CI, where a missing interpreter is a setup error
-            pytest.fail(message + ", while WA_REQUIRE_MICROPYTHON is set")
-        pytest.skip(message)
+    command = get_interpreter_command(interpreter)
     keystore_pool, keys = port_keystore_pool_and_keys
     driver_path, keys_path, output_path = tmp_path / "driver.py", tmp_path / "keys.json", tmp_path / "output.json"
     driver_path.write_text(PORT_DRIVER_SOURCE, encoding="utf8")

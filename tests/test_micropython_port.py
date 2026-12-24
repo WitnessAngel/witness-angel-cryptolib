@@ -4,7 +4,8 @@
 
 """Tests of the MicroPython flightbox port (ports/reimplementations/micropython/), run with CPython: they cover the
 logic of its own modules, not what differs on a MicroPython interpreter (builtins, stdlib stubs of lib/, memory
-limits)."""
+limits). Its rejection cases are also run in a subprocess, by CPython and by a MicroPython interpreter if any (see
+_micropython_port_interpreters.py)."""
 
 import ast
 import base64
@@ -31,6 +32,8 @@ from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring
 from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_storage
 from wacryptolib.shared_secret import recombine_secret_from_shards
 from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
+
+from _micropython_port_interpreters import INTERPRETERS, find_mismatches, make_case, run_validation_driver
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
@@ -528,12 +531,9 @@ def test_micropython_flightbox_rejects_bad_inputs_before_any_random_draw(
         flightbox.generate_cryptainer_base_and_secrets(_cryptoconf(), cryptainer_metadata={"valid": [None]})
 
 
-def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_draw(port, trustee_keys):
-    _keystore_pool, public_key_parameters = trustee_keys
+def _invalid_public_keys(public_key_parameters):
+    """Return (key algo, public key parameters) tuples, each of them invalid."""
     n, e, x25519 = public_key_parameters["n"], public_key_parameters["e"], public_key_parameters["x25519"]
-    hpke_x25519_seal = importlib.import_module("hpke_x25519_seal")
-    get_public_key_kwargs = dict(trustee=_trustee(), keychain_uid=KEYCHAIN_UID)
-
     invalid_rsa_numbers = [
         (n, 1),  # Leaves the OAEP encoding readable by anyone
         (n, 2),
@@ -564,8 +564,16 @@ def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_dra
     ]
     invalid_keys = [("RSA_OAEP", dict(n=invalid_n, e=invalid_e)) for invalid_n, invalid_e in invalid_rsa_numbers]
     invalid_keys += [("ECIES_X25519", dict(x25519=invalid_x25519)) for invalid_x25519 in invalid_x25519_keys]
+    return invalid_keys
 
-    for key_algo, invalid_parameters in invalid_keys:
+
+def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_draw(port, trustee_keys):
+    _keystore_pool, public_key_parameters = trustee_keys
+    x25519 = public_key_parameters["x25519"]
+    hpke_x25519_seal = importlib.import_module("hpke_x25519_seal")
+    get_public_key_kwargs = dict(trustee=_trustee(), keychain_uid=KEYCHAIN_UID)
+
+    for key_algo, invalid_parameters in _invalid_public_keys(public_key_parameters):
         flightbox = _build_flightbox(port, _keystore_data(invalid_parameters), forbid_random_draws=True)
         with pytest.raises(port.KeyConstraintError):
             flightbox.generate_cryptainer_base_and_secrets(_cryptoconf([_asymmetric_layer(key_algo)]))
@@ -587,6 +595,75 @@ def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_dra
     assert utilities.get_public_key(key_algo="ECIES_X25519", **get_public_key_kwargs) == x25519
     utilities = _build_flightbox(port, _keystore_data(dict(n=(1 << 2047) + 1, e=(1 << 2047) - 1)))._fbu
     assert utilities.get_public_key(key_algo="RSA_OAEP", **get_public_key_kwargs).e == (1 << 2047) - 1
+
+
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
+def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(interpreter, port, trustee_keys,
+                                                                               tmp_path):
+    """The cases of the two tests above, run in a subprocess by CPython, or by a real MicroPython interpreter (whose
+    builtins, stdlib stubs and recursion limit differ), must raise the same errors."""
+    _keystore_pool, public_key_parameters = trustee_keys
+    x25519 = public_key_parameters["x25519"]
+    then_valid = dict(cryptoconf=_cryptoconf(), kwargs=dict(cryptainer_metadata={"valid": [None]}))
+    rejected = dict(flightbox_error=True, runtime_error=True, cryptoconf_unchanged=True)
+
+    cases = [
+        make_case(
+            "input_" + name, "flightbox", dict(rejected, error=error_class_name, then_valid="RandomDrawAttempted"),
+            keystore_data=_keystore_data(public_key_parameters), cryptoconf=cryptoconf, kwargs=kwargs,
+            then_valid=then_valid,
+        )
+        for name, error_class_name, cryptoconf, kwargs in _invalid_input_cases()
+    ]
+    # The nesting limits are inclusive: these valid inputs go as far as the first random draw
+    for name, cryptoconf, cryptainer_metadata in [
+        ("key_layers", _cryptoconf(_nested_key_cipher_layers(port.MAX_KEY_CIPHER_NESTING)), None),
+        ("metadata", _cryptoconf(), _nested_dicts(port.MAX_METADATA_NESTING)),
+        ("metadata_lists", _cryptoconf(), {"sub": functools.reduce(lambda tree, _: [tree], range(61), [])}),
+    ]:
+        cases.append(make_case(
+            "accepted_%s_at_max_nesting" % name, "flightbox", dict(error="RandomDrawAttempted"),
+            keystore_data=_keystore_data(public_key_parameters), cryptoconf=cryptoconf,
+            kwargs=dict(cryptainer_metadata=cryptainer_metadata),
+        ))
+
+    for index, (key_algo, invalid_parameters) in enumerate(_invalid_public_keys(public_key_parameters)):
+        keystore_data = _keystore_data(invalid_parameters)
+        cases.append(make_case(
+            "public_key_%d_%s" % (index, key_algo), "flightbox", dict(rejected, error="KeyConstraintError"),
+            keystore_data=keystore_data, cryptoconf=_cryptoconf([_asymmetric_layer(key_algo)]), kwargs={},
+        ))
+        cases.append(make_case(  # Also enforced without upfront validation
+            "public_key_%d_%s_direct" % (index, key_algo), "get_public_key", dict(error="KeyConstraintError"),
+            keystore_data=keystore_data, trustee=_trustee(), key_algo=key_algo, keychain_uid=KEYCHAIN_UID,
+        ))
+    for index, low_order_public_key in enumerate(X25519_LOW_ORDER_PUBLIC_KEYS):
+        cases.append(make_case(
+            "seal_low_order_%d" % index, "seal", dict(error="ValueError", message_contains=["low order point"]),
+            public_key=low_order_public_key,
+        ))
+    cases.append(make_case(  # A keystore entry holding the key of another algo only
+        "public_key_of_other_algo_only", "flightbox", dict(rejected, error="MissingPublicKeyError"),
+        keystore_data=_keystore_data(dict(x25519=x25519)), cryptoconf=_cryptoconf([_asymmetric_layer("RSA_OAEP")]),
+        kwargs={},
+    ))
+    # Extreme valid values are accepted
+    for name, key_algo, parameters, value in [
+        ("rsa_max_modulus", "RSA_OAEP", dict(n=(1 << 4096) - 3, e=3), "%d,3" % ((1 << 4096) - 3)),
+        ("rsa_max_exponent", "RSA_OAEP", dict(n=(1 << 2047) + 1, e=(1 << 2047) - 1),
+         "%d,%d" % ((1 << 2047) + 1, (1 << 2047) - 1)),
+        ("x25519", "ECIES_X25519", dict(x25519=x25519), x25519.hex()),
+    ]:
+        cases.append(make_case(
+            "accepted_public_key_" + name, "get_public_key", dict(error=None, value=value),
+            keystore_data=_keystore_data(parameters), trustee=_trustee(), key_algo=key_algo, keychain_uid=KEYCHAIN_UID,
+        ))
+
+    results = run_validation_driver(interpreter, cases, tmp_path)
+
+    mismatches = find_mismatches(cases, results)
+    assert not mismatches, "%d of %d cases differ under %s:\n%s" % (
+        len(mismatches), len(cases), interpreter, "\n".join(mismatches))
 
 
 def test_micropython_utilities_reject_unsupported_algos_without_assertions(port, trustee_keys):

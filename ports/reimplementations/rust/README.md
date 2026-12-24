@@ -305,9 +305,11 @@ any random draw, whatever the profile's `max_rsa_modulus_bits`. The crate is
 a member of the workspace but not one of its default members: plain `cargo build` and `cargo test` leave it out,
 `--workspace` and `-p wa_flightbox_backend_wolfcrypt` need the variables above. The host tools select it with
 `--no-default-features --features backend-wolfcrypt,extended-json,wa-cbor` (and `test-driver` for the driver).
-Windows MSVC hosts are not supported for this backend, as for the C library: the build script defines neither
-`NOMINMAX` nor wolfSSL's `WOLFSSL_HAVE_MIN`/`WOLFSSL_HAVE_MAX`, and this build has not been tried with MSVC.
-The default configuration, with the RustCrypto backend, builds with MSVC.
+On Windows MSVC hosts, the build script compiles wolfCrypt with `cl.exe` and `WOLFSSL_HAVE_MIN`/`WOLFSSL_HAVE_MAX`
+(wolfCrypt then takes the `min`/`max` macros of the MSVC C library, as in wolfSSL's own Windows builds). `bindgen`
+does not pass a target to a libclang of the host: one targeting MinGW by default (such as the Android NDK's) needs
+`BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-pc-windows-msvc`, and, if it does not find the MSVC headers by itself,
+the `INCLUDE` variable that `vcvars64.bat` sets.
 
 ### Writing a backend, for a hardware AES
 
@@ -383,8 +385,7 @@ Same input, same cryptainers, same validation rules and error names. What differ
 ## Building and testing
 
 Requirements: Rust through `rustup` (the toolchain and the two embedded targets are pinned in
-`rust-toolchain.toml`), nothing else for the default configuration. Linux, macOS and Windows (MSVC) hosts
-(the wolfCrypt backend excepted on MSVC, see above).
+`rust-toolchain.toml`), nothing else for the default configuration. Linux, macOS and Windows (MSVC) hosts.
 
 ```sh
 cd ports/reimplementations/rust

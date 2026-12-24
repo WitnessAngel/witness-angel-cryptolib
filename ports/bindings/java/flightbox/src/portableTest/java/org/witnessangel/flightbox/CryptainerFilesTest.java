@@ -23,6 +23,7 @@ import java.text.Normalizer;
 import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -193,6 +194,12 @@ public class CryptainerFilesTest {
     public void filesGetNfcNamesInTheGivenDirectory() throws Exception {
         File nfdDirectory = new File(directory, "Re\u0301pertoire");
         assertTrue(nfdDirectory.mkdir());
+        // A JVM that cannot encode non-ASCII file names (a POSIX JVM under the C locale, sun.jnu.encoding
+        // ANSI_X3.4-1968) creates "Re??pertoire" instead: the scenario needs non-ASCII file names
+        Assume.assumeTrue(
+                "the JVM cannot encode non-ASCII file names (sun.jnu.encoding "
+                        + System.getProperty("sun.jnu.encoding") + ")",
+                Arrays.asList(directory.list()).contains("Re\u0301pertoire"));
         try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
             EncryptedFiles files = CryptainerFiles.encryptToFiles(
                     profile,

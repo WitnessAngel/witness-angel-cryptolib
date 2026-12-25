@@ -1362,8 +1362,21 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   non-ASCII characters. Byte-exact output would take a pure-Python JSON writer, deemed not worth its
   size and slowness on a microcontroller;
 - Shamir via a vendored copy of pycryptodome's pure-Python `Shamir`;
+- policy choices of the port, enforced by `ValidatingFlightBox`, and confirmed by its maintainers:
+  - signatures refused: the `payload_plaintext_signatures`, `payload_ciphertext_signatures` and
+    `payload_signatures` lists must be empty (`UnsupportedFeatureError`), since the port computes no digests;
+  - errors are `FlightboxError` subclasses, themselves `RuntimeError` (above);
+  - key cipher layers nested up to 8 levels, like the C and Rust ports, and metadata up to 63 levels;
+  - RSA moduli of 2048 to 4096 bits;
+  - metadata made of dicts with `str` keys, lists, `str`, `bytes`, booleans, `None`, UUIDs and integers on
+    64 signed bits; floats, tuples, bytearrays and sets are refused (`UnsupportedFeatureError`), since
+    MicroPython's `json.dumps()` might write them as invalid or inexact JSON;
+  - the root `keychain_uid` of the cryptoconf is optional, but an asymmetric key cipher layer with no
+    `keychain_uid` of its own nor at the root is refused (`MissingPublicKeyError`), since the random default
+    keychain uid of §6.1 could not match any provisioned public key;
 - no digests, signatures, finalization of the cryptainer state nor file output yet (step 3 and the
-  output, left to the integrator).
+  output, left to the integrator). §8 therefore does not bind the port: an integrator that finalizes its
+  cryptainers implements §8 itself, with no signatures.
 
 ### 10.2 C profile
 

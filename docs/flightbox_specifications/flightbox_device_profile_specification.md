@@ -61,6 +61,11 @@ Decoders MAY use a lower nesting limit than 64, to save stack, as long as it acc
 with (the profiles exported from the compatibility corpus nest 11 to 13 levels deep). Items nested deeper than the
 decoder's limit, be it 64 or lower, are reported as nesting too deep, not as a decoding error (section 9).
 
+A duplicate map key is a fault found at that key, before its value is decoded. When a profile holds a duplicate key
+and another fault, decoders report the one that comes first in the document: `{"a": 0, "a": <half float>}` is
+invalid, and so is a duplicate key whose value is nested too deep, while `{"a": 0, "b": <half float>, "a": 0}` is
+unsupported. The C, Rust and Go decoders implement this precedence, and their tests check it.
+
 ## 2. Root map
 
 The top-level item MUST be a map with exactly these three text-string keys:

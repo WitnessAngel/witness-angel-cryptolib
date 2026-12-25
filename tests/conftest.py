@@ -34,6 +34,28 @@ def monkeypatch_generate_keypair_for_tests():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def check_sanity_of_cryptainers_sealed_without_validation():
+    """CryptainerEncryptor.encrypt_data() returns a ValidatedCryptainer without validating it, since a valid cryptoconf
+    yields a valid cryptainer (finding CPY2-10 b, accepted): check that assumption on every cryptainer of the suite."""
+    from wacryptolib.cryptainer import CryptainerEncryptor, ValidatedCryptainer, _validation, check_cryptainer_sanity
+
+    original_encrypt_data = CryptainerEncryptor.encrypt_data
+    original_validate_data_tree = _validation._validate_data_tree
+
+    @functools.wraps(original_encrypt_data)
+    def encrypt_data_and_check_sanity(self, *args, **kwargs):
+        cryptainer = original_encrypt_data(self, *args, **kwargs)
+        assert isinstance(cryptainer, ValidatedCryptainer), type(cryptainer)
+        # With the original schema validation, so that the tests counting validations don't count this one
+        with patch.object(_validation, "_validate_data_tree", original_validate_data_tree):
+            check_cryptainer_sanity(cryptainer)  # Strict validation, inline payload required
+        return cryptainer
+
+    with patch.object(CryptainerEncryptor, "encrypt_data", encrypt_data_and_check_sanity):
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def check_compatibility_corpus_untouched():
     """The frozen compatibility/ corpus must never be modified by tests (keystore pools are used from copies)."""
     from _compatibility_corpus import snapshot_corpus

@@ -201,18 +201,17 @@ func checkProfileEntryKey(entry *encoding.Value, maximumRSAModulusBits int) erro
 	return fmt.Errorf("key_algo %q", keyAlgo)
 }
 
-func TestRSALargeCoprimeExponentSample(t *testing.T) {
+func TestRSAExponentOf256BitsSample(t *testing.T) {
 	_, entries := decodedProfileSamples(t)
-	sampleEntries := entries["rsa_large_coprime_exponent"]
+	sampleEntries := entries["rsa_exponent_of_256_bits"]
 	if len(sampleEntries) != 1 {
-		t.Fatal("rsa_large_coprime_exponent has no key entry")
+		t.Fatal("rsa_exponent_of_256_bits has no key entry")
 	}
 	publicKey := sampleEntries[0].Get("public_key")
 	modulus, exponent := publicKey.Get("modulus").Bytes, publicKey.Get("public_exponent").Bytes
-	// The exponent is n - 2, as long as the 2048-bit modulus (the generator's comment calls it a 2047-bit exponent)
 	n := new(big.Int).SetBytes(modulus)
-	if new(big.Int).Sub(n, big.NewInt(2)).Cmp(new(big.Int).SetBytes(exponent)) != 0 || n.BitLen() != 2048 {
-		t.Fatalf("exponent of %d bits is not n - 2", new(big.Int).SetBytes(exponent).BitLen())
+	if bitLength := new(big.Int).SetBytes(exponent).BitLen(); bitLength != 256 || n.BitLen() != 2048 {
+		t.Fatalf("exponent of %d bits and modulus of %d bits", bitLength, n.BitLen())
 	}
 	if err := CheckRSAPublicKey(modulus, exponent, 4096); err != nil {
 		t.Fatal(err)
@@ -229,13 +228,30 @@ func TestRSALargeCoprimeExponentSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := new(big.Int).Exp(new(big.Int).SetBytes(input), new(big.Int).SetBytes(exponent), n)
-	assertBytes(t, output, expected.FillBytes(make([]byte, len(modulus))), "raw RSA with a 2047-bit exponent")
+	assertBytes(t, output, expected.FillBytes(make([]byte, len(modulus))), "raw RSA with a 256-bit exponent")
 	cipherdict, err := RSAOAEPEncryptIntoChunks(testsupport.NewDeterministicHooks(3, 0), key, make([]byte, 100))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if chunks := chunksOf(t, cipherdict); len(chunks) != 2 {
 		t.Fatalf("%d chunks", len(chunks))
+	}
+
+	// The former valid sample of exponent n - 2 is now refused with the key-constraint error (the profile loading of
+	// every sample, with its error location, is checked by the tests of internal/core)
+	rejectedEntries := entries["rsa_exponent_of_2048_bits"]
+	if len(rejectedEntries) != 1 {
+		t.Fatal("rsa_exponent_of_2048_bits has no key entry")
+	}
+	rejectedKey := rejectedEntries[0].Get("public_key")
+	rejectedModulus := new(big.Int).SetBytes(rejectedKey.Get("modulus").Bytes)
+	rejectedExponent := new(big.Int).SetBytes(rejectedKey.Get("public_exponent").Bytes)
+	if new(big.Int).Sub(rejectedModulus, big.NewInt(2)).Cmp(rejectedExponent) != 0 {
+		t.Fatal("the exponent of rsa_exponent_of_2048_bits is not n - 2")
+	}
+	err = checkProfileEntryKey(rejectedEntries[0], 4096)
+	if !errors.Is(err, common.ErrKeyConstraintViolation) {
+		t.Fatalf("rsa_exponent_of_2048_bits: %v", err)
 	}
 }
 
@@ -733,7 +749,14 @@ func TestRSAPublicKeyConstraints(t *testing.T) {
 	expect(false, modulus, append([]byte{1}, modulus...), 4096, "longer exponent")
 	modulusMinusTwo := append([]byte(nil), modulus...)
 	modulusMinusTwo[len(modulusMinusTwo)-1] -= 2
-	expect(true, modulus, modulusMinusTwo, 4096, "e = n - 2")
+	expect(false, modulus, modulusMinusTwo, 4096, "e = n - 2, above 2^256")
+	// 2^256 - 1, the largest odd exponent accepted, coprime with this genuine modulus whose 1024-bit prime factors
+	// can't divide it; 2^256 + 1 rejected, though coprime with the modulus
+	exponentOf256Bits := bytes.Repeat([]byte{0xff}, 32)
+	expect(true, modulus, exponentOf256Bits, 4096, "e = 2^256 - 1")
+	exponentOf257Bits := make([]byte, 33)
+	exponentOf257Bits[0], exponentOf257Bits[32] = 1, 1
+	expect(false, modulus, exponentOf257Bits, 4096, "e = 2^256 + 1")
 
 	expect(false, nil, publicExponent, 4096, "empty modulus")
 	evenModulus := append([]byte(nil), modulus...)
@@ -756,6 +779,9 @@ func TestRSAPublicKeyConstraints(t *testing.T) {
 	expect(false, oddModulus(257), []byte{3}, 2048, "2056 bits under a 2048-bit limit")
 	expect(true, oddModulus(1024), []byte{3}, 8192, "8192 bits under an 8192-bit limit")
 	expect(false, oddModulus(1025), []byte{3}, 8192, "8200 bits under an 8192-bit limit")
+	// The exponent bound holds whatever the modulus (both exponents are coprime with 2^8192 - 3)
+	expect(true, oddModulus(1024), exponentOf256Bits, 8192, "e = 2^256 - 1 with an 8192-bit modulus")
+	expect(false, oddModulus(1024), exponentOf257Bits, 8192, "e = 2^256 + 1 with an 8192-bit modulus")
 
 	// 2^2048 - 1 is divisible by 3, 5, 17 and 257
 	allOnes := bytes.Repeat([]byte{0xff}, 256)

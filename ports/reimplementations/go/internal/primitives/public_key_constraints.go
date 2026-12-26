@@ -15,7 +15,10 @@ import (
 )
 
 const (
-	minimumRSAModulusBits          = 2048
+	minimumRSAModulusBits = 2048
+	// Upper bound of RSA public exponents, e < 2^256 (FIPS 186-5, appendix A.1.1; device profile specification,
+	// section 5): not configurable, so that every implementation accepts the same keys
+	maximumRSAPublicExponentBits   = 256
 	mlKEMModulus                   = 3329
 	mlKEM768EncodedPolynomialsSize = 1152
 )
@@ -23,7 +26,7 @@ const (
 func violation() error { return common.NewError(common.ErrKeyConstraintViolation) }
 
 // CheckRSAPublicKey checks an RSA public key: no leading zero bytes, a modulus of 2048 bits to maximumModulusBits,
-// odd modulus and exponent, 3 <= e < n, and gcd(n, e) = 1 (math/big on public values).
+// odd modulus and exponent, 3 <= e < 2^256 (hence e < n), and gcd(n, e) = 1 (math/big on public values).
 func CheckRSAPublicKey(modulus, publicExponent []byte, maximumModulusBits int) error {
 	if len(modulus) == 0 || len(publicExponent) == 0 {
 		return violation()
@@ -43,6 +46,9 @@ func CheckRSAPublicKey(modulus, publicExponent []byte, maximumModulusBits int) e
 	}
 	if len(publicExponent) == 1 && publicExponent[0] < 3 {
 		return violation()
+	}
+	if len(publicExponent) > maximumRSAPublicExponentBits/8 {
+		return violation() // e >= 2^256, without leading zero bytes
 	}
 	// e < n: without leading zeros, a shorter string is a smaller number
 	if len(publicExponent) > len(modulus) ||

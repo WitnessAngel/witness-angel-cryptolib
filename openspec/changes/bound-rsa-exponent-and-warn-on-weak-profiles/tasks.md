@@ -29,13 +29,13 @@
 
 ## 3. Rust port
 
-- [ ] 3.1 In `ports/reimplementations/rust/wa_flightbox/src/primitives/public_key_constraints.rs`, add `MAXIMUM_RSA_PUBLIC_EXPONENT_BITS: usize = 256`, and in `check_rsa_public_key()` return `violation()` when `public_exponent.len() > MAXIMUM_RSA_PUBLIC_EXPONENT_BITS / 8`, before the `e < n` test. Update its doc comment. Verified by 3.2.
+- [x] 3.1 In `ports/reimplementations/rust/wa_flightbox/src/primitives/public_key_constraints.rs`, add `MAXIMUM_RSA_PUBLIC_EXPONENT_BITS: usize = 256`, and in `check_rsa_public_key()` return `violation()` when `public_exponent.len() > MAXIMUM_RSA_PUBLIC_EXPONENT_BITS / 8`, before the `e < n` test. Update its doc comment. Verified by 3.2.
 - [ ] 3.2 In `wa_flightbox/tests/backend_independent_primitives.rs`, turn the `modulus_minus_two` case into a violation, and add the cases of 2.2: 32 bytes of `0xff` accepted with the modulus of `rsa_key()`, `2^256 + 1` rejected, and a 33-byte exponent rejected under `EncryptorLimits::new(8, 64, 8192)`. Verified by `cargo test -p wa_flightbox` on Windows, and by `ports/reimplementations/rust/build_and_test_all_backends.sh` in WSL, the new cases failing on the code before 3.1.
 
 ## 4. Go port
 
-- [ ] 4.1 In `ports/reimplementations/go/internal/primitives/public_key_constraints.go`, add `maximumRSAPublicExponentBits = 256`, and in `CheckRSAPublicKey()` return `violation()` when `len(publicExponent) > maximumRSAPublicExponentBits/8`, before the `e < n` test. Update its doc comment. Verified by 4.2.
-- [ ] 4.2 In `internal/primitives/asymmetric_primitives_test.go`, `TestRSAPublicKeyConstraints`: "e = n - 2" expected refused, and the cases of 2.2 added, with the modulus of the primitive vector. Verified by `go test ./internal/primitives/` and `ports/reimplementations/go/build_and_test_go.sh`, the new cases failing on the code before 4.1.
+- [x] 4.1 In `ports/reimplementations/go/internal/primitives/public_key_constraints.go`, add `maximumRSAPublicExponentBits = 256`, and in `CheckRSAPublicKey()` return `violation()` when `len(publicExponent) > maximumRSAPublicExponentBits/8`, before the `e < n` test. Update its doc comment. Verified by 4.2.
+- [x] 4.2 In `internal/primitives/asymmetric_primitives_test.go`, `TestRSAPublicKeyConstraints`: "e = n - 2" expected refused, and the cases of 2.2 added, with the modulus of the primitive vector. Verified by `go test ./internal/primitives/` and `ports/reimplementations/go/build_and_test_go.sh`, the new cases failing on the code before 4.1.
 
 ## 5. Shared device profile samples
 
@@ -45,7 +45,7 @@
   - in `_get_rsa_keys_with_common_factor()`, give `rsa_exponent_sharing_large_factor` a 256-bit exponent, 3 times an odd 254-bit factor of a 2048-bit modulus, and assert `exponent.bit_length() <= 256`.
 
   Then run `python ports/reimplementations/c-language/tests/unit/generate_device_profile_samples.py` and `python ports/reimplementations/rust/test_vectors/generate_rust_test_vectors.py`. Verified by `pytest tests/test_rust_flightbox_test_vectors.py`, and by `git diff --stat` showing only `wa_device_profile_samples.h` and `device_profile_samples.json` regenerated, besides the generator.
-- [ ] 5.2 In Go, replace `TestRSALargeCoprimeExponentSample` by `TestRSAExponentOf256BitsSample`: it checks that the exponent of `rsa_exponent_of_256_bits` has 256 bits and passes `CheckRSAPublicKey`, compares `RawPublicOperation` with `math/big`, and wraps 100 bytes into 2 chunks. Also check that `rsa_exponent_of_2048_bits` fails to load with the key-constraint error. Verified by `go test ./...`.
+- [x] 5.2 In Go, replace `TestRSALargeCoprimeExponentSample` by `TestRSAExponentOf256BitsSample`: it checks that the exponent of `rsa_exponent_of_256_bits` has 256 bits and passes `CheckRSAPublicKey`, compares `RawPublicOperation` with `math/big`, and wraps 100 bytes into 2 chunks. Also check that `rsa_exponent_of_2048_bits` fails to load with the key-constraint error. Verified by `go test ./...`.
 - [ ] 5.3 Add `rsa_exponent_of_257_bits` to the names required by `test_samples_cover_the_specified_rejections` (`ports/reimplementations/c-language/tests/interop/test_c_flightbox_rejections.py`). Verified by `tox -e c_flightbox`, `tox -e rust_flightbox` and `tox -e go_flightbox` (C unit tests over `wa_device_profile_samples.h`, Rust `tests/device_profile_samples.rs`, and the interop rejections on each build), and by `tox -e typescript_flightbox`, `tox -e java_flightbox` and `tox -e swift_flightbox` where their toolchains are installed, the bindings refusing the new rejected samples through the Rust library.
 
 ## 6. MicroPython port

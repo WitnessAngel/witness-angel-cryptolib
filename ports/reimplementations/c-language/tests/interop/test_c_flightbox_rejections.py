@@ -78,6 +78,8 @@ def test_samples_cover_the_specified_rejections():
         "key_cipher_nesting_9_levels",
         "duplicate_layer_key",
         "root_keychain_uid_as_text",
+        "rsa_exponent_of_257_bits",
+        "rsa_exponent_of_2048_bits",
     ):
         assert any(name.startswith(required_name) for name in names), required_name
     invalid_corpus_files = sorted(COMPATIBILITY_ROOT.glob("cryptoconfs/*/invalid/*.cryptoconf*"))

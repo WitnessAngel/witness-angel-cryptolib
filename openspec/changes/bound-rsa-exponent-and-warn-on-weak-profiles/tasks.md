@@ -39,7 +39,7 @@
 
 ## 5. Shared device profile samples
 
-- [ ] 5.1 In `ports/reimplementations/c-language/tests/unit/generate_device_profile_samples.py` (design D4):
+- [x] 5.1 In `ports/reimplementations/c-language/tests/unit/generate_device_profile_samples.py` (design D4):
   - replace the valid `rsa_large_coprime_exponent` by the rejected `rsa_exponent_of_2048_bits` (`e = n - 2`, `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, at the location of the entry, as for the other key samples);
   - add the valid `rsa_exponent_of_256_bits` and the rejected `rsa_exponent_of_257_bits`, with assertions on their bit lengths, oddness and gcd with the modulus;
   - in `_get_rsa_keys_with_common_factor()`, give `rsa_exponent_sharing_large_factor` a 256-bit exponent, 3 times an odd 254-bit factor of a 2048-bit modulus, and assert `exponent.bit_length() <= 256`.

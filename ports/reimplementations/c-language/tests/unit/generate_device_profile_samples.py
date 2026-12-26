@@ -185,10 +185,9 @@ def _add_valid_samples(collector):
         MINIMAL_CRYPTOCONF, raw_public_keys={"RSA_OAEP": helpers.make_rsa_public_key(4096)}))
     collector.add_valid("rsa_2048_bits_exponent_3", helpers.build_raw_device_profile(
         MINIMAL_CRYPTOCONF, raw_public_keys={"RSA_OAEP": helpers.make_rsa_public_key(2048, public_exponent=3)}))
-    # A 2047-bit exponent coprime with the modulus (gcd(n, n - 2) = gcd(n, 2) = 1 for an odd n)
-    modulus = int.from_bytes(helpers.make_rsa_public_key(2048)["modulus"], "big")
-    collector.add_valid("rsa_large_coprime_exponent", helpers.build_raw_device_profile(
-        MINIMAL_CRYPTOCONF, raw_public_keys={"RSA_OAEP": helpers.make_raw_rsa_public_key(modulus, modulus - 2)}))
+    # The largest exponent accepted: 256 bits (e < 2^256), coprime with the modulus
+    collector.add_valid("rsa_exponent_of_256_bits", helpers.build_raw_device_profile(
+        MINIMAL_CRYPTOCONF, raw_public_keys={"RSA_OAEP": _get_rsa_key_with_exponent_of_256_bits()}))
     ml_kem_key = helpers.get_synthetic_raw_public_key("ML_KEM_768")
     collector.add_valid("ml_kem_coefficient_3328", helpers.build_raw_device_profile(
         ML_KEM_CRYPTOCONF, raw_public_keys={"ML_KEM_768": helpers.set_ml_kem_coefficient(ml_kem_key, 767, 3328)}))
@@ -196,21 +195,61 @@ def _add_valid_samples(collector):
     # Nesting of 64 CBOR levels is accepted by the decoder (the profile then fails on the public key structure)
 
 
+RSA_PUBLIC_EXPONENT_MAX_BITS = 256  # Device profile specification, section 5: e < 2^256
+
+
+def _check_rsa_key_numbers(key, exponent_bit_length, coprime):
+    modulus, exponent = (int.from_bytes(key[name], "big") for name in ("modulus", "public_exponent"))
+    assert modulus.bit_length() == 2048 and modulus & 1 and exponent & 1 and 3 <= exponent < modulus
+    assert exponent.bit_length() == exponent_bit_length
+    assert (math.gcd(modulus, exponent) == 1) == coprime
+
+
+def _get_rsa_key_with_exponent_of_256_bits():
+    """The 2048-bit modulus of the samples, with the largest odd exponent below 2^256 coprime with it."""
+    modulus = int.from_bytes(helpers.make_rsa_public_key(2048)["modulus"], "big")
+    exponent = (1 << RSA_PUBLIC_EXPONENT_MAX_BITS) - 1
+    while math.gcd(modulus, exponent) != 1:
+        exponent -= 2
+    key = helpers.make_raw_rsa_public_key(modulus, exponent)
+    _check_rsa_key_numbers(key, exponent_bit_length=256, coprime=True)
+    return key
+
+
+def _get_rsa_keys_with_large_exponent():
+    """RSA public keys meeting every constraint but e < 2^256: the exponent n - 2 of the 2048-bit modulus (coprime with
+    it, since gcd(n, n - 2) = gcd(n, 2) = 1 for an odd n), and the smallest odd exponent of 257 bits coprime with it,
+    so that only the bound is broken."""
+    modulus = int.from_bytes(helpers.make_rsa_public_key(2048)["modulus"], "big")
+    exponent_of_257_bits = (1 << RSA_PUBLIC_EXPONENT_MAX_BITS) + 1
+    while math.gcd(modulus, exponent_of_257_bits) != 1:
+        exponent_of_257_bits += 2
+    keys = [
+        ("rsa_exponent_of_2048_bits", helpers.make_raw_rsa_public_key(modulus, modulus - 2)),
+        ("rsa_exponent_of_257_bits", helpers.make_raw_rsa_public_key(modulus, exponent_of_257_bits)),
+    ]
+    _check_rsa_key_numbers(keys[0][1], exponent_bit_length=2048, coprime=True)
+    _check_rsa_key_numbers(keys[1][1], exponent_bit_length=257, coprime=True)
+    return keys
+
+
 def _get_rsa_keys_with_common_factor():
-    """RSA public keys meeting every constraint but gcd(n, e) = 1: a small common factor, and a large one."""
+    """RSA public keys meeting every constraint but gcd(n, e) = 1: a small common factor, and a large one, with
+    exponents of at most 256 bits so that they fail on the gcd only."""
     modulus = int.from_bytes(helpers.make_rsa_public_key(2048)["modulus"], "big")
     modulus_multiple_of_3 = modulus - (modulus - 3) % 6  # Odd, and a multiple of 3
-    large_factor = (1 << 1023) | 0x5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A | 1  # Odd, 1024 bits
-    other_factor = (3 << 1023) | 1  # Odd: their product has 2048 bits
+    large_factor = (3 << 252) | 0x5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A | 1  # Odd, 254 bits: 3 times it has 256 bits
+    other_factor = (3 << 1792) | 1  # Odd: their product has 2048 bits
     keys = [
         ("rsa_exponent_3_dividing_modulus", helpers.make_raw_rsa_public_key(modulus_multiple_of_3, 3)),
         ("rsa_exponent_sharing_large_factor",
-         helpers.make_raw_rsa_public_key(large_factor * other_factor, large_factor * 5)),
+         helpers.make_raw_rsa_public_key(large_factor * other_factor, large_factor * 3)),
     ]
+    assert large_factor.bit_length() == 254
+    _check_rsa_key_numbers(keys[0][1], exponent_bit_length=2, coprime=False)
+    _check_rsa_key_numbers(keys[1][1], exponent_bit_length=256, coprime=False)
     for _name, key in keys:
-        modulus, exponent = (int.from_bytes(key[name], "big") for name in ("modulus", "public_exponent"))
-        assert modulus.bit_length() == 2048 and modulus & 1 and exponent & 1 and 3 <= exponent < modulus
-        assert math.gcd(modulus, exponent) != 1
+        assert int.from_bytes(key["public_exponent"], "big").bit_length() <= RSA_PUBLIC_EXPONENT_MAX_BITS
     return keys
 
 
@@ -427,7 +466,7 @@ def _add_constraint_samples(collector):
         ("rsa_exponent_equal_to_modulus", dict(modulus=rsa_key["modulus"], public_exponent=rsa_key["modulus"])),
         ("rsa_modulus_leading_zero", dict(modulus=b"\x00" + rsa_key["modulus"], public_exponent=b"\x01\x00\x01")),
         ("rsa_exponent_leading_zero", dict(modulus=rsa_key["modulus"], public_exponent=b"\x00\x01\x00\x01")),
-    ] + _get_rsa_keys_with_common_factor()
+    ] + _get_rsa_keys_with_large_exponent() + _get_rsa_keys_with_common_factor()
     for name, key in rsa_keys:
         collector.add(name, helpers.mutate_public_key(profile, 0, key), "WA_STATUS_KEY_CONSTRAINT_VIOLATION", ENTRY_0)
     for index, key in enumerate(helpers.get_low_order_x25519_public_keys()):
@@ -445,6 +484,10 @@ def _add_constraint_samples(collector):
     collector.add("unused_entry_low_order", helpers.encode_cbor_item(helpers.build_raw_device_profile(
         MINIMAL_CRYPTOCONF, extra_entries=[dict(trustee=LOCAL_TRUSTEE, keychain_uid=ROOT_UID, key_algo="ECIES_X25519",
                                                 public_key=bytes(32))])),
+        "WA_STATUS_KEY_CONSTRAINT_VIOLATION", "trustee_public_keys[1]")
+    collector.add("unused_entry_rsa_exponent_of_257_bits", helpers.encode_cbor_item(helpers.build_raw_device_profile(
+        MINIMAL_CRYPTOCONF, extra_entries=[dict(trustee=LOCAL_TRUSTEE, keychain_uid=ROOT_UID, key_algo="RSA_OAEP",
+                                                public_key=_get_rsa_keys_with_large_exponent()[1][1])])),
         "WA_STATUS_KEY_CONSTRAINT_VIOLATION", "trustee_public_keys[1]")
 
 

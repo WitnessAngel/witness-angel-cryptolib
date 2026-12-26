@@ -93,6 +93,18 @@
 
   Verified by review against the final behaviour.
 
+## 5b. Go review findings GO-2 and GO-3 (added 2026-12-26)
+
+- [ ] 5b.1 Tests first, in the interop suite:
+  - `test_forced_run_skips_dangling_links_at_sibling_names` in `test_c_flightbox_cli_files.py`, POSIX only (and Windows when symbolic links can be created): dangling links at `<output>.crypt.cbor.payload.tmp-000`, `<output>.crypt.cbor.tmp-000` and `<output>.crypt.cbor.payload.old-000`, both outputs existing, `--force`; expect exit 0, the `001` names used and the links unchanged; and the same without `--force` for the `.tmp-000` links once groups 3 to 5 are done;
+  - `test_forced_flightbox_run_keeps_a_read_only_leftover_temporary_file` in `test_flightbox_file_interop.py`, Windows only: a leftover `out.flightbox~` with the read-only attribute, `-o out --format flightbox --force`; expect exit 1, `Error: cannot replace <path>~ (read-only file)`, the file unchanged and no `out.flightbox`.
+
+  Check that both fail today for C, Rust and Go (the first in WSL, the second on Windows), and record how each fails.
+- [ ] 5b.2 GO-3, design D11: in `wa_tool_open_new_sibling_file` (C), `open_new_sibling_file` (Rust, after the align change) and `openNewSiblingFile` (Go), go on only when the creation fails because the name exists (`EEXIST`, `ErrorKind::AlreadyExists`, `fs.ErrExist`), and drop the second check of the name. Update their comments. Add unit tests where the ports have them: Rust in `lib.rs` (`#[cfg(unix)]`, a dangling link at `.tmp-000`), Go in `internal/hosttools` (skipped on Windows when links cannot be created). Verified by 5b.1 in WSL and the unit tests.
+- [ ] 5b.3 GO-2, design D10: before deleting a leftover `<flightbox file>~` with `--force`, call the read-only helper of the port, and refuse with `Error: cannot replace <path>~ (read-only file)`: Go `newFlightboxFileOutput` (`main.go`, reporting the error itself rather than through the library's sink failure), Rust `FlightboxFileOutput::create`, C where the tool deletes the leftover. Add a Windows case with a read-only `~` file to `TestFlightboxFormatForcedRunKeepsPermissionsOrRefusesReadOnlyFiles` (Go) and to the Rust CLI tests. Verified by 5b.1 on Windows for C, Rust and Go.
+- [ ] 5b.4 CLI specification section 3.6: in step 1, "fails because the name exists, whatever it names (a symbolic link to nothing included)"; under "Flightbox files", with `--force`, a read-only leftover temporary file is refused with `Error: cannot replace <flightbox file>~ (read-only file)` before it is deleted. Add both to the CHANGELOG line of 5.4. Verified by review.
+- [ ] 5b.5 Mark GO-2 and GO-3 as fixed in `___CODE_REVIEW_GO_PORT.md` (untracked, not committed), with the commits.
+
 ## 6. Integration runs
 
 - [ ] 6.1 Run `ports/reimplementations/c-language/build_and_test_all_backends.sh` in WSL `Ubuntu-24.04`, and the C builds of `wacl-toolchains/c_builds/` on Windows. Verified by no failure. Record the builds used here.

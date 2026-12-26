@@ -47,3 +47,17 @@ A run of the file encryption tool interrupted at any point (Ctrl-C, SIGTERM, a k
 #### Scenario: Flightbox file killed while written
 - **WHEN** the tool, run with `--format flightbox` on such an input, is killed once `<output>.flightbox~` exists
 - **THEN** no `<output>.flightbox` exists, and `<output>.flightbox~` is the only new file
+
+### Requirement: Search for free sibling names
+When the file encryption tool looks for a free `<path>.tmp-NNN` or `<path>.old-NNN` name, it SHALL go on to the next number when the exclusive creation fails with an error matching `fs.ErrExist`, whatever that name is (a symbolic link to nothing included), leaving it unchanged, and SHALL stop on any other failure.
+
+#### Scenario: Dangling symbolic links at the first names
+- **WHEN** `<output>.crypt.json.tmp-000` and `<output>.crypt.json.payload.old-000` are symbolic links to nothing, both outputs exist, and the tool is run with `--force` on a POSIX system
+- **THEN** it exits with status 0, uses the names numbered `001`, and both links are unchanged
+
+### Requirement: Read-only leftover temporary flightbox file
+On Windows, with `--force --format flightbox`, the file encryption tool SHALL refuse a leftover `<flightbox file>~` that has the read-only attribute with `Error: cannot replace <flightbox file>~ (read-only file)` and exit status 1, before writing anything, and SHALL leave it unchanged.
+
+#### Scenario: Read-only unfinished recording
+- **WHEN** `<output>.flightbox~` exists with the read-only attribute, and the tool is run with `-o <output> --format flightbox --force`
+- **THEN** it exits with status 1 and that error line, and `<output>.flightbox~` is unchanged

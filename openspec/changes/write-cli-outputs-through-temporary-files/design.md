@@ -145,6 +145,28 @@ No signal handler is installed. Handlers that delete files are the least portabl
   - `cmd/wa_flightbox_encrypt_file_cli` tests through the existing failure injection: a cryptainer rename failure without `--force`, and the message change of `TestRejectedMetadataIsReportedBeforeAnyOutputIsCreated`;
   - an `internal/hosttools` test of `SyncDirectoryOfFile` in a `0300` directory, skipped as root.
 
+### D10. A read-only leftover temporary flightbox file is refused before it is deleted (GO-2)
+
+With `--force --format flightbox`, each tool deletes a leftover `<flightbox file>~` before creating its own, exclusively. On Windows:
+- Go (`newFlightboxFileOutput`, `main.go`) calls `os.Remove`, which clears the read-only attribute and deletes the file. The read-only check of `renameFlightboxFile` only looks at the final path;
+- C fails to delete the file (`_wremove`), then fails the exclusive creation, and reports a sink write failure of the library;
+- Rust (`FlightboxFileOutput::create`) calls `std::fs::remove_file` and propagates its error, with no test of a read-only file.
+
+Section 3.6 already applies step 3 (read-only files) to the temporary file. The three tools now test the leftover with their read-only helper (`wa_tool_file_is_read_only`, `file_is_read_only` from the align change, `hosttools.FileIsReadOnly`) before deleting it, and refuse it with `Error: cannot replace <flightbox file>~ (read-only file)`, exit 1, before the encryptor writes anything. The file is left as it is. In C, the check runs where the leftover is deleted, before the library's first write. The check only applies on Windows; on POSIX systems, deleting a file depends on its directory, as for the other outputs. Section 3.6 names the message.
+
+Alternative: keep C's sink write failure as the reference behaviour. Rejected: it names no file, and a user cannot tell it from a failing disk.
+
+### D11. The search for a free sibling name goes on after "already exists" only (GO-3)
+
+`wa_tool_open_new_sibling_file` (C), `open_new_sibling_file` (Rust) and `openNewSiblingFile` (Go) go on to the next number when the exclusive creation fails because the name is taken, as told by the creation itself:
+- C: `errno == EEXIST` after `open(O_CREAT | O_EXCL)` or `_wopen(_O_CREAT | _O_EXCL)`, the CRT mapping `ERROR_FILE_EXISTS` and `ERROR_ALREADY_EXISTS` to `EEXIST`. `errno` is read right after the call, before anything that could change it;
+- Rust: `ErrorKind::AlreadyExists`;
+- Go: `errors.Is(err, fs.ErrExist)`.
+
+Any other error stops the search, as today. The second check of the name (`wa_tool_file_exists`, `file_exists`, `FileExists`, all following links) goes. A symbolic link to nothing, a directory, or any other entry at `.tmp-NNN` or `.old-NNN` is then skipped like a regular file, and left as it is. The behaviour for an unwritable directory is unchanged: the first creation fails with `EACCES`, and the search stops. The same helper reserves the `.old-NNN` name of the moved-aside payload file, so the fix covers both. CLI specification section 3.6, step 1, says "fails because the name exists, whatever it names".
+
+Alternative: test the name with `lstat()` in place of `stat()`. Rejected: it keeps a second system call, and a race between the two, for no gain.
+
 ## Risks / Trade-offs
 
 - [On file systems with neither `renameat2`/`renamex_np` support nor hard links (FAT and exFAT mounted on Linux or macOS, some network file systems), the rename falls back to a check then a rename, and a file created between the two can be replaced. Today's exclusive creation has no such window.] → This is the rule of section 3.6 for flightbox files already, and the window is two system calls. `MoveFileExW` on Windows has none on any file system. The Rust tool, which has only hard links, has the window wherever hard links fail.

@@ -45,3 +45,17 @@ On POSIX systems, when the directory of the outputs cannot be opened to synchron
 #### Scenario: Write-only drop-box directory
 - **WHEN** a user other than root runs the tool with `-o box/out`, `box` having the permissions `0300`, once per format (`json`, `cbor`, `flightbox`), with and without `--force`
 - **THEN** each run exits with status 0, prints the paths of its outputs, and the outputs are complete
+
+### Requirement: Search for free sibling names of the host tool
+When the host tool looks for a free `<path>.tmp-NNN` or `<path>.old-NNN` name, it SHALL go on to the next number when the exclusive creation fails because the name exists, whatever that name is (a symbolic link to nothing included), leaving it unchanged, and SHALL stop on any other failure.
+
+#### Scenario: Dangling symbolic links at the first names
+- **WHEN** `<output>.crypt.cbor.payload.tmp-000` and `<output>.crypt.cbor.payload.old-000` are symbolic links to nothing, the payload file exists, and the tool is run with `--force`
+- **THEN** it exits with status 0, uses the names numbered `001`, and both links are unchanged
+
+### Requirement: Read-only leftover temporary flightbox file
+On Windows, with `--force --format flightbox`, the host tool SHALL refuse a leftover `<flightbox file>~` that has the read-only attribute with `Error: cannot replace <flightbox file>~ (read-only file)` and exit status 1, before writing anything, and SHALL leave it unchanged.
+
+#### Scenario: Read-only unfinished recording
+- **WHEN** `<output>.flightbox~` exists with the read-only attribute, and the tool is run with `-o <output> --format flightbox --force`
+- **THEN** it exits with status 1 and that error line, and `<output>.flightbox~` is unchanged

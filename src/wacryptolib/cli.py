@@ -31,6 +31,7 @@ from wacryptolib.cryptainer import (
     SHARED_SECRET_ALGO_MARKER,
     check_cryptoconf_sanity,
     ensure_validated_cryptoconf,
+    get_cryptoconf_structure_warnings,
     check_cryptainer_sanity,
     check_cryptoconf_key_cipher_nesting_depth,
     estimate_total_key_ciphertext_size,
@@ -146,7 +147,7 @@ SIMPLE_EXAMPLE_CRYPTOCONF = dict(
                                 dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
                             ]
                         ),
-                    ],  # Beware, same trustee for the 2 shards, for now
+                    ],  # Beware, both shards use the same key, which "cryptoconf validate" warns about
                 ),
             ],
             payload_ciphertext_signatures=[
@@ -936,6 +937,9 @@ def validate_cryptoconf(ctx, cryptoconf_file, max_key_cipher_nesting_depth):
 
     The total size of the key ciphertexts that it would give, without metadata, is also estimated, with a warning
     for each key ciphertext format where it would exceed the default bound of encryption.
+
+    Warnings are also logged for shards of a shared secret sharing their keys, and for more than 2 RSA_OAEP layers
+    successively wrapping the same key; they don't change the exit code.
     """
     cryptoconf = _load_document_from_click_file(cryptoconf_file)
     cryptoconf_file_name = _get_click_file_name(cryptoconf_file) or "-"
@@ -974,6 +978,8 @@ def validate_cryptoconf(ctx, cryptoconf_file, max_key_cipher_nesting_depth):
     authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf)
     if authenticity_warning:
         logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, authenticity_warning)
+    for structure_warning in get_cryptoconf_structure_warnings(cryptoconf):
+        logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, structure_warning)
 
 
 @cryptoconf_group.command("summarize")
@@ -982,14 +988,24 @@ def validate_cryptoconf(ctx, cryptoconf_file, max_key_cipher_nesting_depth):
 def summarize_cryptoconf(ctx, cryptoconf_file):
     """Display a summary of a cryptoconf structure
 
-    The cryptoconf file (or '-' for STDIN) may be in Extended JSON or WA-CBOR.
+    The cryptoconf file (or '-' for STDIN) may be in Extended JSON or WA-CBOR. It is not validated, but the warnings
+    of "cryptoconf validate" about its structure are logged when it is valid.
     """
     cryptoconf = _load_document_from_click_file(cryptoconf_file)
+    cryptoconf_file_name = _get_click_file_name(cryptoconf_file) or "-"
     text_summary = get_cryptoconf_summary(cryptoconf)
     click.echo("\n" + text_summary, nl=False)
-    authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf) if isinstance(cryptoconf, dict) else None
+    if not isinstance(cryptoconf, dict):
+        return
+    authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf)
     if authenticity_warning:
-        logger.warning("Cryptoconf file '%s': %s", _get_click_file_name(cryptoconf_file) or "-", authenticity_warning)
+        logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, authenticity_warning)
+    try:
+        structure_warnings = get_cryptoconf_structure_warnings(cryptoconf)
+    except ValidationError:  # "summarize" has never validated cryptoconfs, so nothing more is logged
+        structure_warnings = []
+    for structure_warning in structure_warnings:
+        logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, structure_warning)
 
 
 @wacryptolib_cli.group("foreign-keystore")

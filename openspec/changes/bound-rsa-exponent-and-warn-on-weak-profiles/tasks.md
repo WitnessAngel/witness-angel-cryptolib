@@ -65,8 +65,8 @@
 
 ## 8. CLI
 
-- [ ] 8.1 In `src/wacryptolib/cli.py`, `validate_cryptoconf()` and `summarize_cryptoconf()` log each warning of `get_cryptoconf_structure_warnings()` with `logger.warning("Cryptoconf file '%s': %s", ...)`, after the authenticity warning (design D8). `summarize_cryptoconf()` skips them for a non-dict, or when the function raises `SchemaValidationError`. If `limit-cryptoconf-nesting-and-size` is implemented, keep its size warnings before these. Change the comment of `SIMPLE_EXAMPLE_CRYPTOCONF` (design D9). Verified by 8.2.
-- [ ] 8.2 In `tests/test_wacryptolib_cli.py`, add tests for the scenarios of the "CLI cryptoconf warnings" requirement:
+- [x] 8.1 In `src/wacryptolib/cli.py`, `validate_cryptoconf()` and `summarize_cryptoconf()` log each warning of `get_cryptoconf_structure_warnings()` with `logger.warning("Cryptoconf file '%s': %s", ...)`, after the authenticity warning (design D8). `summarize_cryptoconf()` skips them for a non-dict, or when the function raises `SchemaValidationError`. If `limit-cryptoconf-nesting-and-size` is implemented, keep its size warnings before these. Change the comment of `SIMPLE_EXAMPLE_CRYPTOCONF` (design D9). Verified by 8.2.
+- [x] 8.2 In `tests/test_wacryptolib_cli.py`, add tests for the scenarios of the "CLI cryptoconf warnings" requirement:
   - `cryptoconf validate` and `cryptoconf summarize` on a file with two shards on one `local_keyfactory` key, and on one with three chained `RSA_OAEP` layers: exit code 0 and one warning naming the file each;
   - an invalid cryptoconf whose shards share a key: exit code 2, and no shard warning;
   - `SIMPLE_EXAMPLE_CRYPTOCONF`, dumped to a file: `cryptoconf validate` logs the shard warning;

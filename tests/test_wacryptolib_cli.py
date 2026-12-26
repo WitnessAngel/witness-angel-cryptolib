@@ -29,6 +29,7 @@ from wacryptolib.cli import wacryptolib_cli as cli, _short_format_datetime, _ens
 from wacryptolib.cryptainer import (
     DUMMY_KEYSTORE_POOL,
     LOCAL_KEYFACTORY_TRUSTEE_MARKER,
+    SHARED_SECRET_ALGO_MARKER,
     CryptainerEncryptionPipeline,
     CryptainerStorage,
     DecryptionErrorCriticity,
@@ -3644,3 +3645,110 @@ def test_cli_cryptainer_commands_report_unparseable_cryptainers(tmp_path):
             assert "Traceback" not in result.stderr
             assert "payload_cipher_layers" not in result.stdout  # No summary printed
         assert not pathlib.Path("decrypted.txt").exists()
+
+
+# CRYPTOCONF STRUCTURE WARNINGS #
+
+
+def _get_cryptoconf_with_rsa_oaep_layers(*key_cipher_layers):
+    return dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=list(key_cipher_layers),
+                payload_ciphertext_signatures=[],
+            )
+        ]
+    )
+
+
+def _get_rsa_oaep_layer():
+    return dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+
+
+def _get_same_key_shards_cryptoconf():
+    return _get_cryptoconf_with_rsa_oaep_layers(
+        dict(
+            key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+            key_shared_secret_threshold=1,
+            key_shared_secret_shards=[
+                dict(key_cipher_layers=[_get_rsa_oaep_layer()]),
+                dict(key_cipher_layers=[_get_rsa_oaep_layer()]),
+            ],
+        )
+    )
+
+
+def _get_structure_warning_lines(stderr, cryptoconf_file_name):
+    return [
+        line
+        for line in stderr.splitlines()
+        if "Cryptoconf file '%s': " % cryptoconf_file_name in line
+        and ("only uses keys that" in line or "RSA_OAEP layers successively wrap" in line)
+    ]
+
+
+def test_cli_cryptoconf_structure_warnings(tmp_path):
+    from wacryptolib.cli import SIMPLE_EXAMPLE_CRYPTOCONF
+
+    runner = _get_cli_runner()
+    same_key_path = tmp_path / "same_key.cryptoconf.json"
+    dump_to_json_file(same_key_path, _get_same_key_shards_cryptoconf())
+    chained_path = tmp_path / "chained.cryptoconf.cbor"
+    chained_path.write_bytes(dump_to_cbor_bytes(_get_cryptoconf_with_rsa_oaep_layers(*[_get_rsa_oaep_layer()] * 3)))
+
+    for cryptoconf_path, expected_parts in [
+        (
+            same_key_path,
+            [
+                "key_shared_secret_shards[1] of the shared secret at payload_cipher_layers[0].key_cipher_layers[0]",
+                "key_shared_secret_shards[0]",
+            ],
+        ),
+        (chained_path, ["3 RSA_OAEP layers", "recommended maximum of 2"]),
+    ]:
+        for command in ("validate", "summarize"):
+            result = runner.invoke(cli, ["cryptoconf", command, str(cryptoconf_path)], catch_exceptions=False)
+            assert result.exit_code == 0, result.stderr
+            if command == "validate":
+                assert "Cryptoconf file '%s' is valid" % cryptoconf_path in result.stderr
+            else:
+                assert "RSA_OAEP" in result.stdout  # The summary
+            (warning_line,) = _get_structure_warning_lines(result.stderr, cryptoconf_path)
+            assert warning_line.startswith("warning: ")
+            for expected_part in expected_parts:
+                assert expected_part in warning_line
+
+    # An invalid cryptoconf whose shards share a key gives the validation error only
+    invalid_cryptoconf = _get_same_key_shards_cryptoconf()
+    invalid_cryptoconf["payload_cipher_layers"][0]["key_cipher_layers"][0]["key_shared_secret_threshold"] = 3
+    invalid_path = tmp_path / "invalid.cryptoconf.json"
+    dump_to_json_file(invalid_path, invalid_cryptoconf)
+    result = runner.invoke(cli, ["cryptoconf", "validate", str(invalid_path)])
+    assert result.exit_code == 2
+    assert "invalid.cryptoconf.json' is invalid" in result.stderr
+    assert "only uses keys that" not in result.stderr
+    result = runner.invoke(cli, ["cryptoconf", "summarize", str(invalid_path)])
+    assert "only uses keys that" not in result.stderr  # "summarize" doesn't validate, and logs nothing more
+
+    # The default cryptoconf of the CLI puts both shards on the same key, which "cryptoconf validate" reports
+    default_path = tmp_path / "default.cryptoconf.json"
+    dump_to_json_file(default_path, SIMPLE_EXAMPLE_CRYPTOCONF)
+    result = runner.invoke(cli, ["cryptoconf", "validate", str(default_path)], catch_exceptions=False)
+    assert result.exit_code == 0, result.stderr
+    (warning_line,) = _get_structure_warning_lines(result.stderr, default_path)
+    assert "key_shared_secret_shards[1] of the shared secret at payload_cipher_layers[0].key_cipher_layers[1]" in (
+        warning_line
+    )
+    assert "RSA_OAEP key of the cryptainer's keychain of trustee local_keyfactory" in warning_line
+
+    # But encryption with it, without a cryptoconf, keeps its single warning
+    base_args, _keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    data_file = tmp_path / "data.txt"
+    data_file.write_bytes(b"some data")
+    result = runner.invoke(cli, base_args + ["encrypt", str(data_file), "-o", "data"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stderr
+    assert "defaulting to simple and INSECURE example cryptoconf" in result.stderr
+    assert "only uses keys that" not in result.stderr
+    assert "RSA_OAEP layers successively wrap" not in result.stderr
+    assert cryptainer_storage.joinpath("data.crypt.json").is_file()

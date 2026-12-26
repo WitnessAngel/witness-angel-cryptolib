@@ -117,3 +117,23 @@ the first one is kept. This is the intended behaviour; the sensors pass no `over
 
 Callers that relied on silent overwriting pass `overwrite=True`. Nothing changes in the cryptainer formats; existing
 cryptainers are read as before. Rollback is reverting the change.
+
+## Implementation notes
+
+- The generic check of a list of paths, `_ensure_paths_not_existing()`, lives in `_flightbox_file.py`, since
+  `_filesystem.py` imports that module (and not the other way round) and `write_flightbox_file()` needs it; the helpers
+  of D2 giving and checking the targets of a cryptainer path (`_get_cryptainer_target_paths()`,
+  `_ensure_cryptainer_targets_not_existing()`) are in `_filesystem.py`, as designed.
+- The pipeline runs its check of the targets right after its cheap argument checks (unknown key ciphertext format,
+  invalid `sync_interval`, a filename ending with `~`), which raise `ValueError` as before even when a target exists;
+  the check still comes before `CryptainerEncryptor` is built, hence before any key generation, trustee call or random
+  draw. It checks the cryptainer, its payload file and its `~` file, whether or not `dump_initial_cryptainer` is set.
+- The private overridable storage hooks `_do_encrypt_payload_and_dump_cryptainer_to_filepath()` and
+  `_encrypt_payload_and_stream_cryptainer_to_filesystem()` get `overwrite` only when it is True, like custom stream
+  classes (D1), so that overrides written before this change keep working by default. The first of them checks the
+  targets before any encryption work, for both its streamed and its one-call paths (the targets depending on the
+  offloading setting of the storage and on whether the cryptoconf is streamed).
+- `dump_cryptainer_to_filesystem()` of a document cryptainer without offloading checks only the cryptainer file: a
+  leftover payload file of the same name is neither a target nor touched then, as before.
+- A custom stream class without an `overwrite` parameter, given `overwrite=True`, raises `TypeError`, as for
+  `key_ciphertext_format`, rather than silently not overwriting.

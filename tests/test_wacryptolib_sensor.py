@@ -1054,6 +1054,35 @@ def test_periodic_subprocess_stream_recorder_creates_nfc_names(tmp_path):
     assert not any("\u0301" in name for name in os.listdir(tmp_path))
 
 
+def test_periodic_subprocess_stream_recorder_restarted_within_the_same_second(tmp_path):
+    # Cryptainer names have a resolution of one second: a recording restarted within the same second gets the name
+    # of the previous one, which is kept instead of being overwritten
+    cryptainer_storage = _build_real_cryptainer_storage_for_stream_recorder_testing(tmp_path, skip_signing=True)
+    recorder = TestStreamRecorderForTesting(
+        executable_command_line=get_longrun_command_line("same_second"),
+        interval_s=1,
+        cryptainer_storage=cryptainer_storage,
+    )
+    frozen_date = datetime(year=2017, month=10, day=11, hour=8, tzinfo=timezone.utc)
+    with mock.patch("wacryptolib.sensor.get_utc_now_date", return_value=frozen_date), mock.patch(
+        "wacryptolib.utilities.workflow_utils.logger"
+    ) as workflow_logger_mock:
+        recorder.start()
+        time.sleep(2.5)  # At least one rollover, whose new recording has the same name
+        recorder.stop()
+        recorder.join()
+
+    critical_calls = workflow_logger_mock.critical.call_args_list
+    assert critical_calls  # Logged, without crashing the sensor thread
+    assert all(isinstance(call[0][2], FileExistsError) for call in critical_calls), critical_calls
+
+    cryptainer_names = cryptainer_storage.list_cryptainer_names()
+    assert [str(name) for name in cryptainer_names] == ["20171011_080000_test_sensor_cryptainer.testext.crypt.json"]
+    assert not cryptainer_storage.list_cryptainer_names(finished=False)  # No leftover of the refused recordings
+    payload, _operation_report = cryptainer_storage.decrypt_cryptainer_from_storage(cryptainer_names[0])
+    assert b"This is some test data output [same_second]!" in payload  # The first recording
+
+
 def test_sensor_manager():
     class DummyUnstableSensor(TaskRunnerStateMachineBase):
         def __init__(self, is_broken):

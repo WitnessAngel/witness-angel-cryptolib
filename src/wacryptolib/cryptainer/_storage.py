@@ -18,7 +18,8 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     is_cryptainer_cryptoconf_streamable, CryptainerEncryptionPipeline, _get_offloaded_file_path, split_cryptainer_suffix,     get_cryptainer_suffix, \
     KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
     OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format
-from wacryptolib.cryptainer._filesystem import _is_flightbox_filename, _has_finished_sibling_cryptainer
+from wacryptolib.cryptainer._filesystem import _is_flightbox_filename, _has_finished_sibling_cryptainer, \
+    _ensure_cryptainer_targets_not_existing
 from wacryptolib.exceptions import FlightboxFileError, AmbiguousCryptainerNameError
 from wacryptolib.keystore import KeystorePoolBase
 from wacryptolib.utilities import get_utc_now_date, is_file_basename, catch_and_log_exception, synchronized, \
@@ -458,7 +459,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         ]
 
     def _encrypt_payload_and_stream_cryptainer_to_filesystem(
-        self, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
+        self, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf, overwrite=False
     ):
         assert cryptoconf, cryptoconf
         encrypt_payload_and_stream_cryptainer_to_filesystem(
@@ -468,6 +469,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             cryptainer_metadata=cryptainer_metadata,
             keystore_pool=self._keystore_pool,
             key_ciphertext_format=self._key_ciphertext_format,
+            overwrite=overwrite,
         )
 
     def _encrypt_payload_into_cryptainer(self, payload, cryptainer_metadata, cryptoconf):
@@ -512,7 +514,9 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
                 _warn_about_sibling(sibling_name)
         return cryptainer_filepath
 
-    def _do_encrypt_payload_and_dump_cryptainer(self, filename_base, payload, cryptainer_metadata, cryptoconf) -> str:
+    def _do_encrypt_payload_and_dump_cryptainer(
+        self, filename_base, payload, cryptainer_metadata, cryptoconf, overwrite=False
+    ) -> str:
         # TODO later as a SKIP here!
         # if not payload:
         #    logger.warning("Skipping encryption of empty payload payload for file %s", filename_base)
@@ -528,8 +532,10 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
                 self._in_progress_cryptainer_names.get(temp_cryptainer_name, 0) + 1
             )
         try:
+            # Overrides of this method (e.g. in applications) may lack the "overwrite" parameter
+            extra_kwargs = dict(overwrite=True) if overwrite else {}
             self._do_encrypt_payload_and_dump_cryptainer_to_filepath(
-                filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
+                filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf, **extra_kwargs
             )
         finally:
             with self._in_progress_lock:
@@ -541,9 +547,14 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         return cryptainer_filepath.name
 
     def _do_encrypt_payload_and_dump_cryptainer_to_filepath(
-        self, filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf
+        self, filename_base, payload, cryptainer_filepath, cryptainer_metadata, cryptoconf, overwrite=False
     ):
-        if self._use_streaming_encryption_for_cryptoconf(cryptoconf):
+        is_streamed = self._use_streaming_encryption_for_cryptoconf(cryptoconf)
+        if not overwrite:  # Before any encryption work, whichever way the cryptainer is written
+            _ensure_cryptainer_targets_not_existing(
+                cryptainer_filepath, offload_payload_ciphertext=self._offload_payload_ciphertext, is_streamed=is_streamed
+            )
+        if is_streamed:
             # We can use newer, low-memory, streamed API
             logger.debug(
                 "Encrypting payload file %r into offloaded cryptainer directly streamed to storage file %s",
@@ -552,11 +563,14 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             )
             # import logging_tree
             # logging_tree.printout()
+            # Overrides of this method (e.g. in applications) may lack the "overwrite" parameter
+            extra_kwargs = dict(overwrite=True) if overwrite else {}
             self._encrypt_payload_and_stream_cryptainer_to_filesystem(
                 payload,
                 cryptainer_filepath=cryptainer_filepath,
                 cryptainer_metadata=cryptainer_metadata,
                 cryptoconf=cryptoconf,
+                **extra_kwargs,
             )
 
         else:
@@ -570,11 +584,16 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             )
             logger.debug("Writing self-sufficient cryptainer payload to storage file %s", cryptainer_filepath)
             dump_cryptainer_to_filesystem(
-                cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=self._offload_payload_ciphertext
+                cryptainer_filepath,
+                cryptainer=cryptainer,
+                offload_payload_ciphertext=self._offload_payload_ciphertext,
+                overwrite=overwrite,
             )
 
     @catch_and_log_exception("CryptainerStorage._offloaded_encrypt_payload_and_dump_cryptainer")
-    def _offloaded_encrypt_payload_and_dump_cryptainer(self, filename_base, payload, cryptainer_metadata, cryptoconf):
+    def _offloaded_encrypt_payload_and_dump_cryptainer(
+        self, filename_base, payload, cryptainer_metadata, cryptoconf, overwrite=False
+    ):
         """Task to be called by background thread, which encrypts a payload into a disk cryptainer.
 
         Returns the cryptainer basename."""
@@ -584,6 +603,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             payload=payload,
             cryptainer_metadata=cryptainer_metadata,
             cryptoconf=cryptoconf,
+            overwrite=overwrite,
         )
         return None
 
@@ -622,11 +642,17 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         dump_initial_cryptainer=True,
         cryptainer_encryption_stream_class=None,
         cryptainer_encryption_stream_extra_kwargs=None,
+        overwrite: bool = False,
     ):
         """
         Create and return a cryptainer encryption stream.
 
         Purges exceeding cryptainers and pending results beforehand.
+
+        Unless `overwrite` is True, a name whose cryptainer, payload file or temporary cryptainer exists is refused
+        with FileExistsError, before any encryption work; and a cryptainer of that name appearing during the
+        recording makes its finalization fail (see CryptainerEncryptionPipeline). `overwrite` is only passed to a
+        custom stream class when True.
 
         If the stream fails or is aborted before finalization, and its initial cryptainer was dumped, its temporary
         cryptainer ("<name>~") and the ciphertext written until then are kept for recovery (decryption with
@@ -649,6 +675,8 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             cryptainer_encryption_stream_extra_kwargs = dict(
                 cryptainer_encryption_stream_extra_kwargs, key_ciphertext_format=self._key_ciphertext_format
             )
+        if overwrite:  # Likewise, custom stream classes written before this parameter keep working by default
+            cryptainer_encryption_stream_extra_kwargs = dict(cryptainer_encryption_stream_extra_kwargs, overwrite=True)
 
         cryptainer_encryption_stream = cryptainer_encryption_stream_class(
             cryptainer_filepath,
@@ -669,18 +697,23 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         payload,
         cryptainer_metadata,
         cryptoconf=None,  # TODO add "wait/syncrhonous" argument ?
+        overwrite: bool = False,
     ):
         """Enqueue a payload for asynchronous encryption and storage.
 
         Purges exceeding cryptainers and pending results beforehand.
 
         The filename of final cryptainer might be different from provided one.
-        Deware, target cryptainer with the same constructed name might be overwritten.
+        Unless `overwrite` is True, an existing cryptainer of the same constructed name (or its payload file, or
+        temporary cryptainer) makes the background encryption fail with FileExistsError, before any encryption work;
+        this failure is logged, like any error of background encryptions, and the existing files are left untouched.
 
         :param payload: Bytes string, or a file-like object open for reading, which will be automatically closed.
         :param cryptainer_metadata: Dict of metadata added (unencrypted) to cryptainer.
         :param keychain_uid: If provided, replaces autogenerated default keychain_uid for this cryptainer.
         :param cryptoconf: If provided, replaces default cryptoconf for this cryptainer.
+        :param overwrite: If True, existing files of the cryptainer are replaced (not atomically, except for
+            flightbox files).
         """
         assert is_file_basename(filename_base), filename_base
         logger.info("Enqueuing file %r for encryption and storage", filename_base)
@@ -694,15 +727,20 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             payload=payload,
             cryptainer_metadata=cryptainer_metadata,
             cryptoconf=cryptoconf,
+            overwrite=overwrite,
         )
         self._pending_executor_futures.append(future)
 
     def encrypt_file(  # FIXME find more meaningful name?
-        self, filename_base, payload, cryptainer_metadata, cryptoconf=None
+        self, filename_base, payload, cryptainer_metadata, cryptoconf=None, overwrite: bool = False
     ) -> str:
         """Synchronously encrypt the provided payload into cryptainer storage.
 
         Does NOT purge exceeding cryptainers and pending results beforehand.
+
+        Unless `overwrite` is True, an existing cryptainer of the same name (or its payload file, or temporary
+        cryptainer) is refused with FileExistsError, before any encryption work or payload read, and left untouched;
+        with `overwrite`, it is replaced (not atomically, except for flightbox files).
 
         Returns the cryptainer basename."""
         assert is_file_basename(filename_base), filename_base
@@ -712,6 +750,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             payload=payload,
             cryptainer_metadata=cryptainer_metadata,
             cryptoconf=cryptoconf,
+            overwrite=overwrite,
         )
 
     def _purge_executor_results(self):

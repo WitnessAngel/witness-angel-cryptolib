@@ -12,8 +12,10 @@ from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, CryptainerEncryptor, 
     dump_cryptainer_to_filesystem, logger, _get_offloaded_file_path, KEY_CIPHERTEXT_FORMAT_JSON, KEY_CIPHERTEXT_FORMATS, \
     FLIGHTBOX_FILE_FORMAT, FlightboxFileStreamWriter, build_flightbox_head, dump_flightbox_document, \
     get_cryptainer_document_format
-from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_format, _write_bytes_or_delete_file
-from wacryptolib.cryptainer._flightbox_file import DEFAULT_SYNC_INTERVAL, _PeriodicCommitClock,     _check_sync_interval, _commit_to_storage_device
+from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_format, _write_bytes_or_delete_file, \
+    _ensure_cryptainer_targets_not_existing
+from wacryptolib.cryptainer._flightbox_file import DEFAULT_SYNC_INTERVAL, _PeriodicCommitClock, \
+    _check_sync_interval, _commit_to_storage_device, _rename_without_replacing
 from wacryptolib.exceptions import EncryptionError
 from wacryptolib.keystore import KeystorePoolBase
 from wacryptolib.utilities import dump_to_document_bytes
@@ -24,9 +26,9 @@ class _PayloadFileWriter:
     operating system at once, and the file is committed to the storage device after a write once `sync_interval`
     seconds passed since its last commit (never if it is None), and by `commit()`."""
 
-    def __init__(self, filepath, sync_interval: Optional[float]):
+    def __init__(self, filepath, sync_interval: Optional[float], exclusive: bool):
         self._commit_clock = _PeriodicCommitClock(sync_interval)  # Checks the interval before the file is created
-        self._stream = open(filepath, mode="wb")  # Leaves existing file as is on failure
+        self._stream = open(filepath, mode="xb" if exclusive else "wb")  # Leaves existing file as is on failure
 
     @property
     def closed(self):
@@ -59,6 +61,14 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
 
     No file is created nor modified if the inputs are rejected, or if the cryptainer can't be built.
 
+    Unless `overwrite` is True, an existing target (the cryptainer file, its payload file, its temporary file
+    "<name>~") is refused with a FileExistsError naming it, first of all, before any key generation, trustee call or
+    random draw; and every file is created exclusively, so that a target appearing meanwhile is refused too, and left
+    untouched (a final cryptainer appearing during the recording makes the finalization fail, the temporary
+    cryptainer and the payload being then kept as after any failure). With `overwrite`, existing files are replaced:
+    a flightbox file atomically, by the final rename, a document cryptainer and its payload by rewriting them, which
+    is not atomic.
+
     A failure of `encrypt_chunk()` or `finalize_cryptainer()` puts the pipeline in a failed state, where every further call
     raises an EncryptionError, so that no finished cryptainer gets written over a partial payload. The payload file
     is then closed, and deleted; unless an initial cryptainer was dumped, in which case both are kept, as they would
@@ -75,7 +85,7 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
     append-only: the temporary file "<name>~" receives the label and the head (the cryptainer as started, committed
     to the storage device) at creation, then one chunk per output of the cipher, then the tail (the finished
     cryptainer, committed too) at finalization, before it gets renamed to its final name; an existing file of
-    that name is only replaced by this rename. The head is always written, and `dump_initial_cryptainer` tells
+    that name is only replaced by this rename, with `overwrite`. The head is always written, and `dump_initial_cryptainer` tells
     whether the temporary file is kept, as a loadable unfinished cryptainer, after a failure; a failure while the
     label and the head are written and committed always deletes it, since it then holds no loadable cryptainer.
 
@@ -102,6 +112,7 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         dump_initial_cryptainer=True,
         key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
         sync_interval: Optional[float] = DEFAULT_SYNC_INTERVAL,
+        overwrite: bool = False,
     ):
         if key_ciphertext_format not in KEY_CIPHERTEXT_FORMATS:  # Before the payload file gets created
             raise ValueError("Unknown key ciphertext format %r" % (key_ciphertext_format,))
@@ -111,6 +122,11 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
             raise ValueError(
                 "Cryptainer filename %r must not end with the temporary suffix %r"
                 % (cryptainer_filepath.name, CRYPTAINER_TEMP_SUFFIX)
+            )
+        self._overwrite = overwrite
+        if not overwrite:  # Before any encryption work, not only when the files get created
+            _ensure_cryptainer_targets_not_existing(
+                cryptainer_filepath, offload_payload_ciphertext=True, is_streamed=True
             )
         self._cryptainer_filepath = cryptainer_filepath
         self._cryptainer_filepath_temp = cryptainer_filepath.with_name(  # Final filename + "~", in any format
@@ -149,7 +165,9 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         dump_to_document_bytes(self._wip_cryptainer, format=_get_written_cryptainer_file_format(cryptainer_filepath))
 
         # Leaves existing file as is on failure
-        self._output_data_stream = _PayloadFileWriter(self._offloaded_file_path, sync_interval=self._sync_interval)
+        self._output_data_stream = _PayloadFileWriter(
+            self._offloaded_file_path, sync_interval=self._sync_interval, exclusive=not self._overwrite
+        )
 
         try:
             self._encryption_pipeline.set_output_stream(self._output_data_stream)
@@ -165,7 +183,10 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         # Serialized before the file is opened, so that a cryptainer unfit for a flightbox file creates no file
         head_bytes = dump_flightbox_document(build_flightbox_head(self._wip_cryptainer))
         self._output_data_stream = FlightboxFileStreamWriter(
-            self._cryptainer_filepath_temp, head_bytes=head_bytes, sync_interval=self._sync_interval
+            self._cryptainer_filepath_temp,
+            head_bytes=head_bytes,
+            exclusive=not self._overwrite,
+            sync_interval=self._sync_interval,
         )
         self._has_initial_cryptainer = dump_initial_cryptainer  # The head is the initial cryptainer
         try:
@@ -177,20 +198,31 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
     def _finalize_flightbox_file(self):
         tail_bytes = dump_flightbox_document(self._wip_cryptainer)
         self._output_data_stream.finish(tail_bytes)  # Committed to the storage device, then closed
-        os.replace(self._cryptainer_filepath_temp, self._cryptainer_filepath)
+        if self._overwrite:
+            os.replace(self._cryptainer_filepath_temp, self._cryptainer_filepath)
+        else:  # Refuses a final file appeared during the recording, the temporary file being then kept
+            _rename_without_replacing(self._cryptainer_filepath_temp, self._cryptainer_filepath)
 
     def _dump_current_cryptainer_to_filesystem(self, is_temporary):
         if is_temporary:
             dump_cryptainer_to_filesystem(
-                self._cryptainer_filepath_temp, cryptainer=self._wip_cryptainer, offload_payload_ciphertext=False
-            )  # Payload is ALREADY offloaded separately
+                self._cryptainer_filepath_temp,
+                cryptainer=self._wip_cryptainer,
+                offload_payload_ciphertext=False,  # Payload is ALREADY offloaded separately
+                overwrite=self._overwrite,
+            )
         else:
             # Committed to the storage device before the temporary cryptainer is deleted, so that after a crash one
             # of them always describes the payload file (committed before)
             cryptainer_bytes = dump_to_document_bytes(
                 self._wip_cryptainer, format=_get_written_cryptainer_file_format(self._cryptainer_filepath)
             )
-            _write_bytes_or_delete_file(self._cryptainer_filepath, cryptainer_bytes, commit_to_storage_device=True)
+            _write_bytes_or_delete_file(
+                self._cryptainer_filepath,
+                cryptainer_bytes,
+                commit_to_storage_device=True,
+                exclusive=not self._overwrite,
+            )
         if not is_temporary:  # Cleanup temporary cryptainer
             try:
                 self._cryptainer_filepath_temp.unlink()  # TODO use missing_ok=True later with python3.8

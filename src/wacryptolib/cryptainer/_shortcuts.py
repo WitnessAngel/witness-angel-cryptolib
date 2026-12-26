@@ -39,6 +39,7 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
     keystore_pool: Optional[KeystorePoolBase] = None,
     signature_policy=None,
     key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
+    overwrite: bool = False,
 ) -> None:
     """
     Optimized version which directly streams encrypted payload to **offloaded** file (or into the chunks of a
@@ -52,6 +53,8 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
 
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into key ciphertexts, independent of the cryptainer file format (given by the cryptainer filepath)
+    :param overwrite: whether existing target files may be replaced; else they are refused with FileExistsError,
+        before any encryption work or payload read (see CryptainerEncryptionPipeline)
     """
     # No need to dump initial (signature-less) cryptainer here, this is all a quick operation...
     encryptor = CryptainerEncryptionPipeline(
@@ -63,6 +66,7 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
         dump_initial_cryptainer=False,
         key_ciphertext_format=key_ciphertext_format,
         sync_interval=None,  # Without savegame there is nothing to recover anyway, and finalization commits
+        overwrite=overwrite,
     )
 
     try:

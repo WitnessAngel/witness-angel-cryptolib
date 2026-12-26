@@ -9,6 +9,7 @@ from pathlib import Path
 from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, OFFLOADED_PAYLOAD_FILENAME_SUFFIX, \
     OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, PAYLOAD_CIPHERTEXT_LOCATIONS, _get_cryptainer_inline_ciphertext_value, \
     FLIGHTBOX_FILE_FORMAT, FLIGHTBOX_FILE_LABEL, read_flightbox_file, write_flightbox_file, is_flightbox_file_content
+from wacryptolib.cryptainer._flightbox_file import _ensure_paths_not_existing
 from wacryptolib.exceptions import SchemaValidationError
 from wacryptolib.utilities import DocumentFormat, dump_to_document_bytes, get_recognized_extension, \
     load_from_document_bytes, FLIGHTBOX_FILE_EXTENSION
@@ -44,13 +45,43 @@ def _has_finished_sibling_cryptainer(cryptainer_filepath) -> bool:
     return os.path.lexists(cryptainer_filepath.with_name(_get_final_cryptainer_filename(cryptainer_filepath)))
 
 
-def _write_bytes_or_delete_file(filepath: Path, data: bytes, commit_to_storage_device: bool = False) -> None:
+def _get_cryptainer_target_paths(cryptainer_filepath, *, offload_payload_ciphertext: bool, is_streamed: bool) -> list:
+    """Return the paths of the files that a write of a cryptainer to `cryptainer_filepath` creates or replaces: the
+    cryptainer file, its offloaded payload file (document formats, when offloaded or streamed), and its temporary
+    file "<name>~" (when streamed, and always for flightbox files)."""
+    cryptainer_filepath = Path(cryptainer_filepath)
+    target_paths = [cryptainer_filepath]
+    is_flightbox_file = _is_flightbox_filename(cryptainer_filepath)
+    if not is_flightbox_file and (offload_payload_ciphertext or is_streamed):
+        target_paths.append(_get_offloaded_file_path(cryptainer_filepath))
+    if is_flightbox_file or is_streamed:
+        target_paths.append(cryptainer_filepath.with_name(cryptainer_filepath.name + CRYPTAINER_TEMP_SUFFIX))
+    return target_paths
+
+
+def _ensure_cryptainer_targets_not_existing(
+    cryptainer_filepath, *, offload_payload_ciphertext: bool, is_streamed: bool
+) -> None:
+    """Raise FileExistsError, naming it, for the first existing target of a write of a cryptainer (see
+    `_get_cryptainer_target_paths()`); a dangling symlink counts as existing."""
+    _ensure_paths_not_existing(
+        _get_cryptainer_target_paths(
+            cryptainer_filepath, offload_payload_ciphertext=offload_payload_ciphertext, is_streamed=is_streamed
+        )
+    )
+
+
+def _write_bytes_or_delete_file(
+    filepath: Path, data: bytes, commit_to_storage_device: bool = False, exclusive: bool = False
+) -> None:
     """Write a whole file, and delete it if this write fails, so that no partial file remains.
 
-    With `commit_to_storage_device`, the file is flushed and committed (`os.fsync()`) before being closed.
+    With `commit_to_storage_device`, the file is flushed and committed (`os.fsync()`) before being closed. With
+    `exclusive`, an existing file (even one appearing meanwhile) is refused with FileExistsError instead of being
+    truncated.
 
     A file which couldn't even be opened for writing (e.g. a read-only existing one) is left untouched."""
-    output_stream = open(filepath, mode="wb")
+    output_stream = open(filepath, mode="xb" if exclusive else "wb")
     try:
         with output_stream:  # Its closing may fail too (e.g. disk full when flushing)
             output_stream.write(data)
@@ -103,9 +134,15 @@ def _add_flightbox_findings_to_report(cryptainer_filepath: Path, findings, opera
         )
 
 
-# FIXME handle "overwrite" argument to prevent
-def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, offload_payload_ciphertext=True) -> None:
-    """Dump a cryptainer to a file path, overwriting it if existing.
+def dump_cryptainer_to_filesystem(
+    cryptainer_filepath: Path, cryptainer: dict, offload_payload_ciphertext=True, *, overwrite: bool = False
+) -> None:
+    """Dump a cryptainer to a file path.
+
+    Unless `overwrite` is True, an existing target (the cryptainer file, its offloaded payload file if
+    `offload_payload_ciphertext`, and the temporary file "<name>~" of a flightbox file) is refused with a
+    FileExistsError naming it, before anything is serialized or written, and left untouched; the files are created
+    exclusively, so that a target appearing meanwhile (e.g. written by another process) is refused too.
 
     The cryptainer is written as a flightbox file if the filename, without its potential temporary suffix "~", ends
     with ".flightbox", in WA-CBOR if it ends with ".cbor" (both in any letter case), else in Extended JSON; it is
@@ -114,8 +151,8 @@ def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, o
     If `offload_payload_ciphertext`, actual encrypted payload is dumped to a separate bytes file nearby the cryptainer.
 
     The payload file is written first, so that a cryptainer file never points to a missing or partial payload.
-    If a write fails, the partial file and the payload file just written are deleted; but this is not an atomic
-    replacement, so cryptainer files overwritten until then are lost.
+    If a write fails, the partial file and the payload file just written are deleted. With `overwrite`, existing files
+    are rewritten, which is not an atomic replacement: cryptainer files overwritten until a failure are lost.
 
     A flightbox file holds its ciphertext, so `offload_payload_ciphertext` has no effect on it: the cryptainer must
     be FINISHED and hold an inline ciphertext, and it is written as a temporary file, renamed once complete (see
@@ -125,9 +162,16 @@ def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, o
     cryptainer_file_format = _get_written_cryptainer_file_format(cryptainer_filepath)
     if cryptainer_file_format == FLIGHTBOX_FILE_FORMAT:
         write_flightbox_file(
-            cryptainer_filepath, cryptainer, payload_ciphertext=_get_cryptainer_inline_ciphertext_value(cryptainer)
+            cryptainer_filepath,
+            cryptainer,
+            payload_ciphertext=_get_cryptainer_inline_ciphertext_value(cryptainer),
+            overwrite=overwrite,
         )
         return
+    if not overwrite:  # Before any serialization or write
+        _ensure_cryptainer_targets_not_existing(
+            cryptainer_filepath, offload_payload_ciphertext=offload_payload_ciphertext, is_streamed=False
+        )
     if offload_payload_ciphertext:
         payload_ciphertext = _get_cryptainer_inline_ciphertext_value(cryptainer)
         cryptainer = cryptainer.copy()  # Shallow copy, since we DO NOT touch original dict here!
@@ -136,11 +180,11 @@ def dump_cryptainer_to_filesystem(cryptainer_filepath: Path, cryptainer: dict, o
     offloaded_file_path = None
     if offload_payload_ciphertext:
         offloaded_file_path = _get_offloaded_file_path(cryptainer_filepath)
-        _write_bytes_or_delete_file(offloaded_file_path, payload_ciphertext)
+        _write_bytes_or_delete_file(offloaded_file_path, payload_ciphertext, exclusive=not overwrite)
     try:
-        _write_bytes_or_delete_file(cryptainer_filepath, cryptainer_bytes)
+        _write_bytes_or_delete_file(cryptainer_filepath, cryptainer_bytes, exclusive=not overwrite)
     except BaseException:
-        if offloaded_file_path:  # Else orphan, since storage only lists cryptainer files
+        if offloaded_file_path:  # Else orphan, since storage only lists cryptainer files; it was written by this call
             with suppress(OSError):
                 offloaded_file_path.unlink(missing_ok=True)
         raise

@@ -1776,6 +1776,40 @@ def test_cli_encrypt_refuses_overwriting_existing_cryptainers(tmp_path):
         assert "Deleting obsolete" not in result.stderr
 
 
+@pytest.mark.parametrize("file_format", ["json", "cbor", "flightbox"])
+def test_cli_encrypt_refuses_cryptainer_appearing_after_the_early_check(tmp_path, file_format):
+    from wacryptolib import cli as cli_module
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    cryptainer_name = "report" + {"json": ".crypt.json", "cbor": ".crypt.cbor", "flightbox": ".flightbox"}[file_format]
+    cryptainer_file = cryptainer_storage / cryptainer_name
+    original_ensure_paths_not_existing = cli_module._ensure_paths_not_existing
+
+    def _check_then_create_cryptainer(paths, force):
+        original_ensure_paths_not_existing(paths, force=force)
+        if cryptainer_file in paths:
+            cryptainer_file.write_bytes(b"concurrent run")
+
+    with runner.isolated_filesystem():
+        pathlib.Path("report.txt").write_bytes(b"content")
+        with mock.patch.object(cli_module, "_ensure_paths_not_existing", _check_then_create_cryptainer):
+            result = runner.invoke(cli, base_args + ["encrypt", "report.txt", "-o", "report", "--format", file_format])
+        assert result.exit_code == 2, result.stderr
+        assert "%s' already exists, use --force to overwrite it" % cryptainer_name in result.stderr
+        assert "Traceback" not in result.stderr
+        assert sorted(path.name for path in cryptainer_storage.iterdir()) == [cryptainer_name]
+        assert cryptainer_file.read_bytes() == b"concurrent run"
+
+        # With --force, the appeared file is replaced
+        with mock.patch.object(cli_module, "_ensure_paths_not_existing", _check_then_create_cryptainer):
+            result = runner.invoke(
+                cli, base_args + ["encrypt", "report.txt", "-o", "report", "--format", file_format, "--force"]
+            )
+        assert result.exit_code == 0, result.stderr
+        assert cryptainer_file.read_bytes() != b"concurrent run"
+
+
 def test_cli_cryptoconf_generate_simple_refuses_overwriting_existing_file(tmp_path):
     runner = _get_cli_runner()
     layers = """add-payload-cipher-layer --sym-cipher-algo aes_cbc

@@ -539,6 +539,13 @@ def dump_flightbox_document(cryptainer: dict) -> bytes:
 DEFAULT_SYNC_INTERVAL = 10.0  # Seconds between two commits of a recording to the storage device
 
 
+def _ensure_paths_not_existing(paths) -> None:
+    """Raise FileExistsError, naming it, for the first of these paths which exists (a dangling symlink included)."""
+    for path in paths:
+        if os.path.lexists(path):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(path))
+
+
 def _commit_to_storage_device(stream):
     stream.flush()
     os.fsync(stream.fileno())
@@ -704,7 +711,7 @@ def write_flightbox_file(
     cryptainer: dict,
     payload_ciphertext: Optional[bytes] = None,
     ciphertext_blocks: Iterable = None,
-    overwrite: bool = True,
+    overwrite: bool = False,
 ) -> None:
     """Write a FINISHED cryptainer as a flightbox file, in one call: label, head, ciphertext in chunks of 1 MiB
     (`DEFAULT_DATA_CHUNK_SIZE`, the last one shorter), tail.
@@ -714,14 +721,17 @@ def write_flightbox_file(
     name followed by "~", then renamed; on failure, this temporary file is deleted, and an existing file of the
     final name is left untouched.
 
-    Without `overwrite`, an existing file of the final name, or of the temporary name, is refused with
-    FileExistsError (naming it) and left untouched, even if it appears during the writing."""
+    Unless `overwrite` is True, an existing file of the final name, or of the temporary name, is refused with
+    FileExistsError (naming it) before anything is encoded or written, and left untouched, even if it appears during
+    the writing. With `overwrite`, the final file is replaced atomically, by the rename."""
     filepath = Path(filepath)
+    temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
+    if not overwrite:
+        _ensure_paths_not_existing([filepath, temporary_filepath])
     head_bytes, ciphertext_blocks, tail_bytes = _prepare_one_call_flightbox_file(
         cryptainer, payload_ciphertext=payload_ciphertext, ciphertext_blocks=ciphertext_blocks
     )
 
-    temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
     writer = FlightboxFileStreamWriter(  # One quick call, committed once complete
         temporary_filepath, head_bytes=head_bytes, exclusive=not overwrite, sync_interval=None
     )

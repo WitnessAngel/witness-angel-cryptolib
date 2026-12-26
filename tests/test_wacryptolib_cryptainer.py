@@ -744,7 +744,7 @@ def _corrupt_cryptainer_tree(storage, cryptainer_name, corruptor_callback):
     corruptor_callback(cryptainer)  # Modifies the cryptainer in-place
     cryptainer_filepath = storage._make_absolute(cryptainer_name)
     dump_cryptainer_to_filesystem(
-        cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False
+        cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False, overwrite=True
     )  # Don't touch existing offloaded payload
 
 
@@ -861,6 +861,7 @@ def test_cryptainer_encryption_pipeline_autocleanup(tmp_path, cryptainer_filenam
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
         signature_policy=SIGNATURE_POLICIES.SKIP_SIGNING,
+        overwrite=True,
     )
     output_data_stream2 = pipeline2._output_data_stream
     assert not output_data_stream2.closed
@@ -946,12 +947,26 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
         )
     ]
 
+    # By default, the existing files are refused first of all, even with otherwise invalid inputs
+    for cryptoconf in (SIMPLE_CRYPTOCONF, invalid_cryptoconf):
+        with pytest.raises(FileExistsError) as exc_info:
+            CryptainerEncryptionPipeline(
+                cryptainer_filepath,
+                cryptoconf=cryptoconf,
+                cryptainer_metadata=None,
+                signature_policy=None,
+                keystore_pool=InMemoryKeystorePool(),
+            )
+        assert exc_info.value.filename == str(cryptainer_filepath)
+        _check_files_are_untouched()
+
     for dump_initial_cryptainer in (True, False):
         common_kwargs = dict(
             cryptainer_metadata=None,
             signature_policy=None,
             keystore_pool=InMemoryKeystorePool(),
             dump_initial_cryptainer=dump_initial_cryptainer,
+            overwrite=True,  # Else refused before these checks
         )
 
         with pytest.raises(SchemaValidationError):
@@ -980,6 +995,7 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
             cryptoconf=invalid_cryptoconf,
             cryptainer_metadata=None,
             keystore_pool=InMemoryKeystorePool(),
+            overwrite=True,
         )
     _check_files_are_untouched()
 
@@ -1007,7 +1023,17 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
         )
     _check_files_are_untouched()
 
-    # Valid inputs do replace the existing cryptainer, and the leftover savegame
+    # Valid inputs refuse the existing cryptainer by default, and replace it, with the leftover savegame, on request
+
+    with pytest.raises(FileExistsError):
+        encrypt_payload_and_stream_cryptainer_to_filesystem(
+            payload=b"new content",
+            cryptainer_filepath=cryptainer_filepath,
+            cryptoconf=SIMPLE_CRYPTOCONF,
+            cryptainer_metadata=None,
+            keystore_pool=InMemoryKeystorePool(),
+        )
+    _check_files_are_untouched()
 
     encrypt_payload_and_stream_cryptainer_to_filesystem(
         payload=b"new content",
@@ -1015,6 +1041,7 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
         cryptoconf=SIMPLE_CRYPTOCONF,
         cryptainer_metadata=None,
         keystore_pool=InMemoryKeystorePool(),
+        overwrite=True,
     )
     expected_filenames = [cryptainer_filename]
     if not cryptainer_filename.endswith(".flightbox"):
@@ -1112,12 +1139,16 @@ def test_cryptainer_encryption_pipeline_early_failures(tmp_path):
         CryptainerEncryptionPipeline(tmp_path / "early.crypt.json~", **common_kwargs)
     assert not list(tmp_path.iterdir())
 
-    # An existing payload file which can't be opened is neither deleted nor truncated
+    # An existing payload file is refused by default; and when overwriting it, if it can't be opened, it is neither
+    # deleted nor truncated
     payload_filepath = tmp_path / "early.crypt.json.payload"
     payload_filepath.write_bytes(b"existing payload")
+    with pytest.raises(FileExistsError) as exc_info:
+        CryptainerEncryptionPipeline(cryptainer_filepath, **common_kwargs)
+    assert exc_info.value.filename == str(payload_filepath)
     with patch("wacryptolib.cryptainer._encryption_pipeline.open", side_effect=PermissionError("locked"), create=True):
         with pytest.raises(PermissionError, match="locked"):
-            CryptainerEncryptionPipeline(cryptainer_filepath, **common_kwargs)
+            CryptainerEncryptionPipeline(cryptainer_filepath, overwrite=True, **common_kwargs)
     assert [filepath.name for filepath in tmp_path.iterdir()] == ["early.crypt.json.payload"]
     assert payload_filepath.read_bytes() == b"existing payload"
 
@@ -1499,7 +1530,11 @@ def test_dump_cryptainer_to_filesystem_leaves_no_partial_files(tmp_path):
         with pytest.raises(PermissionError, match="read-only"):
             _write_bytes_or_delete_file(cryptainer_filepath, b"new content")
         with pytest.raises(PermissionError, match="read-only"):
-            dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False)
+            dump_cryptainer_to_filesystem(
+                cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False, overwrite=True
+            )
+    with pytest.raises(FileExistsError):  # Without overwrite, refused before opening anything
+        dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False)
     assert cryptainer_filepath.read_bytes() == b"existing content"
     assert list(tmp_path.iterdir()) == [cryptainer_filepath]
 
@@ -6294,10 +6329,10 @@ def test_cryptainer_storage_warning_on_same_basename_in_another_format(tmp_path,
     assert any("existing cryptainer video.mp4.crypt," in warning for warning in warnings)
     assert any("existing cryptainer video.mp4.crypt.json," in warning for warning in warnings)
 
-    # Encryption stream, overwriting its own format but warning about the other ones
+    # Encryption stream, overwriting its own format on request, but warning about the other ones
     caplog.clear()
     cryptainer_encryption_stream = storage.create_cryptainer_encryption_stream(
-        "video.mp4", cryptainer_metadata=None, signature_policy=None, cryptoconf=SIMPLE_CRYPTOCONF
+        "video.mp4", cryptainer_metadata=None, signature_policy=None, cryptoconf=SIMPLE_CRYPTOCONF, overwrite=True
     )
     cryptainer_encryption_stream.encrypt_chunk(b"newest")
     cryptainer_encryption_stream.finalize_cryptainer()
@@ -6492,7 +6527,12 @@ def test_cryptainer_storage_warning_on_same_basename_in_another_normalization_fo
 
     # An NFD basename gives the same warning, once
     caplog.clear()
-    storage.encrypt_file(_NFD_CAFE, payload=b"newer", cryptainer_metadata=None, cryptoconf=SIMPLE_CRYPTOCONF)
+    with pytest.raises(FileExistsError):  # Its NFC name is the one of the cryptainer written above
+        storage.encrypt_file(_NFD_CAFE, payload=b"newer", cryptainer_metadata=None, cryptoconf=SIMPLE_CRYPTOCONF)
+    caplog.clear()
+    storage.encrypt_file(
+        _NFD_CAFE, payload=b"newer", cryptainer_metadata=None, cryptoconf=SIMPLE_CRYPTOCONF, overwrite=True
+    )
     (warning,) = _get_same_basename_warnings(caplog)
     assert "existing cryptainer %s," % nfd_legacy_name in warning
 
@@ -6788,3 +6828,314 @@ def test_too_deeply_nested_cryptoconf_is_a_validation_error_via_json_schema():
         check_cryptoconf_sanity(cryptoconf)
     with pytest.raises(SchemaValidationError, match="nested too deeply"):
         check_cryptoconf_sanity(cryptoconf, jsonschema_mode=True)  # No Extended JSON specific value in this tree
+
+
+# --- Refusal of existing targets (refuse-cryptainer-overwrite) ---
+
+
+def _get_target_names(cryptainer_name):
+    """Names whose existence blocks the writing of this cryptainer by default (here offloaded, or streamed)"""
+    if cryptainer_name.endswith(".flightbox"):
+        return [cryptainer_name, cryptainer_name + "~"]
+    return [cryptainer_name, cryptainer_name + ".payload"]
+
+
+def _get_directory_contents(directory):
+    return {path.name: path.read_bytes() for path in sorted(Path(directory).iterdir())}
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.crypt.json", "x.crypt.cbor", "x.flightbox"])
+def test_dump_cryptainer_to_filesystem_refuses_existing_targets(tmp_path, cryptainer_name):
+    from wacryptolib.cryptainer import _filesystem, _flightbox_file
+
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"new payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=keystore_pool
+    )
+    cryptainer_filepath = tmp_path / cryptainer_name
+
+    # Each existing target (or leftover) is refused, left byte-identical, and no other file is created
+    for existing_name in _get_target_names(cryptainer_name):
+        (tmp_path / existing_name).write_bytes(b"existing " + existing_name.encode())
+        snapshot = _get_directory_contents(tmp_path)
+        with pytest.raises(FileExistsError) as exc_info:
+            dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer)
+        assert exc_info.value.filename == str(tmp_path / existing_name)
+        assert _get_directory_contents(tmp_path) == snapshot
+        (tmp_path / existing_name).unlink()
+
+    # A dangling symlink is an existing target too, and its destination isn't created (POSIX)
+    if os.name != "nt":
+        os.symlink(tmp_path / "nowhere", cryptainer_filepath)
+        with pytest.raises(FileExistsError):
+            dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer)
+        assert sorted(os.listdir(tmp_path)) == [cryptainer_name]
+        assert os.path.islink(cryptainer_filepath) and not (tmp_path / "nowhere").exists()
+        cryptainer_filepath.unlink()
+
+    # A target created between the check and the write is refused without being touched, the files written by this
+    # call being deleted
+    if cryptainer_name.endswith(".flightbox"):
+        patched_module, patched_name = _flightbox_file, "_ensure_paths_not_existing"
+    else:
+        patched_module, patched_name = _filesystem, "_ensure_cryptainer_targets_not_existing"
+    original_check = getattr(patched_module, patched_name)
+
+    def _check_then_create_cryptainer_file(*args, **kwargs):
+        original_check(*args, **kwargs)
+        cryptainer_filepath.write_bytes(b"concurrent")
+
+    with patch.object(patched_module, patched_name, _check_then_create_cryptainer_file):
+        with pytest.raises(FileExistsError):
+            dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer)
+    assert _get_directory_contents(tmp_path) == {cryptainer_name: b"concurrent"}
+
+    # With overwrite=True, the existing files are replaced
+    for existing_name in _get_target_names(cryptainer_name):
+        (tmp_path / existing_name).write_bytes(b"existing")
+    dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer, overwrite=True)
+    if cryptainer_name.endswith(".flightbox"):
+        assert sorted(os.listdir(tmp_path)) == [cryptainer_name]  # The leftover was replaced, then renamed
+    else:
+        assert sorted(os.listdir(tmp_path)) == _get_target_names(cryptainer_name)
+    result, _operation_report = decrypt_payload_from_cryptainer(
+        load_cryptainer_from_filesystem(cryptainer_filepath), keystore_pool=keystore_pool
+    )
+    assert result == b"new payload"
+
+    # Without offloading, a lone leftover payload file doesn't block a document cryptainer, and is kept
+    if not cryptainer_name.endswith(".flightbox"):
+        cryptainer_filepath.unlink()
+        (tmp_path / (cryptainer_name + ".payload")).write_bytes(b"existing")
+        dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer, offload_payload_ciphertext=False)
+        assert (tmp_path / (cryptainer_name + ".payload")).read_bytes() == b"existing"
+
+
+def _build_pipeline_for_overwrite_tests(cryptainer_filepath, keystore_pool=None, **kwargs):
+    kwargs.setdefault("dump_initial_cryptainer", True)
+    return CryptainerEncryptionPipeline(
+        cryptainer_filepath,
+        cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_metadata=None,
+        signature_policy=None,
+        keystore_pool=keystore_pool or InMemoryKeystorePool(),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.crypt.json", "x.crypt.cbor", "x.flightbox"])
+def test_cryptainer_encryption_stream_refuses_existing_targets_before_any_work(tmp_path, cryptainer_name):
+    from wacryptolib.cryptainer import CryptainerEncryptor
+
+    cryptainer_filepath = tmp_path / cryptainer_name
+    existing_names = _get_target_names(cryptainer_name) + [cryptainer_name + "~"]
+    for existing_name in dict.fromkeys(existing_names):  # Cryptainer, payload or flightbox leftover, savegame
+        (tmp_path / existing_name).write_bytes(b"existing")
+        snapshot = _get_directory_contents(tmp_path)
+        keystore_pool = mock.Mock()  # Any trustee call or keystore access would show up in its calls
+        with patch.object(FlightboxUtilitiesImpl, "generate_symkey", side_effect=AssertionError("Key generated")), \
+                patch.object(CryptainerEncryptor, "__init__", side_effect=AssertionError("Encryptor built")):
+            for dump_initial_cryptainer in (True, False):
+                with pytest.raises(FileExistsError) as exc_info:
+                    _build_pipeline_for_overwrite_tests(
+                        cryptainer_filepath, keystore_pool=keystore_pool, dump_initial_cryptainer=dump_initial_cryptainer
+                    )
+                assert exc_info.value.filename == str(tmp_path / existing_name)
+            with pytest.raises(FileExistsError):
+                encrypt_payload_and_stream_cryptainer_to_filesystem(
+                    payload=mock.Mock(**{"read.side_effect": AssertionError("Payload read")}),
+                    cryptainer_filepath=cryptainer_filepath,
+                    cryptoconf=SIMPLE_CRYPTOCONF,
+                    cryptainer_metadata=None,
+                    keystore_pool=keystore_pool,
+                )
+        assert keystore_pool.mock_calls == []
+        assert _get_directory_contents(tmp_path) == snapshot
+        (tmp_path / existing_name).unlink()
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.crypt.json", "x.crypt.cbor", "x.flightbox"])
+def test_cryptainer_encryption_streams_to_the_same_name(tmp_path, cryptainer_name):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / cryptainer_name
+
+    for dump_initial_cryptainer in (True, False):
+        first_pipeline = _build_pipeline_for_overwrite_tests(
+            cryptainer_filepath, keystore_pool=keystore_pool, dump_initial_cryptainer=dump_initial_cryptainer
+        )
+        first_pipeline.encrypt_chunk(b"first")
+        snapshot = _get_directory_contents(tmp_path)
+        with pytest.raises(FileExistsError) as exc_info:  # Its payload file or temporary file is there
+            _build_pipeline_for_overwrite_tests(cryptainer_filepath, keystore_pool=keystore_pool)
+        assert exc_info.value.filename == str(tmp_path / _get_target_names(cryptainer_name)[1])
+        assert _get_directory_contents(tmp_path) == snapshot
+        first_pipeline.finalize_cryptainer()  # Unharmed
+        cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+        assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"first"
+
+        with pytest.raises(FileExistsError):  # Once finished too
+            _build_pipeline_for_overwrite_tests(cryptainer_filepath, keystore_pool=keystore_pool)
+        delete_cryptainer_from_filesystem(cryptainer_filepath)
+        assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.crypt.json", "x.crypt.cbor"])
+def test_cryptainer_encryption_stream_with_final_cryptainer_appearing_during_recording(tmp_path, cryptainer_name):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / cryptainer_name
+    payload_filepath = tmp_path / (cryptainer_name + ".payload")
+    savegame_filepath = tmp_path / (cryptainer_name + "~")
+
+    pipeline = _build_pipeline_for_overwrite_tests(cryptainer_filepath, keystore_pool=keystore_pool)
+    pipeline.encrypt_chunk(b"recorded" * 100)
+    cryptainer_filepath.write_bytes(b"concurrent")
+    with pytest.raises(FileExistsError) as exc_info:
+        pipeline.finalize_cryptainer()
+    assert exc_info.value.filename == str(cryptainer_filepath)
+    assert pipeline._output_data_stream.closed
+
+    # The appeared file is untouched, and the recording is kept for recovery, as after any failure
+    assert sorted(os.listdir(tmp_path)) == sorted([cryptainer_name, payload_filepath.name, savegame_filepath.name])
+    assert cryptainer_filepath.read_bytes() == b"concurrent"
+    cryptainer = load_cryptainer_from_filesystem(savegame_filepath, include_payload_ciphertext=True)
+    assert cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
+    result, _operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, allow_unfinished=True
+    )
+    assert result.startswith(b"recorded" * 100)  # Here with the final padding of the cipher, not removed
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.crypt.json", "x.crypt.cbor", "x.flightbox"])
+def test_cryptainer_encryption_stream_with_overwrite(tmp_path, cryptainer_name):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / cryptainer_name
+    encrypt_payload_and_stream_cryptainer_to_filesystem(
+        payload=b"old",
+        cryptainer_filepath=cryptainer_filepath,
+        cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+    )
+    (tmp_path / (cryptainer_name + "~")).write_bytes(b"leftover savegame")
+    old_contents = _get_directory_contents(tmp_path)
+
+    pipeline = _build_pipeline_for_overwrite_tests(cryptainer_filepath, keystore_pool=keystore_pool, overwrite=True)
+    pipeline.encrypt_chunk(b"new")
+    if cryptainer_name.endswith(".flightbox"):  # Only replaced by the final rename
+        assert cryptainer_filepath.read_bytes() == old_contents[cryptainer_name]
+    pipeline.finalize_cryptainer()
+    expected_names = [cryptainer_name] if cryptainer_name.endswith(".flightbox") else _get_target_names(cryptainer_name)
+    assert sorted(os.listdir(tmp_path)) == expected_names
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"new"
+
+    encrypt_payload_and_stream_cryptainer_to_filesystem(
+        payload=b"newer",
+        cryptainer_filepath=cryptainer_filepath,
+        cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+        overwrite=True,
+    )
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"newer"
+
+
+@pytest.mark.parametrize("cryptainer_file_format", [DocumentFormat.JSON, DocumentFormat.CBOR, FLIGHTBOX_FILE_FORMAT])
+@pytest.mark.parametrize("offload_payload_ciphertext", [True, False])
+def test_cryptainer_storage_refuses_existing_cryptainers(tmp_path, cryptainer_file_format, offload_payload_ciphertext):
+    keystore_pool = InMemoryKeystorePool()
+    storage = CryptainerStorage(
+        tmp_path,
+        keystore_pool=keystore_pool,
+        default_cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_file_format=cryptainer_file_format,
+        offload_payload_ciphertext=offload_payload_ciphertext,
+    )
+    cryptainer_name = storage.encrypt_file("clip.mp4", payload=b"first", cryptainer_metadata=None)
+    snapshot = _get_directory_contents(tmp_path)
+
+    def _check_first_cryptainer_kept():
+        assert _get_directory_contents(tmp_path) == snapshot
+        assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"first"
+
+    # Synchronous encryption
+    with pytest.raises(FileExistsError) as exc_info:
+        storage.encrypt_file("clip.mp4", payload=b"second", cryptainer_metadata=None)
+    assert exc_info.value.filename == str(tmp_path / cryptainer_name)
+    _check_first_cryptainer_kept()
+
+    # Enqueued encryption, whose failure is logged
+    with patch("wacryptolib.utilities.workflow_utils.logger") as logger_mock:
+        storage.enqueue_file_for_encryption("clip.mp4", payload=b"second", cryptainer_metadata=None)
+        storage.wait_for_idle_state()
+    (critical_call,) = logger_mock.critical.call_args_list
+    assert isinstance(critical_call[0][2], FileExistsError)
+    _check_first_cryptainer_kept()
+
+    # Encryption stream
+    with pytest.raises(FileExistsError):
+        storage.create_cryptainer_encryption_stream("clip.mp4", cryptainer_metadata=None, signature_policy=None)
+    _check_first_cryptainer_kept()
+
+    # A lone leftover payload file blocks the name too, for offloaded and streamed document cryptainers
+    payload_filepath = tmp_path / (cryptainer_name + ".payload")
+    if payload_filepath.exists():
+        (tmp_path / cryptainer_name).unlink()
+        with pytest.raises(FileExistsError) as exc_info:
+            storage.encrypt_file("clip.mp4", payload=b"second", cryptainer_metadata=None)
+        assert exc_info.value.filename == str(payload_filepath)
+        payload_filepath.unlink()
+        assert not list(tmp_path.iterdir())
+        storage.encrypt_file("clip.mp4", payload=b"first", cryptainer_metadata=None)
+
+    # With overwrite=True, each method replaces the cryptainer
+    assert storage.encrypt_file("clip.mp4", payload=b"second", cryptainer_metadata=None, overwrite=True) == (
+        cryptainer_name
+    )
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"second"
+    storage.enqueue_file_for_encryption("clip.mp4", payload=b"third", cryptainer_metadata=None, overwrite=True)
+    storage.wait_for_idle_state()
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"third"
+    stream = storage.create_cryptainer_encryption_stream(
+        "clip.mp4", cryptainer_metadata=None, signature_policy=None, overwrite=True
+    )
+    stream.encrypt_chunk(b"fourth")
+    stream.finalize_cryptainer()
+    assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"fourth"
+    assert storage.list_cryptainer_names() == [Path(cryptainer_name)]
+
+
+def test_cryptainer_storage_with_stream_class_unaware_of_overwrite(tmp_path):
+    class LegacyCryptainerEncryptionPipeline(CryptainerEncryptionPipeline):
+        def __init__(  # Explicit signature of older releases
+            self, cryptainer_filepath, *, cryptoconf, cryptainer_metadata, signature_policy, keystore_pool=None,
+            dump_initial_cryptainer=True
+        ):
+            super().__init__(
+                cryptainer_filepath,
+                cryptoconf=cryptoconf,
+                cryptainer_metadata=cryptainer_metadata,
+                signature_policy=signature_policy,
+                keystore_pool=keystore_pool,
+                dump_initial_cryptainer=dump_initial_cryptainer,
+            )
+
+    storage = CryptainerStorage(tmp_path, keystore_pool=InMemoryKeystorePool(), default_cryptoconf=SIMPLE_CRYPTOCONF)
+    create_stream = functools.partial(
+        storage.create_cryptainer_encryption_stream,
+        "stream.mp4",
+        cryptainer_metadata=None,
+        signature_policy=None,
+        cryptainer_encryption_stream_class=LegacyCryptainerEncryptionPipeline,
+    )
+    stream = create_stream()  # Still working by default
+    stream.encrypt_chunk(b"streamed video")
+    stream.finalize_cryptainer()
+    assert storage.decrypt_cryptainer_from_storage("stream.mp4.crypt.json")[0] == b"streamed video"
+
+    with pytest.raises(FileExistsError):  # Its base class refuses the existing name
+        create_stream()
+    with pytest.raises(TypeError, match="overwrite"):  # Not silently ignored
+        create_stream(overwrite=True)
+    assert storage.decrypt_cryptainer_from_storage("stream.mp4.crypt.json")[0] == b"streamed video"

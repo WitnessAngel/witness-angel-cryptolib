@@ -638,9 +638,16 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
     )
 
     with click.open_file(input_file, mode="rb") as payload_handle:  # Also handles "-" for STDIN
-        output_cryptainer_name = cryptainer_storage.encrypt_file(
-            filename_base=output_basename, payload=payload_handle, cryptainer_metadata=None, cryptoconf=cryptoconf
-        )
+        try:
+            output_cryptainer_name = cryptainer_storage.encrypt_file(
+                filename_base=output_basename,
+                payload=payload_handle,
+                cryptainer_metadata=None,
+                cryptoconf=cryptoconf,
+                overwrite=force,
+            )
+        except FileExistsError as exc:  # A target file appeared since the early check, e.g. from a concurrent run
+            raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
         assert not payload_handle.closed, payload_handle  # We do not automatically alter the file handle
 
     if bundle and not is_flightbox_file and os.path.lexists(offloaded_payload_filepath):

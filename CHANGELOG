@@ -538,6 +538,23 @@ Development
   much of a recording; storages and sensors pass it through `cryptainer_encryption_stream_extra_kwargs`, and
   `encrypt_payload_and_stream_cryptainer_to_filesystem()` disables it; at finalization, the payload file is committed
   before the finished cryptainer is written, and the finished cryptainer is committed before the savegame is deleted
+* **BREAKING**: the writers of cryptainers refuse to overwrite existing files by default (OpenSpec change
+  `refuse-cryptainer-overwrite`, CPY-1 residual, CPY-30f, CPY-20): `dump_cryptainer_to_filesystem()`,
+  `write_flightbox_file()` (whose default changes from `overwrite=True` to `overwrite=False`),
+  `CryptainerEncryptionPipeline`, `encrypt_payload_and_stream_cryptainer_to_filesystem()`, and
+  `CryptainerStorage.encrypt_file()`, `enqueue_file_for_encryption()` and `create_cryptainer_encryption_stream()` take
+  a new `overwrite: bool = False` argument; without it, an existing target (the cryptainer file, its offloaded payload
+  file, the temporary file `<name>~` of a stream or of a flightbox file, a dangling symlink included) raises
+  `FileExistsError` naming it, before any key generation, trustee call or payload read, and every file is created
+  exclusively, so that a target appearing meanwhile (e.g. a concurrent encryption, or a cryptainer of the same name
+  written during a recording, whose finalization then fails, keeping its savegame and payload) is refused too and left
+  untouched; enqueued encryptions log this failure, like their other errors, and sensors restarted within the same
+  second keep the first cryptainer instead of overwriting it; `overwrite=True` restores the former behaviour
+  (replacing flightbox files atomically, by their final rename, and rewriting document cryptainers); `overwrite` is
+  only passed to a custom `cryptainer_encryption_stream_class` when True; the `encrypt` command passes `--force` as
+  `overwrite`, and turns a target file appearing after its early check into its usage error. In the Authenticator,
+  witness-angel-components (Revelation Station) and the recorder, no call of these writers relies on overwriting
+  (the flightbox recorder of the Authenticator picks a free name, and its pipeline subclass overrides the final dump)
 
 
 

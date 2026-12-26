@@ -794,13 +794,13 @@ def test_one_call_failed_write(tmp_path):
         raise OSError("disk full")
 
     with pytest.raises(OSError, match="disk full"):
-        write_flightbox_file(path, cryptainer, ciphertext_blocks=_broken_blocks())
+        write_flightbox_file(path, cryptainer, ciphertext_blocks=_broken_blocks(), overwrite=True)
     assert path.read_bytes() == b"existing"
     assert not (tmp_path / "x.flightbox~").exists()
 
     with mock.patch.object(_flightbox_file.os, "replace", side_effect=OSError("rename failed")):
         with pytest.raises(OSError, match="rename failed"):
-            write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc")
+            write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=True)
     assert path.read_bytes() == b"existing"
     assert not (tmp_path / "x.flightbox~").exists()
 
@@ -814,12 +814,39 @@ def test_one_call_write_without_overwriting(tmp_path):
 
     for existing_name in ("x.flightbox", "x.flightbox~"):
         (tmp_path / existing_name).write_bytes(b"existing")
-        with pytest.raises(FileExistsError) as exc_info:
-            write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=False)
-        assert exc_info.value.filename == str(tmp_path / existing_name)
-        assert (tmp_path / existing_name).read_bytes() == b"existing"
+        for extra_kwargs in (dict(overwrite=False), {}):  # Refused by default
+            with pytest.raises(FileExistsError) as exc_info:
+                write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", **extra_kwargs)
+            assert exc_info.value.filename == str(tmp_path / existing_name)
+            assert (tmp_path / existing_name).read_bytes() == b"existing"
         (tmp_path / existing_name).unlink()
         assert list(tmp_path.iterdir()) == []  # Nothing else left
+
+    # Refused before anything is encoded: even a cryptainer unfit for a flightbox file gives FileExistsError
+    path.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        write_flightbox_file(path, dict(cryptainer, cryptainer_state="STARTED"), payload_ciphertext=b"abc")
+    path.unlink()
+
+    # A temporary file appearing between the early check and the creation is refused, and left untouched
+    original_ensure_paths_not_existing = _flightbox_file._ensure_paths_not_existing
+
+    def _check_then_create_temporary_file(paths):
+        original_ensure_paths_not_existing(paths)
+        (tmp_path / "x.flightbox~").write_bytes(b"concurrent")
+
+    with mock.patch.object(_flightbox_file, "_ensure_paths_not_existing", _check_then_create_temporary_file):
+        with pytest.raises(FileExistsError):
+            write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox~"]
+    assert (tmp_path / "x.flightbox~").read_bytes() == b"concurrent"
+    (tmp_path / "x.flightbox~").unlink()
+
+    # With overwrite=True, an existing final file is replaced
+    path.write_bytes(b"existing")
+    write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=True)
+    assert path.read_bytes() == expected_bytes
+    path.unlink()
 
     write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=False)
     assert path.read_bytes() == expected_bytes
@@ -879,7 +906,7 @@ def test_one_call_failed_head_write(tmp_path, monkeypatch, failing_call):
     _make_head_write_fail(monkeypatch, failing_call)
 
     with pytest.raises(OSError, match="Disk full"):
-        write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc")
+        write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=True)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]  # No orphan temporary file
     assert path.read_bytes() == b"existing"
 
@@ -1371,17 +1398,44 @@ def test_pipeline_flightbox_existing_file_kept_until_finalization(tmp_path):
     path = tmp_path / "x.flightbox"
     path.write_bytes(b"former bytes")
 
-    pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool(), dump_initial_cryptainer=False)
+    # Refused by default
+    with pytest.raises(FileExistsError) as exc_info:
+        _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
+    assert exc_info.value.filename == str(path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]
+    assert path.read_bytes() == b"former bytes"
+
+    pipeline = _build_flightbox_pipeline(
+        path, keystore_pool=InMemoryKeystorePool(), dump_initial_cryptainer=False, overwrite=True
+    )
     pipeline.encrypt_chunk(b"a" * 100)
     assert path.read_bytes() == b"former bytes"
     pipeline.abort()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]
     assert path.read_bytes() == b"former bytes"
 
-    pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
+    pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool(), overwrite=True)
     pipeline.encrypt_chunk(b"a" * 100)
     pipeline.finalize_cryptainer()  # Only the rename replaces it
     assert read_flightbox_file(path).cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED
+
+
+def test_pipeline_flightbox_final_file_appearing_during_recording(tmp_path):
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
+
+    path = tmp_path / "x.flightbox"
+    temporary_path = tmp_path / "x.flightbox~"
+    pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
+    pipeline.encrypt_chunk(b"a" * 1000)
+    path.write_bytes(b"concurrent")  # E.g. by another recorder of the same name
+    with pytest.raises(FileExistsError) as exc_info:
+        pipeline.finalize_cryptainer()
+    assert exc_info.value.filename == str(path)
+    assert path.read_bytes() == b"concurrent"
+    # The finished recording is kept under the temporary name, like after any failure of the final rename
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox", "x.flightbox~"]
+    assert read_flightbox_file(temporary_path).findings == []
+    assert load_cryptainer_from_filesystem(temporary_path)["cryptainer_state"] == CRYPTAINER_STATES.FINISHED
 
 
 def test_pipeline_flightbox_failure_with_recovery(tmp_path):
@@ -1425,12 +1479,17 @@ def test_pipeline_flightbox_failure_with_recovery(tmp_path):
     assert load_cryptainer_from_filesystem(temporary_path)["cryptainer_state"] == CRYPTAINER_STATES.STARTED
 
 
-@pytest.mark.parametrize("failure", ["chunk", "finalization", "rename", "abort"])
+@pytest.mark.parametrize("failure", ["chunk", "finalization", "rename", "replace", "abort"])
 def test_pipeline_flightbox_failure_without_recovery(tmp_path, failure):
     from wacryptolib.cryptainer import _encryption_pipeline
 
     path = tmp_path / "x.flightbox"
-    pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool(), dump_initial_cryptainer=False)
+    pipeline = _build_flightbox_pipeline(
+        path,
+        keystore_pool=InMemoryKeystorePool(),
+        dump_initial_cryptainer=False,
+        overwrite=(failure == "replace"),
+    )
     pipeline.encrypt_chunk(b"a" * 1000)
     if failure == "chunk":
         with mock.patch.object(pipeline._output_data_stream, "write", side_effect=OSError(28, "Disk full")):
@@ -1441,6 +1500,10 @@ def test_pipeline_flightbox_failure_without_recovery(tmp_path, failure):
             with pytest.raises(OSError, match="Disk full"):
                 pipeline.finalize_cryptainer()
     elif failure == "rename":
+        with mock.patch.object(_encryption_pipeline, "_rename_without_replacing", side_effect=OSError("rename failed")):
+            with pytest.raises(OSError, match="rename failed"):
+                pipeline.finalize_cryptainer()
+    elif failure == "replace":  # With overwrite
         with mock.patch.object(_encryption_pipeline.os, "replace", side_effect=OSError("rename failed")):
             with pytest.raises(OSError, match="rename failed"):
                 pipeline.finalize_cryptainer()
@@ -1459,7 +1522,10 @@ def test_pipeline_flightbox_failed_head_write(tmp_path, monkeypatch, failing_cal
 
     with pytest.raises(OSError, match="Disk full"):
         _build_flightbox_pipeline(
-            path, keystore_pool=InMemoryKeystorePool(), dump_initial_cryptainer=dump_initial_cryptainer
+            path,
+            keystore_pool=InMemoryKeystorePool(),
+            dump_initial_cryptainer=dump_initial_cryptainer,
+            overwrite=True,  # Else refused before any write
         )
     # Even with a recovery copy asked, since the temporary file holds no loadable cryptainer
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]
@@ -1500,18 +1566,18 @@ def test_pipeline_flightbox_commits_head_and_tail(tmp_path):
     path = tmp_path / "x.flightbox"
     temporary_path = tmp_path / "x.flightbox~"
     events = []
-    real_fsync, real_replace = os.fsync, os.replace
+    real_fsync, real_rename = os.fsync, _encryption_pipeline._rename_without_replacing
 
     def _fsync(fileno):
         events.append(("fsync", temporary_path.stat().st_size))
         return real_fsync(fileno)
 
-    def _replace(source, target):
+    def _rename(source, target):
         events.append(("replace", os.path.getsize(source)))
-        return real_replace(source, target)
+        return real_rename(source, target)
 
     with mock.patch.object(_flightbox_file.os, "fsync", side_effect=_fsync), mock.patch.object(
-        _encryption_pipeline.os, "replace", side_effect=_replace
+        _encryption_pipeline, "_rename_without_replacing", side_effect=_rename
     ):
         pipeline = _build_flightbox_pipeline(path, keystore_pool=InMemoryKeystorePool())
         head_size = temporary_path.stat().st_size
@@ -1624,6 +1690,7 @@ def test_stream_shortcut_leaves_nothing_on_source_failure(tmp_path):
             cryptoconf=_STREAMABLE_CRYPTOCONF,
             cryptainer_metadata=None,
             keystore_pool=InMemoryKeystorePool(),
+            overwrite=True,
         )
     assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox"]  # No temporary file left
     assert path.read_bytes() == b"former bytes"
@@ -1734,7 +1801,7 @@ def test_flightbox_storage_warning_on_same_basename_in_another_format(tmp_path):
         tmp_path, keystore_pool=keystore_pool, default_cryptoconf=_STREAMABLE_CRYPTOCONF, cryptainer_file_format="cbor"
     )
     with mock.patch.object(_storage, "logger") as logger:
-        cbor_storage.encrypt_file("video.mp4", payload=b"newer", cryptainer_metadata=None)
+        cbor_storage.encrypt_file("video.mp4", payload=b"newer", cryptainer_metadata=None, overwrite=True)
     warnings = [call[0][0] % call[0][1:] for call in logger.warning.call_args_list]
     assert len(warnings) == 1 and "existing cryptainer video.mp4.flightbox," in warnings[0]
     assert storage.decrypt_cryptainer_from_storage("video.mp4.flightbox")[0] == b"new"

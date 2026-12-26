@@ -40,7 +40,7 @@
   points 1 and 3 done (point 2 was done by `2c6f804`), point 4 still out of scope
 - [x] 4.2 CHANGELOG, Development section: the fix of the shared payload data loss, the purge of stale temporary
   cryptainers, the per-chunk flush and `sync_interval`, and the finalization order
-- [ ] 4.3 Mark CPY3-4 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md`
+- [x] 4.3 Mark CPY3-4 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md`
 
 ## 5. Verification
 

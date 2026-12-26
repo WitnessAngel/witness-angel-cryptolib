@@ -76,14 +76,14 @@
 
 ## 9. Device profile exporter
 
-- [ ] 9.1 In `scripts/flightbox/export_device_profile.py` (design D1, D3, D10):
+- [x] 9.1 In `scripts/flightbox/export_device_profile.py` (design D1, D3, D10):
   - add `RSA_PUBLIC_EXPONENT_MAX_BITS = 256`, and in `check_raw_public_key_constraints()` raise `DeviceProfileExportError("RSA_OAEP public key has a public exponent of %d bits, above the %d bits of device profiles")` for a larger exponent;
   - give `export_device_profile()` the keyword argument `on_warning=None`, called with each warning of `get_cryptoconf_structure_warnings()` after `build_device_profile()` and before the file is written;
   - in `main()`, pass a function printing `Warning: <warning>` to stderr;
   - update the module docstring.
 
   Verified by 9.2.
-- [ ] 9.2 In `tests/test_flightbox_device_profile_export.py`:
+- [x] 9.2 In `tests/test_flightbox_device_profile_export.py`:
   - `test_raw_public_key_constraints_of_device_profiles`: a 256-bit exponent is accepted, and a 257-bit one and `n - 2` are refused with "public exponent of";
   - `test_export_refuses_keys_outside_device_profile_constraints`: export from a pool holding a 257-bit exponent fails with status 1, an `Error:` line naming the keychain uid, and no file;
   - `check_device_profile_rules()`: assert `exponent_value.bit_length() <= 256`;

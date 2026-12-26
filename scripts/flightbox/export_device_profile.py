@@ -12,7 +12,12 @@ which provisions an embedded encryptor (see docs/flightbox_specifications/flight
 The cryptoconf file may be in Extended JSON or WA-CBOR (recognized like wacryptolib's document loader does). Public
 keys are taken from the local keyfactory and the imported authenticator keystores of the filesystem keystore pool;
 jsonrpc_api trustees are not supported. Keys that embedded encryptors would refuse (section 5 of the device profile
-specification) are rejected. On any error, the script exits with a non-zero status and writes nothing.
+specification, e.g. an RSA public exponent of more than 256 bits, which wacryptolib itself accepts) are rejected. On
+any error, the script exits with a non-zero status and writes nothing.
+
+Weaknesses of the cryptoconf that encryptors accept (shards of a shared secret sharing their keys, more than 2
+RSA_OAEP layers successively wrapping the same key; see get_cryptoconf_structure_warnings() of wacryptolib) are
+printed as "Warning: ..." lines on stderr; the profile is written anyway, and the exit status stays 0.
 """
 
 import argparse
@@ -48,6 +53,7 @@ ML_KEM_768_PUBLIC_KEY_SIZE = 1184
 # Public key constraints of device profiles (section 5 of their specification), tighter than those of wacryptolib
 RSA_MODULUS_MIN_BITS = 2048
 RSA_MODULUS_MAX_BITS = 4096  # Default maximum of embedded encryptors, and limit of the device profile grammar
+RSA_PUBLIC_EXPONENT_MAX_BITS = 256  # e < 2^256 (FIPS 186-5), fixed for every embedded encryptor
 X25519_FIELD_PRIME = 2**255 - 19
 X25519_LOW_ORDER_U_COORDINATES = (
     0,
@@ -136,6 +142,11 @@ def check_raw_public_key_constraints(raw_public_key, key_algo: str) -> None:
         if not (3 <= public_exponent < modulus and public_exponent & 1):
             raise DeviceProfileExportError(
                 "RSA_OAEP public key has a public exponent which is not odd, at least 3 and smaller than its modulus"
+            )
+        if public_exponent.bit_length() > RSA_PUBLIC_EXPONENT_MAX_BITS:
+            raise DeviceProfileExportError(
+                "RSA_OAEP public key has a public exponent of %d bits, above the %d bits of device profiles"
+                % (public_exponent.bit_length(), RSA_PUBLIC_EXPONENT_MAX_BITS)
             )
         if math.gcd(modulus, public_exponent) != 1:
             raise DeviceProfileExportError("RSA_OAEP public key has a public exponent sharing a factor with its modulus")
@@ -356,8 +367,14 @@ def _write_file(output_path: Path, data: bytes, force: bool):
         raise
 
 
-def export_device_profile(cryptoconf_path, keystore_pool_dir, output_path, force=False) -> Path:
-    """Export the device profile of a cryptoconf file (Extended JSON or WA-CBOR), and return the path written."""
+def export_device_profile(cryptoconf_path, keystore_pool_dir, output_path, force=False, on_warning=None) -> Path:
+    """Export the device profile of a cryptoconf file (Extended JSON or WA-CBOR), and return the path written.
+
+    :param on_warning: optional callable, called with each warning about the structure of the cryptoconf (see
+        get_cryptoconf_structure_warnings() of wacryptolib) once the profile is built, before it is written; warnings
+        change neither the profile nor the success of the export
+    """
+    from wacryptolib.cryptainer import get_cryptoconf_structure_warnings
     from wacryptolib.utilities import dump_to_cbor_bytes, load_from_document_file
 
     output_path = get_device_profile_output_path(output_path)
@@ -370,6 +387,9 @@ def export_device_profile(cryptoconf_path, keystore_pool_dir, output_path, force
     if not isinstance(cryptoconf, dict):
         raise DeviceProfileExportError("Cryptoconf %s is not a map" % cryptoconf_path)
     device_profile = build_device_profile(cryptoconf, keystore_pool_dir=keystore_pool_dir)
+    if on_warning is not None:
+        for warning in get_cryptoconf_structure_warnings(cryptoconf):  # Already validated by build_device_profile()
+            on_warning(warning)
     device_profile_bytes = dump_to_cbor_bytes(device_profile)
     try:
         _write_file(output_path, device_profile_bytes, force=force)
@@ -385,8 +405,14 @@ def main(argv=None) -> int:
     parser.add_argument("-o", "--output", required=True, help="output device profile file, ending with .cbor")
     parser.add_argument("--force", action="store_true", help="overwrite the output file if it exists")
     args = parser.parse_args(argv)
+
+    def _print_warning(warning):
+        print("Warning: %s" % warning, file=sys.stderr)
+
     try:
-        output_path = export_device_profile(args.cryptoconf, args.keystore_pool, args.output, force=args.force)
+        output_path = export_device_profile(
+            args.cryptoconf, args.keystore_pool, args.output, force=args.force, on_warning=_print_warning
+        )
     except (DeviceProfileExportError, OSError) as exc:
         print("Error: %s" % exc, file=sys.stderr)
         return 1

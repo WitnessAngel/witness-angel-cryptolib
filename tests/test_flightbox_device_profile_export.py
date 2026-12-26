@@ -120,6 +120,7 @@ def check_device_profile_rules(device_profile_bytes: bytes, expected_cryptoconf:
             assert public_exponent and public_exponent[0] != 0
             exponent_value = int.from_bytes(public_exponent, "big")
             assert 3 <= exponent_value < int.from_bytes(modulus, "big") and exponent_value & 1
+            assert exponent_value.bit_length() <= 256
         else:
             assert key_algo in RAW_KEY_SIZES and isinstance(public_key, bytes)
             assert len(public_key) == RAW_KEY_SIZES[key_algo]
@@ -167,9 +168,11 @@ def test_export_signature_free_corpus_cryptoconfs(cryptoconf_relpaths, keystore_
     exported_bytes = []
     for index, cryptoconf_relpath in enumerate(cryptoconf_relpaths):
         cryptoconf_path = CRYPTOCONFS_DIR / cryptoconf_relpath
+        warnings = []
         output_path = export_script.export_device_profile(
-            cryptoconf_path, keystore_pool_dir, tmp_path / ("profile%d.cbor" % index)
+            cryptoconf_path, keystore_pool_dir, tmp_path / ("profile%d.cbor" % index), on_warning=warnings.append
         )
+        assert warnings == []  # The corpus has no weak cryptoconf structure
         assert output_path == tmp_path / ("profile%d.cbor" % index)
         device_profile_bytes = output_path.read_bytes()
         check_device_profile_rules(device_profile_bytes, load_from_document_file(cryptoconf_path), export_script)
@@ -233,6 +236,20 @@ def _build_x25519_public_key_pem(raw_public_key: bytes) -> bytes:
     return _encode_pem_public_key(bytes.fromhex("300506032b656e"), raw_public_key)
 
 
+def _get_rsa_exponents_around_the_bound(modulus):
+    """Return the largest odd exponent of 256 bits and the smallest one of 257 bits, both coprime with `modulus`."""
+    import math
+
+    exponent_of_256_bits = (1 << 256) - 1
+    while math.gcd(modulus, exponent_of_256_bits) != 1:
+        exponent_of_256_bits -= 2
+    exponent_of_257_bits = (1 << 256) + 1
+    while math.gcd(modulus, exponent_of_257_bits) != 1:
+        exponent_of_257_bits += 2
+    assert (exponent_of_256_bits.bit_length(), exponent_of_257_bits.bit_length()) == (256, 257)
+    return exponent_of_256_bits, exponent_of_257_bits
+
+
 def test_raw_public_key_constraints_of_device_profiles(export_script, sample_device_profile):
     # Section 5 of the device profile specification: exported keys must be accepted by every embedded encryptor
     check = export_script.check_raw_public_key_constraints
@@ -250,7 +267,11 @@ def test_raw_public_key_constraints_of_device_profiles(export_script, sample_dev
     ):
         check(valid_rsa_key, "RSA_OAEP")
     odd_modulus = int.from_bytes(helpers.make_rsa_public_key(2048)["modulus"], "big")
+    exponent_of_256_bits, exponent_of_257_bits = _get_rsa_exponents_around_the_bound(odd_modulus)
+    check(helpers.make_raw_rsa_public_key(odd_modulus, exponent_of_256_bits), "RSA_OAEP")
     for invalid_rsa_key, error_regex in [
+        (helpers.make_raw_rsa_public_key(odd_modulus, exponent_of_257_bits), "public exponent of 257 bits, above the 256"),
+        (helpers.make_raw_rsa_public_key(odd_modulus, odd_modulus - 2), "public exponent of 2048 bits"),
         (helpers.make_rsa_public_key(1024), "modulus of 1024 bits"),
         (helpers.make_rsa_public_key(2047), "modulus of 2047 bits"),
         (helpers.make_rsa_public_key(4097), "modulus of 4097 bits"),
@@ -343,12 +364,84 @@ def test_export_refuses_keys_outside_device_profile_constraints(tmp_path, export
     assert "modulus of 1024 bits" in error_output and "in local keyfactory" in error_output
     assert not output_path.exists()
 
+    # A pool key with a public exponent of 257 bits, which wacryptolib loads, is refused; one of 256 bits is exported
+    keychain_uid = load_from_document_file(cryptoconf_path)["keychain_uid"]
+    modulus = helpers.make_rsa_public_key(2048)["modulus"]
+    exponent_of_256_bits, exponent_of_257_bits = _get_rsa_exponents_around_the_bound(int.from_bytes(modulus, "big"))
+    public_key_path.write_bytes(
+        _build_rsa_public_key_pem(helpers.make_raw_rsa_public_key(int.from_bytes(modulus, "big"), exponent_of_257_bits))
+    )
+    assert export_script.main([str(cryptoconf_path), str(keystore_pool_dir), "-o", str(output_path)]) == 1
+    error_output = capsys.readouterr().err
+    assert error_output.startswith("Error: ")
+    assert "public exponent of 257 bits" in error_output and str(keychain_uid) in error_output
+    assert not output_path.exists()
+    public_key_path.write_bytes(
+        _build_rsa_public_key_pem(helpers.make_raw_rsa_public_key(int.from_bytes(modulus, "big"), exponent_of_256_bits))
+    )
+    assert export_script.main([str(cryptoconf_path), str(keystore_pool_dir), "-o", str(output_path)]) == 0
+    assert capsys.readouterr().err == ""
+    (entry,) = load_from_cbor_bytes(output_path.read_bytes())["trustee_public_keys"]
+    assert entry["public_key"]["public_exponent"] == exponent_of_256_bits.to_bytes(32, "big")
+
+
+def test_export_warns_about_weak_cryptoconf_structures(tmp_path, export_script, capsys):
+    # Two shards of the shared secret on the same authenticator key
+    cryptoconf = load_from_document_file(CRYPTOCONFS_DIR / "2026_cbor_key_ciphertexts/02_shared_secret.cryptoconf.cbor")
+    shards = cryptoconf["payload_cipher_layers"][0]["key_cipher_layers"][1]["key_shared_secret_shards"]
+    shards[2] = copy.deepcopy(shards[0])
+    shards[2]["key_cipher_layers"][0]["key_cipher_trustee"]["keystore_owner"] = "another owner name"  # Ignored
+    same_key_path = tmp_path / "same_key.cryptoconf.cbor"
+    same_key_path.write_bytes(dump_to_cbor_bytes(cryptoconf))
+
+    # Three chained RSA_OAEP layers of the local keyfactory
+    chained_cryptoconf = load_from_document_file(
+        CRYPTOCONFS_DIR / "2026_cbor_key_ciphertexts/01_single_layer.cryptoconf.cbor"
+    )
+    chained_cryptoconf["payload_cipher_layers"][0]["key_cipher_layers"] = [
+        dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=dict(trustee_type="local_keyfactory"))
+    ] * 3
+    chained_path = tmp_path / "chained.cryptoconf.cbor"
+    chained_path.write_bytes(dump_to_cbor_bytes(chained_cryptoconf))
+
+    for cryptoconf_path, expected_parts in [
+        (
+            same_key_path,
+            [
+                "key_shared_secret_shards[2] of the shared secret at payload_cipher_layers[0].key_cipher_layers[1]",
+                "key_shared_secret_shards[0]",
+                "RSA_OAEP key of keychain 1fa40000-0000-4000-8000-0000000000c1 of trustee authenticator@",
+            ],
+        ),
+        (
+            chained_path,
+            ["3 RSA_OAEP layers", "payload_cipher_layers[0].key_cipher_layers[2]", "recommended maximum of 2"],
+        ),
+    ]:
+        output_path = tmp_path / (cryptoconf_path.name.split(".")[0] + ".cbor")
+        assert export_script.main([str(cryptoconf_path), str(CBOR_KEY_CIPHERTEXTS_POOL), "-o", str(output_path)]) == 0
+        captured = capsys.readouterr()
+        warning_lines = captured.err.splitlines()
+        assert len(warning_lines) == 1, captured.err
+        assert warning_lines[0].startswith("Warning: ")
+        for expected_part in expected_parts:
+            assert expected_part in warning_lines[0]
+        assert "Device profile written to" in captured.out
+
+        # The same bytes as an export without warnings
+        silent_output_path = export_script.export_device_profile(
+            cryptoconf_path, CBOR_KEY_CIPHERTEXTS_POOL, tmp_path / "silent.cbor", force=True
+        )
+        assert capsys.readouterr().err == ""
+        assert silent_output_path.read_bytes() == output_path.read_bytes()
+
 
 def test_export_cli_behaviour(tmp_path, export_script, capsys):
     cryptoconf_path = CRYPTOCONFS_DIR / "2026_cbor_pairs/01_single_layer.cryptoconf.json"
 
     # Extension matched in any letter case, and lowercased
     assert export_script.main([str(cryptoconf_path), str(CBOR_PAIRS_POOL), "-o", str(tmp_path / "Profile.CBOR")]) == 0
+    assert capsys.readouterr().err == ""  # No warning for this corpus cryptoconf
     output_path = tmp_path / "Profile.cbor"
     assert [path.name for path in tmp_path.iterdir()] == ["Profile.cbor"]
     original_bytes = output_path.read_bytes()

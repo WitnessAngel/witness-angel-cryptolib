@@ -19,8 +19,8 @@
 
 ## 2. C port
 
-- [ ] 2.1 In `ports/reimplementations/c-language/src/primitives/wa_public_key_constraints.h`, add `WA_MAX_RSA_PUBLIC_EXPONENT_BITS` (`256u`), and make the comment of `wa_public_key_check_rsa` say `3 <= e < 2^256`. In `wa_public_key_check_rsa()` (`wa_public_key_constraints.c`), return `WA_STATUS_KEY_CONSTRAINT_VIOLATION` when `public_exponent_length > WA_MAX_RSA_PUBLIC_EXPONENT_BITS / 8u`, before the `e < n` test (design D1). Verified by 2.2.
-- [ ] 2.2 In `tests/unit/test_wa_public_key_constraints.c`, replace the `e = n - 2` acceptance by a rejection, and add:
+- [x] 2.1 In `ports/reimplementations/c-language/src/primitives/wa_public_key_constraints.h`, add `WA_MAX_RSA_PUBLIC_EXPONENT_BITS` (`256u`), and make the comment of `wa_public_key_check_rsa` say `3 <= e < 2^256`. In `wa_public_key_check_rsa()` (`wa_public_key_constraints.c`), return `WA_STATUS_KEY_CONSTRAINT_VIOLATION` when `public_exponent_length > WA_MAX_RSA_PUBLIC_EXPONENT_BITS / 8u`, before the `e < n` test (design D1). Verified by 2.2.
+- [x] 2.2 In `tests/unit/test_wa_public_key_constraints.c`, replace the `e = n - 2` acceptance by a rejection, and add:
   - `e = 2^256 - 1` (32 bytes `0xff`) accepted with the wacryptolib RSA-2048 modulus of the test, whose prime factors of 1024 bits can't divide it (not with the all-ones modulus, which shares the factors 3, 5, 17 and 257 with it);
   - `e = 2^256 + 1` (33 bytes) rejected;
   - a 33-byte exponent rejected with a 4096-bit modulus.

@@ -127,6 +127,9 @@ wa_status_t wa_public_key_check_rsa(const uint8_t *modulus, size_t modulus_lengt
     if (public_exponent_length == 1 && public_exponent[0] < 3u) {
         return WA_STATUS_KEY_CONSTRAINT_VIOLATION;
     }
+    if (public_exponent_length > WA_MAX_RSA_PUBLIC_EXPONENT_BITS / 8u) {
+        return WA_STATUS_KEY_CONSTRAINT_VIOLATION; /* e >= 2^256, without leading zero bytes */
+    }
     /* e < n: without leading zeros, a shorter string is a smaller number */
     if (public_exponent_length > modulus_length ||
         (public_exponent_length == modulus_length && memcmp(public_exponent, modulus, modulus_length) >= 0)) {

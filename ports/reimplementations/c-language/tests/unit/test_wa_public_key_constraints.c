@@ -38,6 +38,8 @@ static void test_rsa_constraints(void)
     uint8_t big_exponent[WA_MAX_RSA_MODULUS_BITS / 8 + 1];
     uint8_t small_exponent[1];
     uint8_t padded_exponent[2] = {0x00, 0x03};
+    uint8_t exponent_of_256_bits[32];
+    uint8_t exponent_of_257_bits[33];
     WA_REQUIRE(modulus_length == 256);
     /* A wacryptolib RSA-2048 key, and small odd exponents */
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, exponent, exponent_length), WA_STATUS_OK);
@@ -52,12 +54,24 @@ static void test_rsa_constraints(void)
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, small_exponent, 1), WA_VIOLATION);
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, padded_exponent, 2), WA_VIOLATION);
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, small_exponent, 0), WA_VIOLATION);
-    /* e = n (odd), e = n - 2 (largest odd e below n), e > n */
+    /* e = 2^256 - 1 (32 bytes, the largest odd e accepted), coprime with this genuine modulus, whose prime factors of
+     * 1024 bits can't divide it; e = 2^256 + 1 (33 bytes) rejected, though coprime with the modulus */
+    memset(exponent_of_256_bits, 0xff, sizeof(exponent_of_256_bits));
+    WA_CHECK_STATUS(
+        wa_public_key_check_rsa(modulus, modulus_length, exponent_of_256_bits, sizeof(exponent_of_256_bits)),
+        WA_STATUS_OK);
+    memset(exponent_of_257_bits, 0, sizeof(exponent_of_257_bits));
+    exponent_of_257_bits[0] = 0x01;
+    exponent_of_257_bits[sizeof(exponent_of_257_bits) - 1] = 0x01;
+    WA_CHECK_STATUS(
+        wa_public_key_check_rsa(modulus, modulus_length, exponent_of_257_bits, sizeof(exponent_of_257_bits)),
+        WA_VIOLATION);
+    /* e = n (odd), e = n - 2 (largest odd e below n, but above 2^256), e > n */
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, modulus, modulus_length), WA_VIOLATION);
     memcpy(big_exponent, modulus, modulus_length);
     big_exponent[modulus_length - 1] = (uint8_t)(big_exponent[modulus_length - 1] - 2u); /* n ends in an odd byte >= 3 */
     WA_REQUIRE(modulus[modulus_length - 1] >= 3);
-    WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, big_exponent, modulus_length), WA_STATUS_OK);
+    WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, big_exponent, modulus_length), WA_VIOLATION);
     big_exponent[modulus_length - 1] = (uint8_t)(big_exponent[modulus_length - 1] + 4u);
     WA_REQUIRE(modulus[modulus_length - 1] <= 0xfd);
     WA_CHECK_STATUS(wa_public_key_check_rsa(modulus, modulus_length, big_exponent, modulus_length), WA_VIOLATION);
@@ -84,6 +98,10 @@ static void test_rsa_constraints(void)
     /* The maximum (4096 bits by default) accepted, one more byte rejected */
     WA_CHECK_STATUS(wa_public_key_check_rsa(big_modulus, WA_MAX_RSA_MODULUS_BITS / 8, exponent, exponent_length),
                     WA_STATUS_OK);
+    /* A 33-byte exponent is rejected whatever the modulus size (2^256 + 1 is coprime with this one) */
+    WA_CHECK_STATUS(wa_public_key_check_rsa(big_modulus, WA_MAX_RSA_MODULUS_BITS / 8, exponent_of_257_bits,
+                                            sizeof(exponent_of_257_bits)),
+                    WA_VIOLATION);
     big_modulus[0] = 0x01;
     WA_CHECK_STATUS(
         wa_public_key_check_rsa(big_modulus, WA_MAX_RSA_MODULUS_BITS / 8 + 1, exponent, exponent_length),

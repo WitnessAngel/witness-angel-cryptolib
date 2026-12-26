@@ -158,3 +158,38 @@ def test_real_network_is_blocked_during_tests():
     server = JsonRpcProxy("http://example.com/jsonrpc", timeout=1, response_error_handler=None)
     with pytest.raises(SocketBlockedError):
         server.get_status()
+
+
+def test_status_slugs_of_too_many_passphrases_error():
+    from wacryptolib import exceptions as wacryptolib_exceptions
+    from wacryptolib.error_handling import StatusSlugMapper
+    from wacryptolib.exceptions import TooManyPassphrasesError, ValidationError
+    from wacryptolib.jsonrpc_client import exception_mapper
+
+    status_slugs = exception_mapper.slugify_exception_class(TooManyPassphrasesError)
+    assert status_slugs[-2:] == [
+        "wacryptolib.exceptions.ValidationError",
+        "wacryptolib.exceptions.TooManyPassphrasesError",
+    ], status_slugs
+    exc = ProtocolError(
+        "problems occurred",
+        server_data={
+            "error": {
+                "code": 400,
+                "data": {"data": None, "message_untranslated": "Too many passphrases", "status_slugs": status_slugs},
+            }
+        },
+    )
+    with pytest.raises(TooManyPassphrasesError, match="Too many passphrases"):
+        status_slugs_response_error_handler(exc)
+
+    # A client which doesn't know this class (e.g. an older release) gets its closest ancestor
+    older_exception_classes = [
+        exception_class
+        for exception_class in StatusSlugMapper.gather_exception_subclasses(
+            wacryptolib_exceptions, parent_classes=[wacryptolib_exceptions.FunctionalError]
+        )
+        if exception_class is not TooManyPassphrasesError
+    ]
+    older_exception_mapper = StatusSlugMapper(older_exception_classes, fallback_exception_class=Exception)
+    assert older_exception_mapper.get_closest_exception_class_for_status_slugs(status_slugs) is ValidationError

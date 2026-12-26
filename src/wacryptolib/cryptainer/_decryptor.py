@@ -27,7 +27,8 @@ from wacryptolib.shared_secret import recombine_secret_from_shards
 from wacryptolib.signature import verify_message_signature
 from wacryptolib.utilities import DocumentFormat, dump_to_json_bytes
 from wacryptolib.hash import hash_message
-from wacryptolib.exceptions import AlgorithmNotSupported
+from wacryptolib.exceptions import AlgorithmNotSupported, TooManyPassphrasesError
+from wacryptolib.trustee import UnlockedKeyCache
 
 
 def _load_untrusted_document_bytes(
@@ -531,9 +532,43 @@ class CryptainerDecryptor(CryptainerBase):
         layer (with MAC tags verified) and has no verified signature gives a WARNING entry
         (UNAUTHENTICATED_PAYLOAD_ENTRY_MESSAGE).
 
+        Each passphrase-protected private key of a local keyfactory or authenticator trustee is unlocked at most once
+        per call, whatever the number of key ciphertexts relying on it, and the unlocked keys are dropped when the
+        call returns or raises.
+
         :return: deciphered plaintext and operation report
         :raises SchemaValidationError: if the cryptainer structure is invalid (e.g. empty cipher layers)
         """
+        unlocked_key_caches = {}  # Trustee id -> UnlockedKeyCache, for this call only
+        try:
+            return self._decrypt_payload(
+                cryptainer,
+                verify_integrity_tags=verify_integrity_tags,
+                gateway_urls=gateway_urls,
+                revelation_requestor_uid=revelation_requestor_uid,
+                operation_report=operation_report,
+                allow_unfinished=allow_unfinished,
+                expected_signers=expected_signers,
+                unlocked_key_caches=unlocked_key_caches,
+            )
+        finally:
+            # Cleared, not only dropped: the frames of a propagated exception keep their local variables alive
+            for unlocked_key_cache in unlocked_key_caches.values():
+                unlocked_key_cache.clear()
+            unlocked_key_caches.clear()
+
+    def _decrypt_payload(
+        self,
+        cryptainer: dict,
+        *,
+        verify_integrity_tags: bool,
+        gateway_urls: Optional[list],
+        revelation_requestor_uid: Optional[uuid.UUID],
+        operation_report: Optional[OperationReport],
+        allow_unfinished: bool,
+        expected_signers: Optional[list],
+        unlocked_key_caches: dict,
+    ) -> tuple:
         # Validate the WHOLE structure upfront (including shards that decryption might never walk), before any
         # network or private key operation. E.g. without this, an empty payload_cipher_layers list would make the
         # inline "ciphertext" be returned as plaintext. Note that this checks structure, NOT authenticity: ciphertext
@@ -620,6 +655,7 @@ class CryptainerDecryptor(CryptainerBase):
                     predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                     is_unfinished=is_unfinished,
                     signature_results=signature_results,
+                    unlocked_key_caches=unlocked_key_caches,
                 )
                 if payload_current is None:
                     """TODO PUT BACK LATER
@@ -698,6 +734,7 @@ class CryptainerDecryptor(CryptainerBase):
         predecrypted_symkey_mapper: Optional[dict],
         is_unfinished: bool = False,
         signature_results: Optional[list] = None,
+        unlocked_key_caches: Optional[dict] = None,
     ) -> Optional[bytes]:
         assert isinstance(payload_ciphertext, bytes), type(payload_ciphertext)
         payload_cipher_algo = payload_cipher_layer["payload_cipher_algo"]
@@ -727,6 +764,7 @@ class CryptainerDecryptor(CryptainerBase):
             cryptainer_metadata=cryptainer_metadata,
             predecrypted_symkey_mapper=predecrypted_symkey_mapper,
             operation_report=operation_report,
+            unlocked_key_caches=unlocked_key_caches,
         )
 
         payload_cleartext = None
@@ -815,6 +853,7 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict] = None,
+        unlocked_key_caches: Optional[dict] = None,
     ) -> Iterator[bytes]:
         """Yield the candidate decryptions of a key ciphertext through its key cipher layers, the last layer being
         undone first, as non-empty bytes.
@@ -839,6 +878,7 @@ class CryptainerDecryptor(CryptainerBase):
                 cryptainer_metadata=cryptainer_metadata,
                 predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                 operation_report=operation_report,
+                unlocked_key_caches=unlocked_key_caches,
             )
 
         candidate_iterators = [_iter_layer_candidates(0, key_ciphertext)]
@@ -860,6 +900,7 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict] = None,
+        unlocked_key_caches: Optional[dict] = None,
     ) -> Iterator[bytes]:
         """
         Function called when decryption of a symmetric key is needed. Encryption may be made by shared secret or
@@ -904,6 +945,7 @@ class CryptainerDecryptor(CryptainerBase):
                 cryptainer_metadata=cryptainer_metadata,
                 predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                 operation_report=operation_report,
+                unlocked_key_caches=unlocked_key_caches,
             )
             if key_bytes:
                 yield key_bytes
@@ -927,6 +969,7 @@ class CryptainerDecryptor(CryptainerBase):
                 cryptainer_metadata=cryptainer_metadata,
                 predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                 operation_report=operation_report,
+                unlocked_key_caches=unlocked_key_caches,
             )  # Recursive structure
 
             for sub_symkey_bytes in sub_symkey_candidates:
@@ -971,6 +1014,7 @@ class CryptainerDecryptor(CryptainerBase):
                     cryptainer_metadata=cryptainer_metadata,
                     operation_report=operation_report,
                     key_ciphertext_format=key_ciphertext_format,
+                    unlocked_key_caches=unlocked_key_caches,
                 )
 
             predecrypted_symkeys = (
@@ -1029,6 +1073,7 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         predecrypted_symkey_mapper: Optional[dict],
+        unlocked_key_caches: Optional[dict] = None,
     ) -> Optional[bytes]:
         """Decrypt enough shards of a shared secret layer, and recombine them. For each shard, candidate decryptions
         are tried until one is a valid shard (see _iter_decrypted_keys_through_multiple_layers())."""
@@ -1071,6 +1116,7 @@ class CryptainerDecryptor(CryptainerBase):
                     cryptainer_metadata=cryptainer_metadata,
                     predecrypted_symkey_mapper=predecrypted_symkey_mapper,
                     operation_report=operation_report,
+                    unlocked_key_caches=unlocked_key_caches,
                 )  # Recursive structure
                 has_shard_candidates = False
                 for shard_bytes in shard_candidates:
@@ -1225,6 +1271,7 @@ class CryptainerDecryptor(CryptainerBase):
         cryptainer_metadata: Optional[dict],
         operation_report: OperationReport,
         key_ciphertext_format: str,
+        unlocked_key_caches: Optional[dict] = None,
     ) -> Optional[bytes]:
         """
         Decrypt given cipherdict with an asymmetric algorithm.
@@ -1234,6 +1281,8 @@ class CryptainerDecryptor(CryptainerBase):
         :param cipherdict: dictionary with payload components needed to decrypt the ciphered payload
         :param trustee: trustee used for encryption (findable in configuration tree)
         :param key_ciphertext_format: format of the key struct, the one of the key ciphertext chain
+        :param unlocked_key_caches: dict of the UnlockedKeyCache of each local trustee id, for the current
+            decryption call only, if any
 
         :return: decypted payload as bytes
         """
@@ -1258,8 +1307,16 @@ class CryptainerDecryptor(CryptainerBase):
 
         trustee_failure_errors = _get_trustee_failure_errors(trustee)
 
+        unlocked_key_cache = None
+        is_remote_trustee = trustee.get("trustee_type") == CRYPTAINER_TRUSTEE_TYPES.JSONRPC_API_TRUSTEE
+        if unlocked_key_caches is not None and not is_remote_trustee:
+            # One cache per trustee, since two authenticators may hold keys of the same keychain uid and algo
+            unlocked_key_cache = unlocked_key_caches.setdefault(trustee_id, UnlockedKeyCache())
+
         try:
-            trustee_proxy = get_trustee_proxy(trustee=trustee, keystore_pool=self._keystore_pool)
+            trustee_proxy = get_trustee_proxy(
+                trustee=trustee, keystore_pool=self._keystore_pool, unlocked_key_cache=unlocked_key_cache
+            )
         except KeystoreDoesNotExist as exc:
             operation_report.add_entry(
                 entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
@@ -1339,6 +1396,14 @@ class CryptainerDecryptor(CryptainerBase):
                 operation_report.add_entry(
                     entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
                     entry_message="Decryption not authorized by trustee %s (%s/%s)" % (trustee_id, cipher_algo, keychain_uid),
+                    entry_exception=exc,
+                )
+
+            except TooManyPassphrasesError as exc:  # From a remote trustee, since local proxies have no limit
+                operation_report.add_entry(
+                    entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+                    entry_message="Trustee %s refused the request: too many passphrases (%d given)"
+                    % (trustee_id, len(passphrases)),
                     entry_exception=exc,
                 )
 

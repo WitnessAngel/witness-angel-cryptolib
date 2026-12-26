@@ -7617,3 +7617,261 @@ def test_key_structures_with_duplicate_key_are_refused():
     check_key_struct_metadata(
         dump_to_json_bytes(dict(key_bytes=b"x" * 32, cryptainer_metadata=None)), cryptainer_metadata=None
     )
+
+
+# --- Unlocked key cache per decryption (cache-unlocked-keys-per-decryption) ---
+
+
+@pytest.fixture
+def key_unlocking_counters():
+    """Count the private key loads of trustees, and the PBKDF2 derivations of both crypto backends."""
+    import hashlib
+    import weakref
+
+    from wacryptolib import trustee as trustee_module
+
+    counters = dict(loads=0, derivations=0, key_refs=[])
+    original_pbkdf2_hmac = hashlib.pbkdf2_hmac
+    original_loader = trustee_module.load_asymmetric_key_from_pem_bytestring
+
+    def _counting_pbkdf2_hmac(*args, **kwargs):
+        counters["derivations"] += 1
+        return original_pbkdf2_hmac(*args, **kwargs)
+
+    def _counting_loader(*args, **kwargs):
+        counters["loads"] += 1
+        key = original_loader(*args, **kwargs)
+        try:
+            counters["key_refs"].append(weakref.ref(key))
+        except TypeError:  # Key objects of the fallback backend may not support weak references
+            pass
+        return key
+
+    with mock.patch("hashlib.pbkdf2_hmac", _counting_pbkdf2_hmac), mock.patch.object(
+        trustee_module, "load_asymmetric_key_from_pem_bytestring", _counting_loader
+    ):
+        yield counters
+
+
+def _reset_key_unlocking_counters(counters):
+    counters.update(loads=0, derivations=0, key_refs=[])
+
+
+def _get_shared_secret_cryptainer_under_one_protected_key(passphrase, payload_cipher_layer_count=3):
+    keystore_uid = generate_uuid0()
+    keychain_uid = generate_uuid0()
+    keystore_pool, _foreign_keystore, key_cipher_trustee = (
+        _create_keystore_and_keypair_protected_by_passphrase_in_foreign_keystore(
+            keystore_uid=keystore_uid, keychain_uid=keychain_uid, passphrase=passphrase
+        )
+    )
+    shard = dict(
+        key_cipher_layers=[
+            dict(key_cipher_algo="RSA_OAEP", keychain_uid=keychain_uid, key_cipher_trustee=key_cipher_trustee)
+        ]
+    )
+    payload_cipher_layer = dict(
+        payload_cipher_algo="CHACHA20_POLY1305",
+        key_cipher_layers=[
+            dict(
+                key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                key_shared_secret_threshold=2,
+                key_shared_secret_shards=[shard, copy.deepcopy(shard)],
+            )
+        ],
+        payload_ciphertext_signatures=[],
+    )
+    cryptoconf = dict(
+        payload_cipher_layers=[copy.deepcopy(payload_cipher_layer) for _ in range(payload_cipher_layer_count)]
+    )
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"protected payload", cryptoconf=cryptoconf, keystore_pool=keystore_pool, cryptainer_metadata=None
+    )
+    return cryptainer, keystore_pool, get_trustee_id(key_cipher_trustee)
+
+
+def test_decryption_unlocks_each_protected_key_once(key_unlocking_counters):
+    cryptainer, keystore_pool, trustee_id = _get_shared_secret_cryptainer_under_one_protected_key(passphrase="good")
+
+    # 6 key ciphertexts under one key, 3 passphrases, the right one last
+    _reset_key_unlocking_counters(key_unlocking_counters)
+    result_payload, operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, passphrase_mapper={trustee_id: ["bad1", "bad2", "good"]}
+    )
+    assert result_payload == b"protected payload", operation_report.format_entries()
+    assert key_unlocking_counters["loads"] == 4  # Without passphrase, then with each one; 24 before
+    assert key_unlocking_counters["derivations"] == 3  # 18 before
+
+    # Local trustees accept any number of passphrases, common ones included
+    _reset_key_unlocking_counters(key_unlocking_counters)
+    common_passphrases = ["good"] + ["common%d" % idx for idx in range(29)]
+    result_payload, operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, passphrase_mapper={None: common_passphrases}
+    )
+    assert result_payload == b"protected payload", operation_report.format_entries()
+    assert key_unlocking_counters["derivations"] == 1
+
+
+def test_decryption_reports_each_failed_unlock(key_unlocking_counters):
+    cryptainer, keystore_pool, trustee_id = _get_shared_secret_cryptainer_under_one_protected_key(passphrase="good")
+
+    _reset_key_unlocking_counters(key_unlocking_counters)
+    result_payload, operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, passphrase_mapper={trustee_id: ["bad1", "bad2"]}
+    )
+    assert result_payload is None
+    assert key_unlocking_counters["derivations"] == 2  # One per passphrase, whatever the key ciphertexts
+
+    key_loading_entries = [
+        entry for entry in operation_report.get_error_entries() if "Could not load private key" in entry["entry_message"]
+    ]
+    assert len(key_loading_entries) == 2  # One per shard of the first decrypted payload layer, as before the cache
+    assert len({entry["entry_message"] for entry in key_loading_entries}) == 1
+    assert len({str(entry["entry_exception"]) for entry in key_loading_entries}) == 1
+    assert "passphrases provided: 2" in str(key_loading_entries[0]["entry_exception"])
+    entry_messages = [entry["entry_message"] for entry in operation_report.get_all_entries()]
+    shared_secret_failure_indices = [
+        idx for idx, message in enumerate(entry_messages) if message.startswith("Shared secret failure! 2 valid shard")
+    ]
+    assert len(shared_secret_failure_indices) == 1, entry_messages
+    assert shared_secret_failure_indices[0] > entry_messages.index(key_loading_entries[-1]["entry_message"])
+
+
+def test_decryption_caches_keys_per_trustee(key_unlocking_counters):
+    # Two authenticators hold keys of the same keychain uid and algo, protected by distinct passphrases
+    keychain_uid = generate_uuid0()
+    keystore_pool = InMemoryKeystorePool()
+    trustees = []
+    for passphrase in ["first passphrase", "second passphrase"]:
+        keystore_uid = generate_uuid0()
+        keystore_pool._register_fake_imported_storage_uids(storage_uids=[keystore_uid])
+        generate_keypair_for_storage(
+            key_algo="RSA_OAEP",
+            keystore=keystore_pool.get_foreign_keystore(keystore_uid),
+            keychain_uid=keychain_uid,
+            passphrase=passphrase,
+        )
+        trustees.append(dict(trustee_type="authenticator", keystore_uid=keystore_uid, keystore_owner="owner"))
+    cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(
+                payload_cipher_algo="CHACHA20_POLY1305",
+                key_cipher_layers=[
+                    dict(
+                        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                        key_shared_secret_threshold=2,
+                        key_shared_secret_shards=[
+                            dict(
+                                key_cipher_layers=[
+                                    dict(key_cipher_algo="RSA_OAEP", keychain_uid=keychain_uid, key_cipher_trustee=trustee)
+                                ]
+                            )
+                            for trustee in trustees
+                        ],
+                    )
+                ],
+                payload_ciphertext_signatures=[],
+            )
+        ]
+    )
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"two keys", cryptoconf=cryptoconf, keystore_pool=keystore_pool, cryptainer_metadata=None
+    )
+    result_payload, operation_report = decrypt_payload_from_cryptainer(
+        cryptainer, keystore_pool=keystore_pool, passphrase_mapper={None: ["first passphrase", "second passphrase"]}
+    )
+    assert result_payload == b"two keys", operation_report.format_entries()
+
+
+def test_decryption_keeps_no_unlocked_key(key_unlocking_counters):
+    import gc
+
+    from wacryptolib.cryptainer import _decryptor
+    from wacryptolib.trustee import UnlockedKeyCache
+
+    cryptainer, keystore_pool, trustee_id = _get_shared_secret_cryptainer_under_one_protected_key(
+        passphrase="good", payload_cipher_layer_count=1
+    )
+    created_caches = []
+
+    class _RecordedUnlockedKeyCache(UnlockedKeyCache):
+        def __init__(self):
+            super().__init__()
+            created_caches.append(self)
+
+    def _check_nothing_kept(decryptor):
+        assert created_caches
+        assert all(len(cache) == 0 for cache in created_caches)
+        assert not any(isinstance(value, UnlockedKeyCache) for value in vars(decryptor).values())
+        gc.collect()
+        if _crypto_backend.BACKEND_NAME != "fallback":  # Only the caches are checked on the fallback backend
+            assert key_unlocking_counters["key_refs"]
+            assert all(key_ref() is None for key_ref in key_unlocking_counters["key_refs"])
+
+    passphrase_mapper = {trustee_id: ["good"]}
+    with mock.patch.object(_decryptor, "UnlockedKeyCache", _RecordedUnlockedKeyCache):
+        # Successful decryption
+        _reset_key_unlocking_counters(key_unlocking_counters)
+        decryptor = CryptainerDecryptor(keystore_pool=keystore_pool, passphrase_mapper=passphrase_mapper)
+        payload, operation_report = decryptor.decrypt_payload(cryptainer)
+        assert payload == b"protected payload", operation_report.format_entries()
+        assert key_unlocking_counters["loads"] == 2
+        del payload, operation_report
+        _check_nothing_kept(decryptor)
+
+        # Second decryption with the same decryptor: the key is unlocked again
+        _reset_key_unlocking_counters(key_unlocking_counters)
+        payload, operation_report = decryptor.decrypt_payload(cryptainer)
+        assert payload == b"protected payload", operation_report.format_entries()
+        assert key_unlocking_counters["loads"] == 2
+        del payload, operation_report
+        _check_nothing_kept(decryptor)
+
+        # Decryption raising after the keys were unlocked
+        _reset_key_unlocking_counters(key_unlocking_counters)
+        original_decrypt_bytestring = _decryptor.decrypt_bytestring
+
+        def _failing_decrypt_bytestring(*args, **kwargs):
+            if kwargs.get("cipher_algo") == "CHACHA20_POLY1305":  # The payload cipher
+                raise RuntimeError("Unexpected failure")
+            return original_decrypt_bytestring(*args, **kwargs)
+
+        decryptor = CryptainerDecryptor(keystore_pool=keystore_pool, passphrase_mapper=passphrase_mapper)
+        with mock.patch.object(_decryptor, "decrypt_bytestring", _failing_decrypt_bytestring):
+            with pytest.raises(RuntimeError, match="Unexpected failure"):
+                decryptor.decrypt_payload(cryptainer)
+        assert key_unlocking_counters["loads"] == 2
+        _check_nothing_kept(decryptor)
+
+
+def test_decryption_reports_remote_refusal_of_too_many_passphrases():
+    from wacryptolib.exceptions import TooManyPassphrasesError
+
+    payload = b"some secret payload"
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=payload,
+        cryptoconf=_get_one_of_two_shards_cryptoconf(),
+        cryptainer_metadata=None,
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+    )
+    remote_cryptainer = copy.deepcopy(cryptainer)
+    remote_trustee = dict(trustee_type="jsonrpc_api", jsonrpc_url="http://127.0.0.1:9/")
+    remote_cryptainer["payload_cipher_layers"][0]["key_cipher_layers"][0]["key_shared_secret_shards"][0][
+        "key_cipher_layers"][0]["key_cipher_trustee"] = remote_trustee
+    remote_trustee_id = get_trustee_id(remote_trustee)
+
+    def _refusing_remote_method(name):
+        return mock.Mock(side_effect=TooManyPassphrasesError("Too many passphrases (11), at most 10 are accepted"))
+
+    with patch.object(JsonRpcProxy, "__getattr__", side_effect=_refusing_remote_method):
+        result_payload, operation_report = decrypt_payload_from_cryptainer(
+            remote_cryptainer, passphrase_mapper={remote_trustee_id: ["passphrase%d" % idx for idx in range(11)]}
+        )
+    assert result_payload == payload  # Through the other shard
+    _check_operation_report_entry(
+        operation_report=operation_report,
+        entry_type=DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR,
+        entry_criticity=DecryptionErrorCriticity.WARNING,
+        entry_msg_match="Trustee %s refused the request: too many passphrases (11 given)" % remote_trustee_id,
+        exception_class=TooManyPassphrasesError,
+    )

@@ -166,3 +166,23 @@ decryption goes on, as for other trustee failures. An older client already repor
 No format change. Callers of `decrypt_payload_from_cryptainer()`, `CryptainerStorage` and the CLI change nothing.
 Services exposing `TrusteeApi` with longer passphrase lists pass `max_passphrase_count`. Rollback is reverting the
 change.
+
+## Implementation notes
+
+- Task 2.2 places the cache lookup in `_decrypt_private_key_pem_with_passphrases()`, but that method receives the PEM
+  already fetched by its callers. The lookup, the PEM fetch, the unlock and the store therefore live in a new helper,
+  `TrusteeApi._get_unlocked_private_key()`, called by `decrypt_with_private_key()` and by the authorization loop, so
+  that a hit fetches nothing; `_decrypt_private_key_pem_with_passphrases()` only removes duplicate passphrases. The
+  authorization check stays before the lookup in `decrypt_with_private_key()`.
+- The loop of `request_decryption_authorization()` moved into `_request_decryption_authorization()`, so that the
+  local cache is cleared in one `finally`; `CryptainerDecryptor.decrypt_payload()` likewise delegates its former body
+  to `_decrypt_payload()`, run in the `try`/`finally` that clears the caches.
+- `max_passphrase_count` is validated at construction: `None` or an int (not a bool) of 0 or more, else `ValueError`.
+  0 is accepted and refuses any passphrase, which a service holding only unprotected keys may want.
+- `_check_passphrases()` accepts tuples as well as lists, since the former code converted tuples given by callers, and
+  returns a list; `None` gives an empty list, as before.
+- The test of task 3.4 identifies the shared secret failure entry by its message ("Shared secret failure! 2 valid
+  shard..."), the entry type being shared with other errors.
+- The test of task 3.6 simulates the remote trustee by patching `JsonRpcProxy.__getattr__`, as other tests of
+  remote trustees do, rather than with a JSON-RPC server.
+- Measurement of task 4.2 (scratch script, pycryptodome backend, Windows): 4 key loads, 3 derivations, 0.71 s.

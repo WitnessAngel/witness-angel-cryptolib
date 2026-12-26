@@ -150,6 +150,9 @@ def decrypt_payload_from_cryptainer(
 ) -> tuple:
     """Decrypt a cryptainer with the help of third-parties.
 
+    Each private key of a local or authenticator trustee is unlocked at most once during this call, whatever the
+    number of key ciphertexts it protects, and the unlocked keys are dropped at its end.
+
     :param cryptainer: the cryptainer tree, which holds all information about involved keys
     :param keystore_pool: optional key storage pool
     :param passphrase_mapper: optional dict mapping trustee IDs to their lists of passphrases

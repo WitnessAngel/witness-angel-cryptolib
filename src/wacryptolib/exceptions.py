@@ -98,6 +98,10 @@ class AlgorithmNotSupported(ValidationError):
     pass  # E.g. a trustee receiving an algo name it doesn't know (maybe one of a newer peer)
 
 
+class TooManyPassphrasesError(ValidationError):
+    pass  # A trustee request giving more passphrases than the trustee accepts (see TrusteeApi's max_passphrase_count)
+
+
 class SchemaValidationError(ValidationError):
     pass  # When data doesn't respect json format, or an additional python-schema, or some additional security constraints
 

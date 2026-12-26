@@ -597,6 +597,20 @@ Development
   strictly yet
 * `cryptainer validate` and `cryptainer summarize` report a cryptainer file that can't be parsed (truncated, or
   refused by the strict reading) as a usage error naming it, instead of ending with a traceback
+* **BREAKING**: trustee services (`TrusteeApi` and `ReadonlyTrusteeApi`, hence JSON-RPC trustee servers) accept at
+  most 10 passphrases per `decrypt_with_private_key()` or `request_decryption_authorization()` request
+  (`DEFAULT_MAX_PASSPHRASE_COUNT` of `wacryptolib.trustee`, changed with the keyword-only `max_passphrase_count`
+  argument, `None` disabling it), and refuse more with the new `TooManyPassphrasesError` (a `ValidationError`) before
+  fetching any key (OpenSpec change `cache-unlocked-keys-per-decryption`, CPY-28); passphrases which are not a list of
+  strings or bytes raise a `ValidationError`, also under `python -O`, instead of an assertion; the local-keyfactory
+  and authenticator trustees used by decryptions have no limit, and a refusal by a remote trustee is reported in the
+  operation report, the decryption going on with the other key ciphertexts
+* A decryption call unlocks each private key of a local or authenticator trustee at most once, trying each distinct
+  passphrase once, instead of once per key ciphertext: `CryptainerDecryptor.decrypt_payload()` keeps, per trustee, an
+  `UnlockedKeyCache` (new in `wacryptolib.trustee`, also accepted by `TrusteeApi`) which is emptied at the end of the
+  call, whether it succeeds or fails; a cryptainer of 3 payload layers, each a 2-of-2 shared secret under one
+  passphrase-protected key, decrypted with 3 passphrases, now needs 3 key derivations instead of 18, and 4 key loads
+  and 0.7 s instead of 24 and 4.0 s; failed unlocks are still reported once per key ciphertext, with the same message
 
 
 

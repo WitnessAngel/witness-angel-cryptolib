@@ -236,21 +236,27 @@ def _get_cryptainer_inline_ciphertext_value(cryptainer):
     return ciphertext_value
 
 
-def get_trustee_proxy(trustee: dict, keystore_pool: KeystorePoolBase):
+def get_trustee_proxy(trustee: dict, keystore_pool: KeystorePoolBase, unlocked_key_cache=None):
     """
     Return an TrusteeApi subclass instance (or proxy) depending on the content of `trustee` dict.
+
+    The trustee APIs of local keyfactories and authenticators accept any number of passphrases, since their keys
+    belong to the caller, and get the `unlocked_key_cache` if any (see `UnlockedKeyCache`, for one call only, and for
+    this trustee only); it is ignored for remote JSON-RPC trustees, which apply their own passphrase limit.
     """
     assert isinstance(trustee, dict), trustee
 
     trustee_type = trustee.get("trustee_type")  # Might be None  # FIXME why would it be None ???
 
     if trustee_type == CRYPTAINER_TRUSTEE_TYPES.LOCAL_KEYFACTORY_TRUSTEE:
-        return TrusteeApi(keystore_pool.get_local_keyfactory())
+        return TrusteeApi(
+            keystore_pool.get_local_keyfactory(), unlocked_key_cache=unlocked_key_cache, max_passphrase_count=None
+        )
     elif trustee_type == CRYPTAINER_TRUSTEE_TYPES.AUTHENTICATOR_TRUSTEE:
         keystore_uid = trustee["keystore_uid"]  # ID of authenticator is identical to that of its keystore
         readonly_keystore = keystore_pool.get_foreign_keystore(keystore_uid)
         assert not isinstance(readonly_keystore, FilesystemKeystore), readonly_keystore  # NOT writable for safety
-        return ReadonlyTrusteeApi(readonly_keystore)
+        return ReadonlyTrusteeApi(readonly_keystore, unlocked_key_cache=unlocked_key_cache, max_passphrase_count=None)
     elif trustee_type == CRYPTAINER_TRUSTEE_TYPES.JSONRPC_API_TRUSTEE:
         return JsonRpcProxy(url=trustee["jsonrpc_url"], response_error_handler=status_slugs_response_error_handler)
     raise ValueError("Unrecognized trustee identifiers: %s" % str(trustee))

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import copy
+import os
 import random
 from unittest import mock
 
@@ -365,3 +366,252 @@ def test_trustee_api_over_legacy_uppercase_algo_filesystem_keystore(tmp_path):
         )
 
     assert sorted(p.name for p in tmp_path.iterdir()) == names_before  # No new keypair generated
+
+
+# --- Passphrase bound and unlocked key cache (cache-unlocked-keys-per-decryption) ---
+
+
+@pytest.fixture
+def pbkdf2_counter():
+    import hashlib
+
+    counter = {"count": 0}
+    original_pbkdf2_hmac = hashlib.pbkdf2_hmac
+
+    def _counting_pbkdf2_hmac(*args, **kwargs):
+        counter["count"] += 1
+        return original_pbkdf2_hmac(*args, **kwargs)
+
+    with mock.patch("hashlib.pbkdf2_hmac", _counting_pbkdf2_hmac):
+        yield counter
+
+
+def _get_rsa_keystore_and_cipherdict(passphrase, secret=b"some secret"):
+    keystore = InMemoryKeystore()
+    keychain_uid = generate_uuid0()
+    keypair = generate_keypair_for_storage(
+        key_algo="RSA_OAEP", keystore=keystore, keychain_uid=keychain_uid, passphrase=passphrase
+    )
+    public_key = load_asymmetric_key_from_pem_bytestring(key_pem=keypair["public_key"], key_algo="RSA_OAEP")
+    cipherdict = _encrypt_via_rsa_oaep(plaintext=secret, key_dict=dict(key=public_key))
+    return keystore, keychain_uid, cipherdict
+
+
+def test_trustee_api_bounds_and_checks_passphrases():
+    import subprocess
+    import sys
+
+    import wacryptolib
+    from wacryptolib.cryptainer import get_trustee_proxy
+    from wacryptolib.exceptions import TooManyPassphrasesError
+    from wacryptolib.keystore import InMemoryKeystorePool
+    from wacryptolib.trustee import DEFAULT_MAX_PASSPHRASE_COUNT
+
+    assert DEFAULT_MAX_PASSPHRASE_COUNT == 10
+    assert issubclass(TooManyPassphrasesError, ValidationError)
+
+    secret = b"some secret"
+    keystore, keychain_uid, cipherdict = _get_rsa_keystore_and_cipherdict(passphrase=None, secret=secret)
+    keypair_identifiers = [dict(keychain_uid=keychain_uid, key_algo="RSA_OAEP")]
+
+    def _call_both_methods(trustee_api, passphrases):
+        assert trustee_api.decrypt_with_private_key(
+            keychain_uid=keychain_uid, cipher_algo="RSA_OAEP", cipherdict=cipherdict, passphrases=passphrases
+        ) == secret
+        result = trustee_api.request_decryption_authorization(
+            keypair_identifiers=keypair_identifiers, request_message="Please", passphrases=passphrases
+        )
+        assert result["keypair_statuses"]["accepted"] == keypair_identifiers
+
+    def _get_passphrases(count):
+        return ["passphrase%d" % idx for idx in range(count)]
+
+    _call_both_methods(TrusteeApi(keystore), _get_passphrases(10))
+    _call_both_methods(TrusteeApi(keystore), tuple(_get_passphrases(10)))
+    _call_both_methods(TrusteeApi(keystore, max_passphrase_count=20), _get_passphrases(15))
+    _call_both_methods(TrusteeApi(keystore, max_passphrase_count=None), _get_passphrases(30))
+    _call_both_methods(TrusteeApi(keystore), None)
+
+    # Refusals happen before any key is fetched or loaded
+    with mock.patch.object(InMemoryKeystore, "get_private_key", side_effect=AssertionError("Key fetched")), \
+            mock.patch("wacryptolib.trustee.load_asymmetric_key_from_pem_bytestring",
+                       side_effect=AssertionError("Key loaded")):
+        for trustee_api, passphrase_count, limit in [
+            (TrusteeApi(keystore), 11, 10),
+            (ReadonlyTrusteeApi(keystore), 11, 10),
+            (TrusteeApi(keystore, max_passphrase_count=20), 21, 20),
+        ]:
+            expected_message = "Too many passphrases \\(%d\\), at most %d are accepted per request" % (
+                passphrase_count, limit
+            )
+            with pytest.raises(TooManyPassphrasesError, match=expected_message):
+                trustee_api.decrypt_with_private_key(
+                    keychain_uid=keychain_uid,
+                    cipher_algo="RSA_OAEP",
+                    cipherdict=cipherdict,
+                    passphrases=_get_passphrases(passphrase_count),
+                )
+            with pytest.raises(TooManyPassphrasesError, match=expected_message):
+                trustee_api.request_decryption_authorization(
+                    keypair_identifiers=keypair_identifiers,
+                    request_message="Please",
+                    passphrases=_get_passphrases(passphrase_count),
+                )
+        with pytest.raises(TooManyPassphrasesError):  # Duplicates count, since the limit is on the request size
+            TrusteeApi(keystore).decrypt_with_private_key(
+                keychain_uid=keychain_uid, cipher_algo="RSA_OAEP", cipherdict=cipherdict, passphrases=["same"] * 11
+            )
+
+        for bad_passphrases in ["passphrase", b"passphrase", {"a": "b"}, ["passphrase", 42], 42]:
+            with pytest.raises(ValidationError, match="Passphrases must be a list of strings or bytes"):
+                TrusteeApi(keystore).decrypt_with_private_key(
+                    keychain_uid=keychain_uid, cipher_algo="RSA_OAEP", cipherdict=cipherdict,
+                    passphrases=bad_passphrases,
+                )
+            with pytest.raises(ValidationError, match="Passphrases must be a list of strings or bytes"):
+                TrusteeApi(keystore).request_decryption_authorization(
+                    keypair_identifiers=keypair_identifiers, request_message="Please", passphrases=bad_passphrases
+                )
+
+    for bad_limit in [-1, 2.0, True, "10"]:
+        with pytest.raises(ValueError, match="max_passphrase_count"):
+            TrusteeApi(keystore, max_passphrase_count=bad_limit)
+
+    # The checks are not asserts, so they also apply under "python -O"
+    script = (
+        "from wacryptolib.exceptions import ValidationError\n"
+        "from wacryptolib.keystore import InMemoryKeystore\n"
+        "from wacryptolib.trustee import TrusteeApi\n"
+        "import uuid\n"
+        "for bad_passphrases in ['passphrase', b'passphrase', {'a': 'b'}, ['passphrase', 42]]:\n"
+        "    try:\n"
+        "        TrusteeApi(InMemoryKeystore()).decrypt_with_private_key(\n"
+        "            keychain_uid=uuid.uuid4(), cipher_algo='RSA_OAEP', cipherdict={}, passphrases=bad_passphrases)\n"
+        "    except ValidationError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise SystemExit('Not refused: %r' % (bad_passphrases,))\n"
+        "print('ALL REFUSED')\n"
+    )
+    src_dir = os.path.dirname(os.path.dirname(os.path.abspath(wacryptolib.__file__)))
+    env = dict(os.environ, PYTHONPATH=src_dir + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    proc = subprocess.run([sys.executable, "-O", "-c", script], env=env, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr
+    assert "ALL REFUSED" in proc.stdout
+
+    # Proxies of local keyfactories and authenticators have no limit
+    keystore_pool = InMemoryKeystorePool()
+    keystore_uid = generate_uuid0()
+    keystore_pool._register_fake_imported_storage_uids(storage_uids=[keystore_uid])
+    for trustee, trustee_keystore in [
+        (dict(trustee_type="local_keyfactory"), keystore_pool.get_local_keyfactory()),
+        (dict(trustee_type="authenticator", keystore_uid=keystore_uid), keystore_pool.get_foreign_keystore(keystore_uid)),
+    ]:
+        trustee_keychain_uid = generate_uuid0()
+        keypair = generate_keypair_for_storage(
+            key_algo="RSA_OAEP", keystore=trustee_keystore, keychain_uid=trustee_keychain_uid, passphrase=None
+        )
+        public_key = load_asymmetric_key_from_pem_bytestring(key_pem=keypair["public_key"], key_algo="RSA_OAEP")
+        trustee_cipherdict = _encrypt_via_rsa_oaep(plaintext=secret, key_dict=dict(key=public_key))
+        trustee_proxy = get_trustee_proxy(trustee, keystore_pool=keystore_pool)
+        assert trustee_proxy.decrypt_with_private_key(
+            keychain_uid=trustee_keychain_uid,
+            cipher_algo="RSA_OAEP",
+            cipherdict=trustee_cipherdict,
+            passphrases=_get_passphrases(30),
+        ) == secret
+
+
+def test_trustee_api_unlocks_each_key_once_per_cache(pbkdf2_counter):
+    from wacryptolib.trustee import UnlockedKeyCache
+
+    secret = b"some secret"
+    keystore, keychain_uid, cipherdict = _get_rsa_keystore_and_cipherdict(passphrase="good", secret=secret)
+    keypair_identifier = dict(keychain_uid=keychain_uid, key_algo="RSA_OAEP")
+
+    def _decrypt(trustee_api, passphrases):
+        return trustee_api.decrypt_with_private_key(
+            keychain_uid=keychain_uid, cipher_algo="RSA_OAEP", cipherdict=cipherdict, passphrases=passphrases
+        )
+
+    # Duplicate passphrases are tried once
+    pbkdf2_counter["count"] = 0
+    trustee_api = TrusteeApi(keystore)
+    assert _decrypt(trustee_api, ["bad", "bad", "good"]) == secret
+    assert pbkdf2_counter["count"] == 2
+
+    # Without cache, keys are unlocked again at each call, and nothing stays on the trustee object
+    pbkdf2_counter["count"] = 0
+    assert _decrypt(trustee_api, ["good"]) == secret
+    assert _decrypt(trustee_api, ["good"]) == secret
+    assert pbkdf2_counter["count"] == 2
+    assert set(vars(trustee_api)) == {"_keystore", "_unlocked_key_cache", "_max_passphrase_count"}
+    assert trustee_api._unlocked_key_cache is None
+
+    # With a cache, a key is unlocked once, whatever the passphrases of later calls
+    pbkdf2_counter["count"] = 0
+    with UnlockedKeyCache() as unlocked_key_cache:
+        trustee_api = TrusteeApi(keystore, unlocked_key_cache=unlocked_key_cache)
+        with mock.patch(
+            "wacryptolib.trustee.load_asymmetric_key_from_pem_bytestring", wraps=load_asymmetric_key_from_pem_bytestring
+        ) as loader_mock:
+            assert _decrypt(trustee_api, ["good"]) == secret
+            assert _decrypt(trustee_api, ["good"]) == secret
+            assert _decrypt(trustee_api, []) == secret
+        assert loader_mock.call_count == 2  # Without passphrase, then with the good one
+        assert pbkdf2_counter["count"] == 1
+        assert len(unlocked_key_cache) == 1
+    assert len(unlocked_key_cache) == 0  # Cleared on exit
+
+    # With a cache, failures are remembered for the same passphrases
+    pbkdf2_counter["count"] = 0
+    unlocked_key_cache = UnlockedKeyCache()
+    trustee_api = TrusteeApi(keystore, unlocked_key_cache=unlocked_key_cache)
+    messages = []
+    for _ in range(2):
+        with pytest.raises(KeyLoadingError) as exc_info:
+            _decrypt(trustee_api, ["bad1", "bad2"])
+        messages.append(str(exc_info.value))
+    assert messages[0] == messages[1]
+    assert "passphrases provided: 2" in messages[0]
+    assert pbkdf2_counter["count"] == 2
+    # Other passphrases are tried again
+    assert _decrypt(trustee_api, ["bad1", "good"]) == secret
+    assert pbkdf2_counter["count"] == 4
+    unlocked_key_cache.clear()
+
+    # The authorization check runs on cache hits too
+    unlocked_key_cache = UnlockedKeyCache()
+    trustee_api = TrusteeApi(keystore, unlocked_key_cache=unlocked_key_cache)
+    authorization_calls = []
+
+    def _check_keypair_authorization(**kwargs):
+        authorization_calls.append(kwargs)
+        if len(authorization_calls) >= 2:
+            raise AuthorizationError("No more authorized")
+
+    with mock.patch.object(trustee_api, "_check_keypair_authorization", _check_keypair_authorization):
+        assert _decrypt(trustee_api, ["good"]) == secret
+        assert len(unlocked_key_cache) == 1
+        with pytest.raises(AuthorizationError):
+            _decrypt(trustee_api, ["good"])
+    unlocked_key_cache.clear()
+
+    # An authorization request unlocks a keypair listed twice only once, and keeps nothing
+    pbkdf2_counter["count"] = 0
+    trustee_api = TrusteeApi(keystore)
+    result = trustee_api.request_decryption_authorization(
+        keypair_identifiers=[keypair_identifier, keypair_identifier],
+        request_message="Please",
+        passphrases=["bad", "good"],
+    )
+    assert result["keypair_statuses"]["accepted"] == [keypair_identifier, keypair_identifier]
+    assert not result["has_errors"]
+    assert pbkdf2_counter["count"] == 2
+    assert trustee_api._unlocked_key_cache is None
+    assert set(vars(trustee_api)) == {"_keystore", "_unlocked_key_cache", "_max_passphrase_count"}
+
+    result = trustee_api.request_decryption_authorization(
+        keypair_identifiers=[keypair_identifier, keypair_identifier], request_message="Please", passphrases=["bad"]
+    )
+    assert result["keypair_statuses"]["missing_passphrase"] == [keypair_identifier, keypair_identifier]

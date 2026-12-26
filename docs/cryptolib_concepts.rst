@@ -61,6 +61,11 @@ A recorder device has a **local-keyfactory trustee**, backed by the local-keyfac
 
 But real protection is provided by trustees also called **key guardians**, which are *trusted third parties*. Access to these remote trustees is generally done via Internet, even if other channels (e.g. usb devices temporarily plugged in) can be used too. For now, these remote trustees can be **server trustees** (e.g. a database-backed keystore administrated by an association), or **authenticator trustees** (e.g. an individual having an authenticator keystore on his smartphone).
 
+Private keys of trustees may be protected by passphrases. During one decryption call, the given passphrases are tried
+on each private key once, however many key ciphertexts this key protects, and the unlocked keys are forgotten at the
+end of the call. Trustee services accept at most 10 passphrases per request by default, the local-keyfactory and
+authenticator trustees used during a local decryption having no such limit.
+
 
 Cryptainers and cryptoconfs
 ++++++++++++++++++++++++++++++++++++++++++

@@ -340,12 +340,21 @@ fn rsa_public_key_constraints() {
     let mut longer_exponent = vec![1u8];
     longer_exponent.extend_from_slice(&modulus);
     assert_eq!(check_rsa(&modulus, &longer_exponent, &limits), violation);
-    // The largest odd exponent below the modulus, coprime with it (n - 2: gcd(n, n - 2) = gcd(n, 2) = 1)
+    // The largest odd exponent below the modulus, coprime with it (n - 2: gcd(n, n - 2) = gcd(n, 2) = 1), is above
+    // the bound of 2^256
     let mut modulus_minus_two = modulus.clone();
     let last = modulus_minus_two.len() - 1;
     assert!(modulus_minus_two[last] >= 2);
     modulus_minus_two[last] -= 2;
-    assert_eq!(check_rsa(&modulus, &modulus_minus_two, &limits), Ok(()));
+    assert_eq!(check_rsa(&modulus, &modulus_minus_two, &limits), violation);
+    // 2^256 - 1, the largest odd exponent accepted, coprime with this genuine modulus whose 1024-bit prime factors
+    // can't divide it; 2^256 + 1 rejected, though coprime with the modulus
+    let exponent_of_256_bits = vec![0xffu8; 32];
+    assert_eq!(check_rsa(&modulus, &exponent_of_256_bits, &limits), Ok(()));
+    let mut exponent_of_257_bits = vec![0u8; 33];
+    exponent_of_257_bits[0] = 1;
+    exponent_of_257_bits[32] = 1;
+    assert_eq!(check_rsa(&modulus, &exponent_of_257_bits, &limits), violation);
 
     // Moduli: empty, even, with a leading zero, too short, too long
     assert_eq!(check_rsa(&[], &public_exponent, &limits), violation);
@@ -378,6 +387,15 @@ fn rsa_public_key_constraints() {
     let large_limits = EncryptorLimits::new(8, 64, 8192).unwrap();
     assert_eq!(check_rsa(&odd_modulus(1024), &[3], &large_limits), Ok(()));
     assert_eq!(check_rsa(&odd_modulus(1025), &[3], &large_limits), violation);
+    // The exponent bound holds whatever the modulus (both exponents are coprime with 2^8192 - 3)
+    assert_eq!(
+        check_rsa(&odd_modulus(1024), &exponent_of_256_bits, &large_limits),
+        Ok(())
+    );
+    assert_eq!(
+        check_rsa(&odd_modulus(1024), &exponent_of_257_bits, &large_limits),
+        violation
+    );
 
     // An exponent sharing a factor with the modulus: 2^2048 - 1 is divisible by 3, 5, 17 and 257
     let all_ones = vec![0xffu8; 256];

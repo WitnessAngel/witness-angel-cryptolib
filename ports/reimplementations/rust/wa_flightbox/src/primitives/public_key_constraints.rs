@@ -12,6 +12,9 @@ use crate::crypto_backend::{ML_KEM_768_PUBLIC_KEY_SIZE, X25519_KEY_SIZE};
 use crate::error::{Error, ErrorKind, Result};
 
 const MINIMUM_RSA_MODULUS_BITS: usize = 2048;
+/// Upper bound of RSA public exponents, e < 2^256 (FIPS 186-5, appendix A.1.1; device profile specification,
+/// section 5): not configurable, so that every implementation accepts the same keys.
+const MAXIMUM_RSA_PUBLIC_EXPONENT_BITS: usize = 256;
 const ML_KEM_MODULUS: u16 = 3329;
 /// 3 polynomials of 256 12-bit coefficients; the 32-byte rho follows
 const ML_KEM_768_ENCODED_POLYNOMIALS_SIZE: usize = 1152;
@@ -76,7 +79,7 @@ fn rsa_values_are_coprime(modulus: &[u8], public_exponent: &[u8]) -> Result<bool
 }
 
 /// RSA: big-endian modulus and exponent without leading zero byte, a modulus of 2048 to `maximum_modulus_bits`
-/// bits, both odd, 3 <= e < n, and gcd(n, e) = 1.
+/// bits, both odd, 3 <= e < 2^256 (hence e < n), and gcd(n, e) = 1.
 pub(crate) fn check_rsa_public_key(modulus: &[u8], public_exponent: &[u8], maximum_modulus_bits: usize) -> Result<()> {
     let (Some(&modulus_first), Some(&modulus_last)) = (modulus.first(), modulus.last()) else {
         return violation();
@@ -99,6 +102,9 @@ pub(crate) fn check_rsa_public_key(modulus: &[u8], public_exponent: &[u8], maxim
     }
     if public_exponent.len() == 1 && exponent_first < 3 {
         return violation();
+    }
+    if public_exponent.len() > MAXIMUM_RSA_PUBLIC_EXPONENT_BITS / 8 {
+        return violation(); // e >= 2^256, without leading zero bytes
     }
     // e < n: without leading zeros, a shorter string is a smaller number
     if public_exponent.len() > modulus.len() || (public_exponent.len() == modulus.len() && public_exponent >= modulus) {

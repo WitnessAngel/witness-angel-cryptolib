@@ -224,7 +224,7 @@ pub trait CryptoBackend {
     /// leading zero byte, `input` and `output` of exactly the length of the modulus. `ErrorKind::InvalidArgument`
     /// when the lengths differ or when `input` is not below the modulus. Only used inside the portable OAEP
     /// encoding, with keys that passed the public key constraints (odd modulus of 2048 bits at least, odd exponent
-    /// with 3 <= e < n).
+    /// with 3 <= e < 2^256, hence e < n).
     fn rsa_compute_public_operation(
         modulus: &[u8],
         public_exponent: &[u8],

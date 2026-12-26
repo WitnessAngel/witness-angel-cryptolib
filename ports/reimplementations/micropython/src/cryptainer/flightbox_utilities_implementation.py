@@ -151,12 +151,19 @@ def _check_asymmetric_key_length_bits(key_length_bits):
 # Like the default maximum of flightbox device profiles: modular exponentiations get slow on microcontrollers
 MAX_RSA_KEY_LENGTH_BITS = 4096
 
+# Like flightbox device profiles (e < 2^256, the bound of FIPS 186-5): larger exponents make each RSA chunk cost as
+# much as a private key operation, and no genuine key has one
+MAX_RSA_PUBLIC_EXPONENT_BITS = 256
+
 
 def _check_rsa_public_numbers(n, e):
     """Check an RSA public key like wacryptolib does before encrypting with it, else e.g. e=1 would leave OAEP
-    "ciphertexts" readable by anyone."""
+    "ciphertexts" readable by anyone. Unlike wacryptolib, which accepts any odd 3 <= e < n, this port also refuses
+    exponents of more than MAX_RSA_PUBLIC_EXPONENT_BITS bits, like device profiles."""
     if type(n) is not int or type(e) is not int:  # Booleans are no integers here
         raise KeyConstraintError("RSA public key components must be integers")
+    if e >= 1 << MAX_RSA_PUBLIC_EXPONENT_BITS:
+        raise KeyConstraintError("RSA public exponent must have at most %d bits" % MAX_RSA_PUBLIC_EXPONENT_BITS)
     if not (1 << 2047) <= n < (1 << MAX_RSA_KEY_LENGTH_BITS):
         raise KeyConstraintError("RSA modulus must have between 2048 and %d bits" % MAX_RSA_KEY_LENGTH_BITS)
     a, b = n, e if e > 0 else 0

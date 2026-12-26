@@ -50,8 +50,8 @@
 
 ## 6. MicroPython port
 
-- [ ] 6.1 In `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, add `MAX_RSA_PUBLIC_EXPONENT_BITS = 256` next to `MAX_RSA_KEY_LENGTH_BITS`, and in `_check_rsa_public_numbers()` raise `KeyConstraintError("RSA public exponent must have at most 256 bits")` when `e >= 1 << MAX_RSA_PUBLIC_EXPONENT_BITS`, after the type checks. Update its docstring: wacryptolib accepts larger exponents, the port does not. Verified by 6.2.
-- [ ] 6.2 In `tests/test_micropython_port.py`:
+- [x] 6.1 In `ports/reimplementations/micropython/src/cryptainer/flightbox_utilities_implementation.py`, add `MAX_RSA_PUBLIC_EXPONENT_BITS = 256` next to `MAX_RSA_KEY_LENGTH_BITS`, and in `_check_rsa_public_numbers()` raise `KeyConstraintError("RSA public exponent must have at most 256 bits")` when `e >= 1 << MAX_RSA_PUBLIC_EXPONENT_BITS`, after the type checks. Update its docstring: wacryptolib accepts larger exponents, the port does not. Verified by 6.2.
+- [x] 6.2 In `tests/test_micropython_port.py`:
   - `_invalid_public_keys()`: add `(n, (1 << 256) + 1)` and `(n, n - 2)`;
   - `test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_draw`: the extreme valid exponent becomes `e = (1 << 256) - 3` with `n = (1 << 2047) + 1` (the largest odd value below 2^256 coprime with that modulus);
   - `test_micropython_flightbox_rejections_are_the_same_under_each_interpreter`: the `rsa_max_exponent` case gets the same values, so that both interpreters accept it.

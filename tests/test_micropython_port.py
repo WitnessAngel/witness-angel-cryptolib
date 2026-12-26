@@ -543,6 +543,8 @@ def _invalid_public_keys(public_key_parameters):
         (n, -65537),
         (n, n),
         (n, n + 2),
+        (n, (1 << 256) + 1),  # Exponents above 256 bits
+        (n, n - 2),
         (n + 1, e),  # Even modulus
         (n * 3, 3),  # Exponent sharing a factor with the modulus
         (n >> 1 | 1, e),  # 2047 bits
@@ -593,8 +595,9 @@ def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_dra
     utilities = _build_flightbox(port, _keystore_data(dict(n=(1 << 4096) - 3, e=3, x25519=x25519)))._fbu
     assert utilities.get_public_key(key_algo="RSA_OAEP", **get_public_key_kwargs).n == (1 << 4096) - 3
     assert utilities.get_public_key(key_algo="ECIES_X25519", **get_public_key_kwargs) == x25519
-    utilities = _build_flightbox(port, _keystore_data(dict(n=(1 << 2047) + 1, e=(1 << 2047) - 1)))._fbu
-    assert utilities.get_public_key(key_algo="RSA_OAEP", **get_public_key_kwargs).e == (1 << 2047) - 1
+    # The largest odd exponent below 2^256 coprime with this modulus (2^256 - 1 shares the factor 3 with it)
+    utilities = _build_flightbox(port, _keystore_data(dict(n=(1 << 2047) + 1, e=(1 << 256) - 3)))._fbu
+    assert utilities.get_public_key(key_algo="RSA_OAEP", **get_public_key_kwargs).e == (1 << 256) - 3
 
 
 @pytest.mark.parametrize("interpreter", INTERPRETERS)
@@ -650,8 +653,8 @@ def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(in
     # Extreme valid values are accepted
     for name, key_algo, parameters, value in [
         ("rsa_max_modulus", "RSA_OAEP", dict(n=(1 << 4096) - 3, e=3), "%d,3" % ((1 << 4096) - 3)),
-        ("rsa_max_exponent", "RSA_OAEP", dict(n=(1 << 2047) + 1, e=(1 << 2047) - 1),
-         "%d,%d" % ((1 << 2047) + 1, (1 << 2047) - 1)),
+        ("rsa_max_exponent", "RSA_OAEP", dict(n=(1 << 2047) + 1, e=(1 << 256) - 3),
+         "%d,%d" % ((1 << 2047) + 1, (1 << 256) - 3)),
         ("x25519", "ECIES_X25519", dict(x25519=x25519), x25519.hex()),
     ]:
         cases.append(make_case(

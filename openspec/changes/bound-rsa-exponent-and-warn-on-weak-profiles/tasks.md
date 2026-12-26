@@ -60,8 +60,8 @@
 
 ## 7. Cryptoconf warnings in wacryptolib
 
-- [ ] 7.1 Add `get_cryptoconf_structure_warnings(cryptoconf) -> list` and `RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH = 2` to `src/wacryptolib/cryptainer/_analysis.py`, and export both from `wacryptolib.cryptainer` (design D5 to D7). The function runs `ensure_validated_cryptoconf()`, uses `get_trustee_id()`, and returns the shard and chain warnings in walk order. Verified by 7.2.
-- [ ] 7.2 Add `tests/test_wacryptolib_cryptoconf_warnings.py` with one test per scenario of the "Key identity", "shards sharing their keys" and "long RSA_OAEP chains" requirements of `specs/cryptostructure-validation/spec.md`. Add a test that no valid cryptoconf of `compatibility/cryptoconfs/` gives a warning, and one that an invalid cryptoconf raises `SchemaValidationError`. The tests match the locations, shard names, lengths and keys in the messages, not whole sentences. Verified by `PYTHONPATH=src .tox/py313/Scripts/python.exe -m pytest tests/test_wacryptolib_cryptoconf_warnings.py`.
+- [x] 7.1 Add `get_cryptoconf_structure_warnings(cryptoconf) -> list` and `RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH = 2` to `src/wacryptolib/cryptainer/_analysis.py`, and export both from `wacryptolib.cryptainer` (design D5 to D7). The function runs `ensure_validated_cryptoconf()`, uses `get_trustee_id()`, and returns the shard and chain warnings in walk order. Verified by 7.2.
+- [x] 7.2 Add `tests/test_wacryptolib_cryptoconf_warnings.py` with one test per scenario of the "Key identity", "shards sharing their keys" and "long RSA_OAEP chains" requirements of `specs/cryptostructure-validation/spec.md`. Add a test that no valid cryptoconf of `compatibility/cryptoconfs/` gives a warning, and one that an invalid cryptoconf raises `SchemaValidationError`. The tests match the locations, shard names, lengths and keys in the messages, not whole sentences. Verified by `PYTHONPATH=src .tox/py313/Scripts/python.exe -m pytest tests/test_wacryptolib_cryptoconf_warnings.py`.
 
 ## 8. CLI
 

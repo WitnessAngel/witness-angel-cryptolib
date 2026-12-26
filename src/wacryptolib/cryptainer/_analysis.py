@@ -197,3 +197,155 @@ def gather_decryptable_symkeys(cryptainers_with_names: Sequence) -> dict:  # TOD
             )
 
     return decryptable_symkeys_per_trustee
+
+
+# Recommended maximum of RSA_OAEP layers successively wrapping the same key bytes (encryptor specification, section 6.2)
+RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH = 2
+
+_CRYPTAINER_KEYCHAIN_PLACEHOLDER = "the cryptainer's keychain"  # For a keychain uid drawn at encryption
+
+
+def _get_rsa_oaep_chain_growth(key_cipher_layers, start_index=0) -> int:
+    """Return the largest number of RSA_OAEP layers successively wrapping the bytes entering
+    `key_cipher_layers[start_index]`, till the end of this list (through the shard giving the longest chain)."""
+    growth = 0
+    for key_cipher_layer in key_cipher_layers[start_index:]:
+        key_cipher_algo = key_cipher_layer["key_cipher_algo"]
+        if key_cipher_algo == "RSA_OAEP":
+            growth += 1
+        elif key_cipher_algo == SHARED_SECRET_ALGO_MARKER:
+            growth += max(
+                _get_rsa_oaep_chain_growth(shard_conf["key_cipher_layers"])
+                for shard_conf in key_cipher_layer["key_shared_secret_shards"]
+            )
+        # A symmetric layer continues the chain with its one-shot cipherdict, and other asymmetric algos grow little
+    return growth
+
+
+def _format_key_identity(key_identity) -> str:
+    trustee_id, keychain_uid, key_algo = key_identity
+    if keychain_uid is _CRYPTAINER_KEYCHAIN_PLACEHOLDER:
+        keychain = _CRYPTAINER_KEYCHAIN_PLACEHOLDER
+    else:
+        keychain = "keychain %s" % keychain_uid
+    return "%s key of %s of trustee %s" % (key_algo, keychain, trustee_id)
+
+
+def get_cryptoconf_structure_warnings(cryptoconf: dict) -> list:
+    """Return the warnings about the structure of a cryptoconf, which encryptors accept but which weaken it or make
+    its cryptainers needlessly large (encryptor specification, sections 6.2 and 6.4):
+
+    - two shards of one shared secret sharing their keys, i.e. the keys of one shard (those of every asymmetric layer
+      of its chain, nested layers included) being all keys of the other: whoever can decrypt the latter can decrypt
+      both, and the threshold counts this trustee twice; each shard is reported at most once, with the first
+      earlier shard it shares its keys with;
+    - more than RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH RSA_OAEP layers successively wrapping the same key bytes, each
+      of them multiplying the size of the key ciphertext by 4 to 12; the count goes along a key cipher layer list
+      and into each shard, a symmetric layer's sub-chain starting again from zero; one warning is given per layer
+      bringing the count above this maximum, naming the length of the longest chain through it.
+
+    A key is identified by its trustee (see get_trustee_id()), its resolved keychain uid (the layer's own one, else
+    the root one, else the one drawn at encryption) and its algorithm, as in section 5.3 of the encryptor
+    specification. Locations are relative to the cryptoconf root, e.g. "payload_cipher_layers[0].key_cipher_layers[1]".
+
+    :param cryptoconf: the cryptoconf, validated first (SchemaValidationError if it is invalid)
+    :return: list of warning messages (str), in the order of the cryptoconf tree, depth first
+    """
+    from wacryptolib.cryptainer._validation import ensure_validated_cryptoconf  # Avoids an import cycle
+
+    cryptoconf = ensure_validated_cryptoconf(cryptoconf)
+    root_keychain_uid = cryptoconf.get("keychain_uid") or _CRYPTAINER_KEYCHAIN_PLACEHOLDER
+    warnings = []
+
+    def _get_key_identities(key_cipher_layers) -> dict:  # A dict as an ordered set
+        key_identities = {}
+        for key_cipher_layer in key_cipher_layers:
+            key_cipher_algo = key_cipher_layer["key_cipher_algo"]
+            if key_cipher_algo == SHARED_SECRET_ALGO_MARKER:
+                for shard_conf in key_cipher_layer["key_shared_secret_shards"]:
+                    key_identities.update(_get_key_identities(shard_conf["key_cipher_layers"]))
+            elif key_cipher_algo in SUPPORTED_SYMMETRIC_KEY_ALGOS:
+                key_identities.update(_get_key_identities(key_cipher_layer["key_cipher_layers"]))
+            else:
+                key_identity = (
+                    get_trustee_id(key_cipher_layer["key_cipher_trustee"]),
+                    key_cipher_layer.get("keychain_uid") or root_keychain_uid,
+                    key_cipher_algo,
+                )
+                key_identities[key_identity] = None
+        return key_identities
+
+    def _check_shards(key_cipher_layer, location):
+        shard_key_identities = [
+            _get_key_identities(shard_conf["key_cipher_layers"])
+            for shard_conf in key_cipher_layer["key_shared_secret_shards"]
+        ]
+        for shard_index, key_identities in enumerate(shard_key_identities):
+            for other_index in range(shard_index):
+                other_key_identities = shard_key_identities[other_index]
+                if key_identities.keys() <= other_key_identities.keys():
+                    smaller_index, larger_index, shared_key_identities = shard_index, other_index, key_identities
+                elif other_key_identities.keys() <= key_identities.keys():
+                    smaller_index, larger_index, shared_key_identities = other_index, shard_index, other_key_identities
+                else:
+                    continue
+                warnings.append(
+                    "key_shared_secret_shards[%d] of the shared secret at %s only uses keys that "
+                    "key_shared_secret_shards[%d] uses too (%s), so whoever can decrypt key_shared_secret_shards[%d] "
+                    "can decrypt both"
+                    % (
+                        smaller_index,
+                        location,
+                        larger_index,
+                        ", ".join(_format_key_identity(key_identity) for key_identity in shared_key_identities),
+                        larger_index,
+                    )
+                )
+                break  # Each shard is reported once at most
+
+    def _walk_key_cipher_layers(key_cipher_layers, location, chain_length, tail_growth) -> int:
+        """Check these layers and return the chain length after them; `tail_growth` is the growth of the enclosing
+        chains after them, to name the longest chain through each layer."""
+        for index, key_cipher_layer in enumerate(key_cipher_layers):
+            layer_location = "%s[%d]" % (location, index)
+            key_cipher_algo = key_cipher_layer["key_cipher_algo"]
+            if key_cipher_algo == "RSA_OAEP":
+                chain_length += 1
+                if chain_length == RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH + 1:
+                    longest_chain_length = (
+                        chain_length + _get_rsa_oaep_chain_growth(key_cipher_layers, index + 1) + tail_growth
+                    )
+                    warnings.append(
+                        "%d RSA_OAEP layers successively wrap the key at %s, more than the recommended maximum of %d, "
+                        "and each one multiplies the size of its key ciphertext by 4 to 12"
+                        % (longest_chain_length, layer_location, RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH)
+                    )
+            elif key_cipher_algo == SHARED_SECRET_ALGO_MARKER:
+                _check_shards(key_cipher_layer, location=layer_location)
+                shard_tail_growth = _get_rsa_oaep_chain_growth(key_cipher_layers, index + 1) + tail_growth
+                chain_length = max(  # The next layers wrap the shards of every chain
+                    _walk_key_cipher_layers(
+                        shard_conf["key_cipher_layers"],
+                        location="%s.key_shared_secret_shards[%d].key_cipher_layers" % (layer_location, shard_index),
+                        chain_length=chain_length,
+                        tail_growth=shard_tail_growth,
+                    )
+                    for shard_index, shard_conf in enumerate(key_cipher_layer["key_shared_secret_shards"])
+                )
+            elif key_cipher_algo in SUPPORTED_SYMMETRIC_KEY_ALGOS:
+                _walk_key_cipher_layers(  # Its sub-chain wraps a fresh symkey, and its output stays in this layer
+                    key_cipher_layer["key_cipher_layers"],
+                    location=layer_location + ".key_cipher_layers",
+                    chain_length=0,
+                    tail_growth=0,
+                )
+        return chain_length
+
+    for payload_index, payload_cipher_layer in enumerate(cryptoconf["payload_cipher_layers"]):
+        _walk_key_cipher_layers(
+            payload_cipher_layer["key_cipher_layers"],
+            location="payload_cipher_layers[%d].key_cipher_layers" % payload_index,
+            chain_length=0,
+            tail_growth=0,
+        )
+    return warnings

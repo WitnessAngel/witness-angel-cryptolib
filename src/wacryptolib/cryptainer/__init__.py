@@ -26,7 +26,8 @@ from ._flightbox import CRYPTAINER_FORMAT, SHARED_SECRET_ALGO_MARKER, CRYPTAINER
 
 from ._authorization import request_decryption_authorizations
 
-from ._analysis import gather_trustee_dependencies, gather_decryptable_symkeys, is_cryptainer_cryptoconf_streamable
+from ._analysis import gather_trustee_dependencies, gather_decryptable_symkeys, is_cryptainer_cryptoconf_streamable, \
+    get_cryptoconf_structure_warnings, RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH
 
 from ._validation import (_validate_data_tree, check_cryptoconf_sanity, check_cryptainer_sanity,
                           check_sigconf_sanity, check_sigainer_sanity, ValidatedCryptoconf, ValidatedCryptainer,

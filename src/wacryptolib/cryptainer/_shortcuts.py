@@ -8,7 +8,7 @@ import uuid
 
 from wacryptolib.cryptainer import SHARED_SECRET_ALGO_MARKER, DEFAULT_DATA_CHUNK_SIZE, CryptainerEncryptionPipeline, \
     CryptainerEncryptor, CryptainerDecryptor, CRYPTAINER_TRUSTEE_TYPES, get_payload_ciphertext_signatures, \
-    KEY_CIPHERTEXT_FORMAT_JSON
+    KEY_CIPHERTEXT_FORMAT_JSON, DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE
 from wacryptolib.keygen import SUPPORTED_SYMMETRIC_KEY_ALGOS, SUPPORTED_ASYMMETRIC_KEY_ALGOS
 from wacryptolib.keystore import KeystorePoolBase
 
@@ -40,6 +40,8 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
     signature_policy=None,
     key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
     overwrite: bool = False,
+    max_key_cipher_nesting_depth: Optional[int] = DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+    max_total_key_ciphertext_size: Optional[int] = DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
 ) -> None:
     """
     Optimized version which directly streams encrypted payload to **offloaded** file (or into the chunks of a
@@ -55,6 +57,11 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
         into key ciphertexts, independent of the cryptainer file format (given by the cryptainer filepath)
     :param overwrite: whether existing target files may be replaced; else they are refused with FileExistsError,
         before any encryption work or payload read (see CryptainerEncryptionPipeline)
+    :param max_key_cipher_nesting_depth: maximum key cipher nesting depth of the cryptoconf (see
+        `get_key_cipher_nesting_depth()`), or None for no limit
+    :param max_total_key_ciphertext_size: maximum total size, in bytes, of the key ciphertexts of the cryptainer (see
+        `estimate_total_key_ciphertext_size()`), or None for no limit; both limits are checked before any random
+        draw, file creation or payload read, a cryptoconf exceeding them being refused with SchemaValidationError
     """
     # No need to dump initial (signature-less) cryptainer here, this is all a quick operation...
     encryptor = CryptainerEncryptionPipeline(
@@ -67,6 +74,8 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
         key_ciphertext_format=key_ciphertext_format,
         sync_interval=None,  # Without savegame there is nothing to recover anyway, and finalization commits
         overwrite=overwrite,
+        max_key_cipher_nesting_depth=max_key_cipher_nesting_depth,
+        max_total_key_ciphertext_size=max_total_key_ciphertext_size,
     )
 
     try:
@@ -87,6 +96,9 @@ def encrypt_payload_into_cryptainer(
     signature_policy: Optional[str] = None,
     keystore_pool: Optional[KeystorePoolBase] = None,
     key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
+    cryptainer_file_format: Optional[str] = None,
+    max_key_cipher_nesting_depth: Optional[int] = DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+    max_total_key_ciphertext_size: Optional[int] = DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
 ) -> dict:
     """Turn a raw payload into a secure cryptainer, which can only be decrypted with
     the agreement of the owner and third-party trustees.
@@ -99,10 +111,24 @@ def encrypt_payload_into_cryptainer(
         exits; pass DUMMY_KEYSTORE_POOL explicitly to accept that, e.g. in tests)
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into key ciphertexts ("cbor" gives smaller key ciphertexts, which only wacryptolib 0.12+ can read)
+    :param cryptainer_file_format: document format ("json" or "cbor") of the file which will store the cryptainer,
+        if known: a caller who will dump the result with dump_cryptainer_to_filesystem() to a ".crypt.cbor" or
+        ".flightbox" path should pass "cbor", so that a cryptoconf nested too deeply for WA-CBOR is refused before
+        any random draw, instead of failing at the dump; None (the default) checks no file format
+    :param max_key_cipher_nesting_depth: maximum key cipher nesting depth of the cryptoconf (see
+        `get_key_cipher_nesting_depth()`), or None for no limit
+    :param max_total_key_ciphertext_size: maximum total size, in bytes, of the key ciphertexts of the cryptainer (see
+        `estimate_total_key_ciphertext_size()`), or None for no limit; both limits are checked before any random
+        draw, a cryptoconf exceeding them being refused with SchemaValidationError
     :return: dict of cryptainer
     """
     cryptainer_encryptor = CryptainerEncryptor(
-        signature_policy=signature_policy, keystore_pool=keystore_pool, key_ciphertext_format=key_ciphertext_format
+        signature_policy=signature_policy,
+        keystore_pool=keystore_pool,
+        key_ciphertext_format=key_ciphertext_format,
+        cryptainer_file_format=cryptainer_file_format,
+        max_key_cipher_nesting_depth=max_key_cipher_nesting_depth,
+        max_total_key_ciphertext_size=max_total_key_ciphertext_size,
     )
     cryptainer = cryptainer_encryptor.encrypt_data(
         payload, cryptoconf=cryptoconf, cryptainer_metadata=cryptainer_metadata

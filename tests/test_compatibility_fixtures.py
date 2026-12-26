@@ -924,3 +924,44 @@ def test_cryptainer_sidecar_schema_knows_every_decryption_error_type(schema_regi
     }
     for field_name in ("expected_warnings", "expected_errors"):
         assert set(scenario_schema["properties"][field_name]["items"]["enum"]) == error_types, field_name
+
+
+def _iter_valid_corpus_cryptoconfs():
+    for sidecar_path, sidecar in corpus._load_raw_sidecars(corpus.CORPUS_DIR):
+        if sidecar.get("fixture_kind") == "cryptoconf" and sidecar.get("expected_valid"):
+            if "expected_decoding_error" not in sidecar:
+                yield sidecar_path, corpus.load_document_asset(sidecar_path)
+
+
+def test_usual_cryptoconfs_pass_default_encryption_limits():
+    # limit-cryptoconf-nesting-and-size: the default nesting cap and key ciphertext size bound refuse none of the
+    # cryptoconfs of the corpus, of the CLI and of the cryptainer tests, in both key ciphertext formats
+    import test_wacryptolib_cryptainer
+    from wacryptolib.cli import SIMPLE_EXAMPLE_CRYPTOCONF
+    from wacryptolib.cryptainer import (
+        check_cryptoconf_encryption_limits,
+        ensure_validated_cryptoconf,
+        get_key_cipher_nesting_depth,
+    )
+
+    corpus_cryptoconfs = list(_iter_valid_corpus_cryptoconfs())
+    assert len(corpus_cryptoconfs) > 20
+    for sidecar_path, cryptoconf in corpus_cryptoconfs:
+        assert get_key_cipher_nesting_depth(ensure_validated_cryptoconf(cryptoconf)) <= 3, sidecar_path
+
+    test_cryptoconfs = [
+        (name, value)
+        for name, value in vars(test_wacryptolib_cryptainer).items()
+        if name.endswith("CRYPTOCONF") and name.startswith(("SIMPLE", "COMPLEX", "ECIES", "PQ", "SIGNATURELESS"))
+    ]
+    assert len(test_cryptoconfs) >= 6
+    for name, cryptoconf in corpus_cryptoconfs + test_cryptoconfs + [("cli", SIMPLE_EXAMPLE_CRYPTOCONF)]:
+        validated_cryptoconf = ensure_validated_cryptoconf(cryptoconf)
+        for key_ciphertext_format in ("json", "cbor"):
+            for cryptainer_metadata in (None, {"x": "a" * 1000}):
+                check_cryptoconf_encryption_limits(
+                    validated_cryptoconf,
+                    key_ciphertext_format=key_ciphertext_format,
+                    cryptainer_metadata=cryptainer_metadata,
+                    cryptainer_file_format="cbor",
+                )

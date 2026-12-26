@@ -225,8 +225,9 @@ def test_cli_encrypt_validates_cryptoconf_once(tmp_path, validation_counter):
         assert validation_counter["cryptoconf"] == 1
 
         result = runner.invoke(cli, base_args + ["encrypt", "data.txt", "-c", "badconf.json"])
-        assert result.exit_code != 0
-        assert isinstance(result.exception, SchemaValidationError)
+        assert result.exit_code == 2  # A usage error since limit-cryptoconf-nesting-and-size
+        assert isinstance(result.exception, SystemExit)
+        assert "Cryptoconf file 'badconf.json' is invalid" in result.stderr
 
 
 def test_debug_digest_detects_mutations_of_tokens(monkeypatch):

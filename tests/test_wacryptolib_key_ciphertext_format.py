@@ -5,12 +5,14 @@
 """Tests of the "key_ciphertext_format" field: structures serialized then encrypted into key ciphertexts may be
 Extended JSON (default, field absent) or WA-CBOR (field "cbor"), see the key-ciphertext-format specification."""
 
+import contextlib
 import copy
 import datetime
 import functools
 import hashlib
 import itertools
 import logging
+import time
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -63,6 +65,7 @@ from test_wacryptolib_cryptainer import (
     _create_response_keyair_in_local_keyfactory_and_build_fake_revelation_request_info,
     _patched_gateway_revelation_request_list,
 )
+from _test_mockups import skip_if_fallback_backend
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 
@@ -1225,3 +1228,332 @@ def test_wrong_predecrypted_key_falls_back_to_trustee_decryption(key_ciphertext_
     assert result is None
     assert trustee_decryption_count == 1
     _check_messages(operation_report, "Failed decryption authentication CHACHA20_POLY1305 (MAC check failed)")
+
+
+# --- Total key ciphertext size: estimate and bound (limit-cryptoconf-nesting-and-size) ---
+
+
+def _encode_der(tag, content):
+    length = len(content)
+    if length < 0x80:
+        length_bytes = bytes([length])
+    else:
+        length_bytes = length.to_bytes((length.bit_length() + 7) // 8, "big")
+        length_bytes = bytes([0x80 | len(length_bytes)]) + length_bytes
+    return bytes([tag]) + length_bytes + content
+
+
+def _encode_der_integer(value):
+    return _encode_der(0x02, value.to_bytes(value.bit_length() // 8 + 1, "big"))  # With a sign byte if needed
+
+
+@functools.lru_cache(maxsize=None)
+def _get_rsa_public_key_of_size(modulus_bits):
+    """RSA public key object whose modulus has this size, without the cost of generating a keypair: the modulus is
+    not a product of primes, which only matters for decryption, and the ciphertexts have the sizes given by a real
+    key of this size."""
+    import base64
+
+    from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring
+
+    modulus = (1 << (modulus_bits - 1)) | (0x5A5A5A5A << 64) | 1
+    while modulus % 65537 == 0:
+        modulus += 2
+    rsa_public_key_der = _encode_der(0x30, _encode_der_integer(modulus) + _encode_der_integer(65537))
+    algorithm_der = _encode_der(0x30, bytes.fromhex("06092a864886f70d010101") + bytes.fromhex("0500"))
+    spki_der = _encode_der(0x30, algorithm_der + _encode_der(0x03, b"\x00" + rsa_public_key_der))
+    spki_base64 = base64.b64encode(spki_der).decode("ascii")
+    pem = "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" % "\n".join(
+        spki_base64[i : i + 64] for i in range(0, len(spki_base64), 64)
+    )
+    public_key = load_asymmetric_key_from_pem_bytestring(pem.encode("ascii"), key_algo="RSA_OAEP")
+    assert int(public_key.n).bit_length() == modulus_bits
+    return public_key
+
+
+@functools.lru_cache(maxsize=None)
+def _get_public_key_of_algo(key_algo):
+    from wacryptolib.keygen import generate_keypair
+
+    return generate_keypair(key_algo=key_algo, serialize=False)["public_key"]
+
+
+@contextlib.contextmanager
+def _patched_public_keys(rsa_modulus_bits=4096):
+    """Serve one public key per algo for every asymmetric layer, the RSA one having a modulus of this size."""
+
+    def get_public_key(self, trustee, key_algo, keychain_uid):
+        if key_algo == "RSA_OAEP":
+            return _get_rsa_public_key_of_size(rsa_modulus_bits)
+        return _get_public_key_of_algo(key_algo)
+
+    with mock.patch.object(FlightboxUtilitiesImpl, "get_public_key", get_public_key), mock.patch.object(
+        FlightboxUtilitiesImpl, "prefetch_local_public_keys", lambda self, cryptoconf: None
+    ):
+        yield
+
+
+def _shared_secret_layer(shard_key_cipher_layers_list, threshold=1):
+    return dict(
+        key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+        key_shared_secret_threshold=threshold,
+        key_shared_secret_shards=[dict(key_cipher_layers=layers) for layers in shard_key_cipher_layers_list],
+    )
+
+
+def _single_payload_layer_cryptoconf(key_cipher_layers, payload_cipher_algo="AES_CBC"):
+    return dict(payload_cipher_layers=[_payload_layer(payload_cipher_algo, key_cipher_layers)])
+
+
+def _get_estimate_test_cryptoconfs():
+    from test_wacryptolib_cryptainer import COMPLEX_CRYPTOCONF, COMPLEX_SHAMIR_CRYPTOCONF
+
+    rsa, ecies, mlkem = _local_layer("RSA_OAEP"), _local_layer("ECIES_X25519"), _local_layer("ML_KEM_768")
+    cryptoconfs = {"rsa_chain_%d" % length: _single_payload_layer_cryptoconf([rsa] * length) for length in (1, 2, 3)}
+    cryptoconfs.update(
+        ecies_chain_1=_single_payload_layer_cryptoconf([ecies], payload_cipher_algo="AES_EAX"),
+        ecies_chain_3=_single_payload_layer_cryptoconf([ecies] * 3, payload_cipher_algo="CHACHA20_POLY1305"),
+        mlkem_and_rsa=_single_payload_layer_cryptoconf([mlkem, rsa], payload_cipher_algo="CHACHA20_POLY1305"),
+        symmetric_key_layers=_single_payload_layer_cryptoconf(
+            [
+                dict(key_cipher_algo="AES_EAX", key_cipher_layers=[rsa]),
+                dict(
+                    key_cipher_algo="AES_CBC",
+                    key_cipher_layers=[dict(key_cipher_algo="CHACHA20_POLY1305", key_cipher_layers=[ecies, rsa])],
+                ),
+                ecies,
+            ]
+        ),
+        nested_shared_secrets=_single_payload_layer_cryptoconf(
+            [
+                _shared_secret_layer(
+                    [[_shared_secret_layer([[rsa], [ecies, rsa]] * 2, threshold=3)], [rsa, ecies]] * 2, threshold=2
+                )
+            ]
+        ),
+        two_payload_layers=dict(
+            payload_cipher_layers=[
+                _payload_layer("AES_EAX", [ecies, rsa]),
+                _payload_layer("AES_CBC", [_shared_secret_layer([[rsa]] * 12, threshold=5)]),
+            ]
+        ),
+        complex=COMPLEX_CRYPTOCONF,
+        complex_shamir=COMPLEX_SHAMIR_CRYPTOCONF,
+    )
+    for shard_count in (1, 2, 7, 30):
+        cryptoconfs["shared_secret_%d_shards" % shard_count] = _single_payload_layer_cryptoconf(
+            [_shared_secret_layer([[rsa]] * shard_count, threshold=min(shard_count, 2))]
+        )
+    return cryptoconfs
+
+
+_ESTIMATE_TEST_METADATA = {"x": "a" * 1000}  # 1 KB, copied into every asymmetric layer
+
+
+@pytest.mark.parametrize("cryptoconf_name", sorted(_get_estimate_test_cryptoconfs()))
+def test_estimate_of_total_key_ciphertext_size_is_exact_for_rsa_4096_keys(cryptoconf_name):
+    from wacryptolib.cryptainer import (
+        ensure_validated_cryptoconf,
+        estimate_total_key_ciphertext_size,
+        get_total_key_ciphertext_size,
+    )
+
+    cryptoconf = _get_estimate_test_cryptoconfs()[cryptoconf_name]
+    if "ML_" in str(cryptoconf):
+        skip_if_fallback_backend("ML-KEM")
+    validated_cryptoconf = ensure_validated_cryptoconf(cryptoconf)
+    uses_rsa = "RSA_OAEP" in str(cryptoconf)
+
+    for key_ciphertext_format, cryptainer_metadata in itertools.product(
+        ("json", "cbor"), (None, _ESTIMATE_TEST_METADATA)
+    ):
+        estimate = estimate_total_key_ciphertext_size(
+            validated_cryptoconf, key_ciphertext_format=key_ciphertext_format, cryptainer_metadata=cryptainer_metadata
+        )
+        for rsa_modulus_bits in (4096, 2048):
+            with _patched_public_keys(rsa_modulus_bits):
+                cryptainer = encrypt_payload_into_cryptainer(
+                    b"hello",
+                    cryptoconf=cryptoconf,
+                    cryptainer_metadata=cryptainer_metadata,
+                    keystore_pool=InMemoryKeystorePool(),
+                    signature_policy="SKIP_SIGNING",
+                    key_ciphertext_format=key_ciphertext_format,
+                    max_total_key_ciphertext_size=None,  # Some of them exceed the default bound
+                )
+            actual = get_total_key_ciphertext_size(cryptainer)
+            context = (key_ciphertext_format, cryptainer_metadata is not None, rsa_modulus_bits)
+            if rsa_modulus_bits == 4096 or not uses_rsa:
+                assert actual == estimate, context
+            else:
+                assert actual < estimate, context
+
+
+def test_estimate_of_total_key_ciphertext_size_matches_measurements():
+    from wacryptolib.cryptainer import estimate_total_key_ciphertext_size
+
+    rsa = _local_layer("RSA_OAEP")
+    # Sizes measured on real cryptainers with RSA-4096 keys (see the design of limit-cryptoconf-nesting-and-size)
+    for key_cipher_layers, expected_sizes in [
+        ([rsa], (4403, 16813, 1050, 9805)),
+        ([rsa, rsa], (73023, 286183, 9805, 93236)),
+        ([rsa, rsa, rsa], (1186273, 4655963, 84481, 809602)),
+        ([_shared_secret_layer([[rsa]] * 30)], (236003, 732323, 31611, 294261)),
+        ([_shared_secret_layer([[rsa, rsa]] * 5)], (642813, 2068753, 49060, 466225)),
+    ]:
+        cryptoconf = _single_payload_layer_cryptoconf(key_cipher_layers)
+        sizes = tuple(
+            estimate_total_key_ciphertext_size(
+                cryptoconf, key_ciphertext_format=key_ciphertext_format, cryptainer_metadata=cryptainer_metadata
+            )
+            for key_ciphertext_format in ("json", "cbor")
+            for cryptainer_metadata in (None, _ESTIMATE_TEST_METADATA)
+        )
+        assert sizes == expected_sizes
+
+    with pytest.raises(ValueError, match="Unknown key ciphertext format"):
+        estimate_total_key_ciphertext_size(cryptoconf, key_ciphertext_format="yaml")
+
+
+def test_total_key_ciphertext_size_bound_refuses_before_any_random_draw():
+    from wacryptolib.cryptainer import DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE
+
+    assert DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE == 4 * 1024**2
+    rsa = _local_layer("RSA_OAEP")
+    cryptoconf = _single_payload_layer_cryptoconf([rsa] * 3)
+    keystore_pool = InMemoryKeystorePool()
+
+    with mock.patch("wacryptolib.cryptainer._encryptor.generate_symkey") as generate_symkey_mock, mock.patch(
+        "wacryptolib.cryptainer._encryptor.generate_uuid0"
+    ) as generate_uuid0_mock:
+        with pytest.raises(SchemaValidationError) as exc_info:
+            encrypt_payload_into_cryptainer(
+                b"hello",
+                cryptoconf=cryptoconf,
+                cryptainer_metadata=_ESTIMATE_TEST_METADATA,
+                keystore_pool=keystore_pool,
+                key_ciphertext_format="json",
+            )
+        assert str(exc_info.value) == (
+            "Cryptoconf would give key ciphertexts of 4655963 bytes (estimated for RSA keys of 4096 bits), above the "
+            "limit of 4194304 (max_total_key_ciphertext_size)"
+        )
+
+        # Nested shared secrets of 30 by 30 shards would give 1800 RSA layers: refused at once, and with a message
+        # about the limit only, since the estimate stops once it is exceeded
+        huge_cryptoconf = _single_payload_layer_cryptoconf(
+            [_shared_secret_layer([[_shared_secret_layer([[rsa, rsa]] * 30)]] * 30)]
+        )
+        for key_ciphertext_format in ("json", "cbor"):
+            start_time = time.monotonic()
+            with pytest.raises(SchemaValidationError) as exc_info:
+                encrypt_payload_into_cryptainer(
+                    b"hello",
+                    cryptoconf=huge_cryptoconf,
+                    cryptainer_metadata=None,
+                    keystore_pool=keystore_pool,
+                    key_ciphertext_format=key_ciphertext_format,
+                )
+            assert time.monotonic() - start_time < 1
+            assert str(exc_info.value) == (
+                "Cryptoconf would give key ciphertexts of more than 4194304 bytes (estimated for RSA keys of 4096 "
+                "bits), above the limit of 4194304 (max_total_key_ciphertext_size)"
+            )
+
+        # Invalid bounds are refused before any work
+        for max_total_key_ciphertext_size in (-1, 0, True, 2.0, "1000"):
+            with pytest.raises(ValueError, match="max_total_key_ciphertext_size must be a strictly positive integer"):
+                encrypt_payload_into_cryptainer(
+                    b"hello",
+                    cryptoconf=cryptoconf,
+                    cryptainer_metadata=None,
+                    keystore_pool=keystore_pool,
+                    max_total_key_ciphertext_size=max_total_key_ciphertext_size,
+                )
+
+    assert not generate_symkey_mock.called and not generate_uuid0_mock.called
+    assert not keystore_pool.get_local_keyfactory().list_keypair_identifiers()
+
+    # With WA-CBOR key ciphertexts, or a raised bound, the same encryption succeeds
+    with _patched_public_keys():
+        for key_ciphertext_format, max_total_key_ciphertext_size in [
+            ("cbor", DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE),
+            ("json", 8 * 1024**2),
+        ]:
+            cryptainer = encrypt_payload_into_cryptainer(
+                b"hello",
+                cryptoconf=cryptoconf,
+                cryptainer_metadata=_ESTIMATE_TEST_METADATA,
+                keystore_pool=keystore_pool,
+                key_ciphertext_format=key_ciphertext_format,
+                max_total_key_ciphertext_size=max_total_key_ciphertext_size,
+            )
+            assert get_key_ciphertext_format(cryptainer["payload_cipher_layers"][0]) == key_ciphertext_format
+
+
+def test_total_key_ciphertext_size_bound_disabled():
+    from wacryptolib.cryptainer import _limits
+
+    cryptoconf = _single_payload_layer_cryptoconf([_local_layer("ECIES_X25519")])
+    big_metadata = {"x": "a" * (5 * 1024**2)}  # Copied into the key ciphertext
+    with pytest.raises(SchemaValidationError, match="max_total_key_ciphertext_size"):
+        encrypt_payload_into_cryptainer(
+            b"hello", cryptoconf=cryptoconf, cryptainer_metadata=big_metadata, keystore_pool=InMemoryKeystorePool()
+        )
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("Size estimated or checked")
+
+    with mock.patch.object(_limits, "_run_estimator", _fail), mock.patch.object(
+        _limits, "get_total_key_ciphertext_size", _fail
+    ):
+        cryptainer = encrypt_payload_into_cryptainer(
+            b"hello",
+            cryptoconf=cryptoconf,
+            cryptainer_metadata=big_metadata,
+            keystore_pool=InMemoryKeystorePool(),
+            max_total_key_ciphertext_size=None,
+        )
+    assert cryptainer["cryptainer_metadata"] == big_metadata
+
+
+@pytest.mark.parametrize("cryptainer_name", ["big.crypt.json", "big.crypt.cbor", "big.flightbox"])
+def test_total_key_ciphertext_size_bound_checked_on_built_key_ciphertexts(tmp_path, cryptainer_name):
+    from wacryptolib.cryptainer import estimate_total_key_ciphertext_size
+
+    cryptoconf = _single_payload_layer_cryptoconf([_local_layer("RSA_OAEP")] * 2)
+    estimate = estimate_total_key_ciphertext_size(cryptoconf, key_ciphertext_format="json")
+    common_kwargs = dict(
+        cryptoconf=cryptoconf,
+        cryptainer_metadata=None,
+        signature_policy="SKIP_SIGNING",
+        keystore_pool=InMemoryKeystorePool(),
+        key_ciphertext_format="json",
+        max_total_key_ciphertext_size=estimate,  # The bound is not exceeded by the estimate itself
+    )
+
+    # The estimate is exact for RSA-4096 keys, hence accepted
+    with _patched_public_keys(4096):
+        CryptainerEncryptionPipeline(tmp_path / ("accepted_" + cryptainer_name), **common_kwargs).abort()
+
+    # An RSA-8192 key gives larger key ciphertexts, refused once built, before any file is created
+    with _patched_public_keys(8192), mock.patch.object(
+        FlightboxUtilitiesImpl, "generate_symkey", autospec=True, side_effect=FlightboxUtilitiesImpl.generate_symkey
+    ) as generate_symkey_mock:
+        with pytest.raises(SchemaValidationError) as exc_info:
+            CryptainerEncryptionPipeline(tmp_path / cryptainer_name, **common_kwargs)
+        assert generate_symkey_mock.called  # The keys were drawn and encrypted
+    message = str(exc_info.value)
+    assert message.startswith("Cryptoconf would give key ciphertexts of ")
+    assert "estimated" not in message
+    assert message.endswith("bytes, above the limit of %d (max_total_key_ciphertext_size)" % estimate)
+    assert not list(tmp_path.glob("big*"))
+
+    with _patched_public_keys(8192):
+        with pytest.raises(SchemaValidationError, match="max_total_key_ciphertext_size"):
+            encrypt_payload_into_cryptainer(b"hello", **common_kwargs)
+        with pytest.raises(SchemaValidationError, match="max_total_key_ciphertext_size"):
+            encrypt_payload_and_stream_cryptainer_to_filesystem(
+                b"hello", cryptainer_filepath=tmp_path / cryptainer_name, **common_kwargs
+            )
+    assert not list(tmp_path.glob("big*"))

@@ -1020,6 +1020,7 @@ def test_cryptainer_encryption_pipeline_rejected_inputs_leave_existing_files_unt
             cryptoconf=_get_cryptoconf_with_nested_key_cipher_layers(31),
             cryptainer_metadata=None,
             keystore_pool=InMemoryKeystorePool(),
+            max_key_cipher_nesting_depth=None,  # Else refused by the nesting cap
         )
     _check_files_are_untouched()
 
@@ -4852,7 +4853,8 @@ def test_cryptainer_validation_errors_dont_include_payload_ciphertext():
 def test_cryptainer_validation_error_messages_are_bounded():
     big_value = "y" * 1_000_000  # Validators would dump it in their raw error messages
     cryptainer = encrypt_payload_into_cryptainer(keystore_pool=DUMMY_KEYSTORE_POOL,
-        payload=b"x" * 1_000_000, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata={"big": big_value}
+        payload=b"x" * 1_000_000, cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata={"big": big_value},
+        max_total_key_ciphertext_size=None,  # The metadata is copied into the key ciphertext
     )
     cryptainer = copy.deepcopy(cryptainer)  # Plain dict, validated tokens must not be mutated
     cryptainer["payload_cipher_layers"][0]["key_cipher_layers"][0]["key_cipher_algo"] = "BAD_ALGO"
@@ -6710,10 +6712,20 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront(share
     with pytest.raises(ValueError, match="Unknown cryptainer file format"):
         CryptainerEncryptor(keystore_pool=DUMMY_KEYSTORE_POOL, signature_policy=None, cryptainer_file_format="yaml")
 
+    # These cryptoconfs are deeper than the default nesting cap, which is disabled here (see the tests of the cap)
+    with pytest.raises(SchemaValidationError, match="nesting depth %d exceeds the limit of 8" % max_wacbor_levels):
+        CryptainerEncryptor(
+            signature_policy=None, keystore_pool=InMemoryKeystorePool(), cryptainer_file_format="cbor"
+        ).encrypt_data(b"abc", cryptoconf=storable_cryptoconf, cryptainer_metadata=None)
+
     # The check is the exact bound of the WA-CBOR encoder, for cryptainers as for their cryptoconfs
     keystore_pool = InMemoryKeystorePool()
     encryptor = CryptainerEncryptor(
-        signature_policy=None, keystore_pool=keystore_pool, key_ciphertext_format="cbor", cryptainer_file_format="cbor"
+        signature_policy=None,
+        keystore_pool=keystore_pool,
+        key_ciphertext_format="cbor",
+        cryptainer_file_format="cbor",
+        max_key_cipher_nesting_depth=None,
     )
     cryptainer = encryptor.encrypt_data(b"abc", cryptoconf=storable_cryptoconf, cryptainer_metadata={"a": 1})
     assert load_from_cbor_bytes(dump_to_cbor_bytes(cryptainer)) == cryptainer
@@ -6731,6 +6743,7 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront(share
             keystore_pool=keystore_pool,
             key_ciphertext_format="cbor",
             cryptainer_file_format="cbor",
+            max_key_cipher_nesting_depth=None,
         )
         with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
             encryptor.encrypt_data(b"abc", cryptoconf=too_deep_cryptoconf, cryptainer_metadata=None)
@@ -6748,6 +6761,7 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront(share
             keystore_pool=keystore_pool,
             key_ciphertext_format="cbor",
             cryptainer_file_format=cryptainer_file_format,
+            max_key_cipher_nesting_depth=None,
         )
         cryptainer = encryptor.encrypt_data(b"abc", cryptoconf=too_deep_cryptoconf, cryptainer_metadata=None)
         with pytest.raises(WaCborEncodingError):
@@ -6775,6 +6789,7 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront_by_pi
                 cryptainer_metadata=None,
                 signature_policy=None,
                 keystore_pool=keystore_pool,
+                max_key_cipher_nesting_depth=None,  # Else refused by the nesting cap, as are the cryptoconfs below
             )
 
         storage = CryptainerStorage(
@@ -6782,6 +6797,7 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront_by_pi
             keystore_pool=keystore_pool,
             cryptainer_file_format=cryptainer_file_format,
             offload_payload_ciphertext=random_bool(),
+            max_key_cipher_nesting_depth=None,
         )
         for encrypt in (
             lambda: storage.encrypt_file("a", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf),
@@ -6794,14 +6810,14 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront_by_pi
         ):
             with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
                 encrypt()
-        storage_with_default_cryptoconf = CryptainerStorage(
-            tmp_path / "storage",
-            keystore_pool=keystore_pool,
-            cryptainer_file_format=cryptainer_file_format,
-            default_cryptoconf=too_deep_cryptoconf,
-        )
         with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
-            storage_with_default_cryptoconf.encrypt_file("d", payload=b"abc", cryptainer_metadata=None)
+            CryptainerStorage(  # Refused at construction, as are default cryptoconfs above the nesting cap
+                tmp_path / "storage",
+                keystore_pool=keystore_pool,
+                cryptainer_file_format=cryptainer_file_format,
+                default_cryptoconf=too_deep_cryptoconf,
+                max_key_cipher_nesting_depth=None,
+            )
 
     assert not generate_symkey_mock.called
     assert not keystore_pool.get_local_keyfactory().list_keypair_identifiers()
@@ -6816,7 +6832,9 @@ def test_cryptoconf_too_deep_for_cryptainer_file_format_is_refused_upfront_by_pi
     assert storage.decrypt_cryptainer_from_storage("e" + suffix)[0] == b"abc"
 
     # Extended JSON storages still accept the cryptoconf, as before
-    json_storage = CryptainerStorage(tmp_path / "json_storage", keystore_pool=keystore_pool)
+    json_storage = CryptainerStorage(
+        tmp_path / "json_storage", keystore_pool=keystore_pool, max_key_cipher_nesting_depth=None
+    )
     json_storage.encrypt_file("f", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf)
     assert json_storage.decrypt_cryptainer_from_storage("f.crypt.json")[0] == b"abc"
 
@@ -7139,3 +7157,334 @@ def test_cryptainer_storage_with_stream_class_unaware_of_overwrite(tmp_path):
     with pytest.raises(TypeError, match="overwrite"):  # Not silently ignored
         create_stream(overwrite=True)
     assert storage.decrypt_cryptainer_from_storage("stream.mp4.crypt.json")[0] == b"streamed video"
+
+
+# --- Key cipher nesting cap (limit-cryptoconf-nesting-and-size) ---
+
+
+def _get_alternating_nested_cryptoconf(level_count, leaf_algo="RSA_OAEP"):
+    """Cryptoconf whose single payload layer nests `level_count` key cipher layer lists, alternating symmetric key
+    layers and shared secret shards, as the cryptoconfs of the Rust test key_cipher_nesting_depth_is_limited."""
+    key_cipher_layers = [dict(key_cipher_algo=leaf_algo, key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)]
+    for level in reversed(range(2, level_count + 1)):
+        if level % 2 == 0:
+            key_cipher_layer = dict(key_cipher_algo="AES_EAX", key_cipher_layers=key_cipher_layers)
+        else:
+            key_cipher_layer = dict(
+                key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+                key_shared_secret_threshold=1,
+                key_shared_secret_shards=[dict(key_cipher_layers=key_cipher_layers)],
+            )
+        key_cipher_layers = [key_cipher_layer]
+    return dict(
+        payload_cipher_layers=[
+            dict(payload_cipher_algo="AES_CBC", payload_ciphertext_signatures=[], key_cipher_layers=key_cipher_layers)
+        ]
+    )
+
+
+_INVALID_LIMIT_VALUES = (0, -1, True, False, 2.0, "8")
+
+
+def test_key_cipher_nesting_depth_is_counted_like_other_encryptors():
+    from wacryptolib.cryptainer import (
+        DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+        check_cryptoconf_key_cipher_nesting_depth,
+        get_key_cipher_nesting_depth,
+    )
+
+    assert DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH == 8
+
+    for level_count in range(1, 11):
+        cryptoconf = ensure_validated_cryptoconf(_get_alternating_nested_cryptoconf(level_count))
+        assert get_key_cipher_nesting_depth(cryptoconf) == level_count
+    for levels in (1, 9, 30):
+        assert get_key_cipher_nesting_depth(_get_cryptoconf_with_nested_key_cipher_layers(levels)) == levels
+        assert get_key_cipher_nesting_depth(_get_cryptoconf_with_nested_key_cipher_layers(levels, True)) == levels
+
+    rsa_layer = dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+    chained_cryptoconf = dict(
+        payload_cipher_layers=[
+            dict(payload_cipher_algo="AES_CBC", payload_ciphertext_signatures=[], key_cipher_layers=[rsa_layer] * 12)
+        ]
+    )
+    assert get_key_cipher_nesting_depth(chained_cryptoconf) == 1  # Chained layers are not nested
+    check_cryptoconf_key_cipher_nesting_depth(chained_cryptoconf)
+
+    shared_secret_cryptoconf = copy.deepcopy(chained_cryptoconf)
+    shared_secret_cryptoconf["payload_cipher_layers"][0]["key_cipher_layers"] = [
+        dict(
+            key_cipher_algo=SHARED_SECRET_ALGO_MARKER,
+            key_shared_secret_threshold=2,
+            key_shared_secret_shards=[dict(key_cipher_layers=[rsa_layer, rsa_layer]), dict(key_cipher_layers=[rsa_layer])],
+        )
+    ]
+    assert get_key_cipher_nesting_depth(shared_secret_cryptoconf) == 2  # A shared secret adds one level
+
+    # The deepest list of any payload layer counts
+    two_payload_layers_cryptoconf = dict(
+        payload_cipher_layers=chained_cryptoconf["payload_cipher_layers"]
+        + _get_alternating_nested_cryptoconf(5)["payload_cipher_layers"]
+        + shared_secret_cryptoconf["payload_cipher_layers"]
+    )
+    assert get_key_cipher_nesting_depth(two_payload_layers_cryptoconf) == 5
+
+    for cryptoconf, expected_depth in [
+        (SIMPLE_CRYPTOCONF, 1),
+        (COMPLEX_CRYPTOCONF, 2),
+        (SIMPLE_SHAMIR_CRYPTOCONF, 2),
+        (COMPLEX_SHAMIR_CRYPTOCONF, 4),
+    ]:  # Those of the corpus are checked in test_compatibility_fixtures.py
+        assert get_key_cipher_nesting_depth(cryptoconf) == expected_depth
+
+    check_cryptoconf_key_cipher_nesting_depth(_get_alternating_nested_cryptoconf(8))
+    with pytest.raises(SchemaValidationError) as exc_info:
+        check_cryptoconf_key_cipher_nesting_depth(_get_alternating_nested_cryptoconf(9))
+    assert str(exc_info.value) == (
+        "Cryptoconf key cipher nesting depth 9 exceeds the limit of 8 (max_key_cipher_nesting_depth)"
+    )
+    check_cryptoconf_key_cipher_nesting_depth(_get_alternating_nested_cryptoconf(9), 9)
+    with pytest.raises(SchemaValidationError, match="depth 10 exceeds the limit of 9"):
+        check_cryptoconf_key_cipher_nesting_depth(_get_alternating_nested_cryptoconf(10), 9)
+    with pytest.raises(SchemaValidationError, match="depth 2 exceeds the limit of 1"):
+        check_cryptoconf_key_cipher_nesting_depth(shared_secret_cryptoconf, 1)
+    check_cryptoconf_key_cipher_nesting_depth(_get_alternating_nested_cryptoconf(40), None)
+
+    for invalid_value in _INVALID_LIMIT_VALUES:
+        with pytest.raises(ValueError, match="max_key_cipher_nesting_depth must be a strictly positive integer"):
+            check_cryptoconf_key_cipher_nesting_depth(chained_cryptoconf, invalid_value)
+
+
+def test_invalid_encryption_limits_are_refused_before_any_work(tmp_path):
+    keystore_pool = InMemoryKeystorePool()
+    common_kwargs = dict(cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=keystore_pool)
+    for limit_name in ("max_key_cipher_nesting_depth", "max_total_key_ciphertext_size"):
+        for invalid_value in _INVALID_LIMIT_VALUES:
+            limit_kwargs = {limit_name: invalid_value}
+            match = "%s must be a strictly positive integer or None, not %r" % (limit_name, invalid_value)
+            for build in (
+                lambda: CryptainerEncryptor(signature_policy=None, keystore_pool=keystore_pool, **limit_kwargs),
+                lambda: CryptainerStorage(tmp_path, keystore_pool=keystore_pool, **limit_kwargs),
+                lambda: CryptainerEncryptionPipeline(
+                    tmp_path / "a.crypt.json", signature_policy=None, **common_kwargs, **limit_kwargs
+                ),
+                lambda: encrypt_payload_into_cryptainer(b"abc", **common_kwargs, **limit_kwargs),
+                lambda: encrypt_payload_and_stream_cryptainer_to_filesystem(
+                    b"abc", cryptainer_filepath=tmp_path / "b.crypt.json", **common_kwargs, **limit_kwargs
+                ),
+            ):
+                with pytest.raises(ValueError, match=re.escape(match)):
+                    build()
+    assert not any(tmp_path.iterdir())
+    assert not keystore_pool.get_local_keyfactory().list_keypair_identifiers()
+
+
+def test_too_deep_cryptoconf_is_refused_by_every_entry_point_before_any_work(tmp_path):
+    too_deep_cryptoconf = _get_alternating_nested_cryptoconf(9, leaf_algo="ECIES_X25519")
+    validated_too_deep_cryptoconf = ensure_validated_cryptoconf(too_deep_cryptoconf)
+    keystore_pool = InMemoryKeystorePool()
+    (tmp_path / "storage").mkdir()
+    storage = CryptainerStorage(tmp_path / "storage", keystore_pool=keystore_pool)
+    expected_message = "nesting depth 9 exceeds the limit of 8 (max_key_cipher_nesting_depth)"
+
+    with patch("wacryptolib.cryptainer._encryptor.generate_symkey") as generate_symkey_mock, patch(
+        "wacryptolib.cryptainer._encryptor.generate_uuid0"
+    ) as generate_uuid0_mock:
+        for cryptoconf in (too_deep_cryptoconf, validated_too_deep_cryptoconf):  # Checked even if validated
+            for encrypt in (
+                lambda: CryptainerEncryptor(signature_policy=None, keystore_pool=keystore_pool).encrypt_data(
+                    b"abc", cryptoconf=cryptoconf, cryptainer_metadata=None
+                ),
+                lambda: CryptainerEncryptor(
+                    signature_policy=None, keystore_pool=keystore_pool
+                ).build_cryptainer_and_encryption_pipeline(
+                    cryptoconf=cryptoconf, output_stream=io.BytesIO(), cryptainer_metadata=None
+                ),
+                lambda: encrypt_payload_into_cryptainer(
+                    b"abc", cryptoconf=cryptoconf, cryptainer_metadata=None, keystore_pool=keystore_pool
+                ),
+                lambda: encrypt_payload_and_stream_cryptainer_to_filesystem(
+                    b"abc",
+                    cryptainer_filepath=tmp_path / "a.crypt.json",
+                    cryptoconf=cryptoconf,
+                    cryptainer_metadata=None,
+                    keystore_pool=keystore_pool,
+                ),
+                lambda: CryptainerEncryptionPipeline(
+                    tmp_path / "b.flightbox",
+                    cryptoconf=cryptoconf,
+                    cryptainer_metadata=None,
+                    signature_policy=None,
+                    keystore_pool=keystore_pool,
+                ),
+                lambda: storage.encrypt_file("c", payload=b"abc", cryptainer_metadata=None, cryptoconf=cryptoconf),
+                lambda: storage.create_cryptainer_encryption_stream(
+                    "d", cryptainer_metadata=None, signature_policy=None, cryptoconf=cryptoconf
+                ),
+                # Refused in the caller's thread, with nothing enqueued
+                lambda: storage.enqueue_file_for_encryption(
+                    "e", payload=b"abc", cryptainer_metadata=None, cryptoconf=cryptoconf
+                ),
+                lambda: CryptainerStorage(
+                    tmp_path / "storage", keystore_pool=keystore_pool, default_cryptoconf=cryptoconf
+                ),
+            ):
+                with pytest.raises(SchemaValidationError, match=re.escape(expected_message)):
+                    encrypt()
+        assert not storage._pending_executor_futures
+
+    assert not generate_symkey_mock.called and not generate_uuid0_mock.called
+    assert not keystore_pool.get_local_keyfactory().list_keypair_identifiers()
+    storage.wait_for_idle_state()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["storage"]
+    assert not any((tmp_path / "storage").iterdir())
+
+    # Eight levels are accepted by default, a raised cap accepts more
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"abc",
+        cryptoconf=_get_alternating_nested_cryptoconf(8, leaf_algo="ECIES_X25519"),
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+    )
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"abc"
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"abc",
+        cryptoconf=_get_alternating_nested_cryptoconf(12, leaf_algo="ECIES_X25519"),
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+        max_key_cipher_nesting_depth=12,
+    )
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"abc"
+    storage_with_raised_cap = CryptainerStorage(
+        tmp_path / "storage",
+        keystore_pool=keystore_pool,
+        default_cryptoconf=too_deep_cryptoconf,
+        max_key_cipher_nesting_depth=9,
+    )
+    storage_with_raised_cap.encrypt_file("f", payload=b"abc", cryptainer_metadata=None)
+    storage_with_raised_cap.enqueue_file_for_encryption("g", payload=b"abc", cryptainer_metadata=None)
+    storage_with_raised_cap.wait_for_idle_state()
+    for name in ("f.crypt.json", "g.crypt.json"):
+        assert storage_with_raised_cap.decrypt_cryptainer_from_storage(name)[0] == b"abc"
+
+    # Without cap, as with wacryptolib 0.11, for Extended JSON cryptainers
+    encrypt_payload_and_stream_cryptainer_to_filesystem(
+        b"abc",
+        cryptainer_filepath=tmp_path / "deep.crypt.json",
+        cryptoconf=_get_alternating_nested_cryptoconf(20, leaf_algo="ECIES_X25519"),
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+        max_key_cipher_nesting_depth=None,
+    )
+    cryptainer = load_cryptainer_from_filesystem(tmp_path / "deep.crypt.json", include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"abc"
+
+
+def test_cryptainer_storage_with_stream_class_unaware_of_encryption_limits(tmp_path):
+    class LegacyCryptainerEncryptionPipeline(CryptainerEncryptionPipeline):
+        def __init__(  # Explicit signature of older releases
+            self, cryptainer_filepath, *, cryptoconf, cryptainer_metadata, signature_policy, keystore_pool=None,
+            dump_initial_cryptainer=True
+        ):
+            super().__init__(
+                cryptainer_filepath,
+                cryptoconf=cryptoconf,
+                cryptainer_metadata=cryptainer_metadata,
+                signature_policy=signature_policy,
+                keystore_pool=keystore_pool,
+                dump_initial_cryptainer=dump_initial_cryptainer,
+            )
+
+    def _create_stream(storage, name):
+        return storage.create_cryptainer_encryption_stream(
+            name,
+            cryptainer_metadata=None,
+            signature_policy=None,
+            cryptainer_encryption_stream_class=LegacyCryptainerEncryptionPipeline,
+        )
+
+    keystore_pool = InMemoryKeystorePool()
+    storage = CryptainerStorage(tmp_path, keystore_pool=keystore_pool, default_cryptoconf=SIMPLE_CRYPTOCONF)
+    stream = _create_stream(storage, "stream.mp4")  # Still working with the default limits
+    stream.encrypt_chunk(b"streamed video")
+    stream.finalize_cryptainer()
+    assert storage.decrypt_cryptainer_from_storage("stream.mp4.crypt.json")[0] == b"streamed video"
+
+    for limit_name, limit in [("max_key_cipher_nesting_depth", 9), ("max_total_key_ciphertext_size", None)]:
+        storage = CryptainerStorage(
+            tmp_path, keystore_pool=keystore_pool, default_cryptoconf=SIMPLE_CRYPTOCONF, **{limit_name: limit}
+        )
+        with pytest.raises(TypeError, match=limit_name):  # Not silently ignored
+            _create_stream(storage, "other.mp4")
+    assert not list(tmp_path.glob("other*"))
+
+
+@pytest.mark.parametrize("shared_secrets, max_wacbor_levels", [(False, 30), (True, 15)])
+def test_cryptoconf_fit_for_wacbor_with_nesting_cap_disabled(tmp_path, shared_secrets, max_wacbor_levels):
+    from wacryptolib.utilities.wacbor import WaCborEncodingError, dump_to_cbor_bytes
+
+    storable_cryptoconf = _get_cryptoconf_with_nested_key_cipher_layers(max_wacbor_levels, shared_secrets)
+    too_deep_cryptoconf = _get_cryptoconf_with_nested_key_cipher_layers(max_wacbor_levels + 1, shared_secrets)
+    keystore_pool = InMemoryKeystorePool()
+    no_cap = dict(max_key_cipher_nesting_depth=None)
+
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"abc",
+        cryptoconf=storable_cryptoconf,
+        cryptainer_metadata=None,
+        keystore_pool=keystore_pool,
+        key_ciphertext_format="cbor",
+        cryptainer_file_format="cbor",
+        **no_cap,
+    )
+    dump_cryptainer_to_filesystem(tmp_path / "storable.crypt.cbor", cryptainer, offload_payload_ciphertext=False)
+    cryptainer = load_cryptainer_from_filesystem(tmp_path / "storable.crypt.cbor", include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"abc"
+
+    (tmp_path / "flightboxes").mkdir()
+    flightbox_storage = CryptainerStorage(
+        tmp_path / "flightboxes", keystore_pool=keystore_pool, cryptainer_file_format="flightbox", **no_cap
+    )
+    with patch("wacryptolib.cryptainer._encryptor.generate_symkey") as generate_symkey_mock:
+        with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+            encrypt_payload_into_cryptainer(
+                b"abc",
+                cryptoconf=too_deep_cryptoconf,
+                cryptainer_metadata=None,
+                keystore_pool=keystore_pool,
+                cryptainer_file_format="cbor",
+                **no_cap,
+            )
+        with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+            CryptainerEncryptionPipeline(
+                tmp_path / "too_deep.crypt.cbor",
+                cryptoconf=too_deep_cryptoconf,
+                cryptainer_metadata=None,
+                signature_policy=None,
+                keystore_pool=keystore_pool,
+                **no_cap,
+            )
+        with pytest.raises(SchemaValidationError, match="can't be stored in a WA-CBOR cryptainer file"):
+            flightbox_storage.encrypt_file("a", payload=b"abc", cryptainer_metadata=None, cryptoconf=too_deep_cryptoconf)
+    assert not generate_symkey_mock.called
+    assert not list(tmp_path.glob("too_deep*")) and not any((tmp_path / "flightboxes").iterdir())
+
+    # Extended JSON has no such bound (Extended JSON key ciphertexts of 16 nested shared secrets would exceed the
+    # default size bound, by growing at each level)
+    for cryptainer_file_format in ("json", None):
+        cryptainer = encrypt_payload_into_cryptainer(
+            b"abc",
+            cryptoconf=too_deep_cryptoconf,
+            cryptainer_metadata=None,
+            keystore_pool=keystore_pool,
+            key_ciphertext_format="cbor",
+            cryptainer_file_format=cryptainer_file_format,
+            **no_cap,
+        )
+        with pytest.raises(WaCborEncodingError):
+            dump_to_cbor_bytes(cryptainer)
+        assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"abc"
+    with pytest.raises(ValueError, match="Unknown cryptainer file format"):
+        encrypt_payload_into_cryptainer(
+            b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, cryptainer_file_format="flightbox"
+        )

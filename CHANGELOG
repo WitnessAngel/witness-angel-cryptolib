@@ -555,6 +555,32 @@ Development
   `overwrite`, and turns a target file appearing after its early check into its usage error. In the Authenticator,
   witness-angel-components (Revelation Station) and the recorder, no call of these writers relies on overwriting
   (the flightbox recorder of the Authenticator picks a free name, and its pipeline subclass overrides the final dump)
+* **BREAKING**: encryption limits the nesting and the key ciphertexts of cryptoconfs (OpenSpec change
+  `limit-cryptoconf-nesting-and-size`, CPY-7), so that an untrusted cryptoconf can't make an encryption arbitrarily
+  long or large: a cryptoconf whose key cipher layers nest more than 8 levels (`DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH`;
+  the list of a payload layer is at level 1, the list of a symmetric key layer or of a shard one level deeper, as in
+  the C, Rust, Go and MicroPython encryptors), or whose key ciphertexts would exceed 4 MiB in total
+  (`DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE`; estimated from the cryptoconf, the metadata and the key ciphertext format
+  for RSA keys of 4096 bits, then checked again on the built key ciphertexts, for larger RSA keys) is refused with a
+  `SchemaValidationError` before any random draw, key generation, trustee call or output, even if already validated;
+  e.g. 3 chained `RSA_OAEP` layers with 1 KB of metadata exceed the bound with Extended JSON key ciphertexts, not with
+  WA-CBOR ones. `CryptainerEncryptor`, `CryptainerEncryptionPipeline`, `encrypt_payload_into_cryptainer()`,
+  `encrypt_payload_and_stream_cryptainer_to_filesystem()` and `CryptainerStorage` take new
+  `max_key_cipher_nesting_depth` and `max_total_key_ciphertext_size` arguments (a positive integer replaces the
+  limit, `None` disables it as in 0.11, other values raise `ValueError`); `CryptainerStorage` checks them in the
+  caller's thread, background encryptions included, checks its `default_cryptoconf` against the nesting cap and its
+  file format at construction, and passes them to a custom `cryptainer_encryption_stream_class` only when they
+  differ from the defaults; the `encrypt` command has `--max-key-cipher-nesting-depth` and
+  `--max-total-key-ciphertext-size` options, and `cryptoconf validate` has `--max-key-cipher-nesting-depth`, refuses
+  deeper cryptoconfs, logs the size estimates of both key ciphertext formats without metadata, and warns for those
+  above the default bound. Decryption and the reading of cryptainers are not limited. New functions
+  `get_key_cipher_nesting_depth()`, `check_cryptoconf_key_cipher_nesting_depth()`,
+  `estimate_total_key_ciphertext_size()`, `get_total_key_ciphertext_size()` and `check_cryptoconf_encryption_limits()`
+* `encrypt_payload_into_cryptainer()` takes a `cryptainer_file_format` argument ("json" or "cbor", `None` by default):
+  a caller who will dump the cryptainer to a `.crypt.cbor` or `.flightbox` file passes "cbor", so that a cryptoconf
+  nested too deeply for WA-CBOR is refused before any random draw instead of at the dump; the `encrypt` command
+  reports an invalid cryptoconf, or one exceeding a limit, as a usage error naming the cryptoconf file (exit code 2),
+  instead of a traceback
 
 
 

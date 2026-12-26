@@ -248,3 +248,40 @@ This change touches the same signatures as `refuse-cryptainer-overwrite` (`overw
 forwards its own argument to custom stream classes only when it differs from the default. They can land in any
 order. The pipeline's target check of `refuse-cryptainer-overwrite` stays the first step of its constructor. The limits
 of this change run next, inside `CryptainerEncryptor`. Both run before any random draw and any file creation.
+
+## Implementation notes
+
+- Early stop of the estimate (D5, D7): the running total is compared with the limit before each layer is walked,
+  not after each addition. The work beyond the limit stays bounded (one layer), and a walk whose last layer only
+  crosses the limit gives its exact total, so that the message names the estimate, as in the D7 example (4655963
+  bytes for 3 chained `RSA_OAEP` layers with 1 KB of metadata). When the walk stops early, the message says "more
+  than 4194304 bytes", the limit, since the partial total is only a lower bound. `estimate_total_key_ciphertext_size()`
+  then returns this partial total, above the limit.
+- `CryptainerEncryptionPipeline` refuses invalid limit values with `ValueError` before its target check, like its
+  other invalid arguments (see the implementation notes of `refuse-cryptainer-overwrite`); the limits themselves are
+  checked inside `CryptainerEncryptor`, after the target check, as planned in the migration plan.
+- `CryptainerStorage._resolve_cryptoconf()` now takes the call's metadata and runs
+  `check_cryptoconf_encryption_limits()` in the caller's thread. If the metadata is invalid, it skips the size
+  estimate there, and leaves the metadata error to the encryption, as before (raised by `encrypt_file()` and
+  `create_cryptainer_encryption_stream()`, logged by background encryptions), instead of failing in the estimate.
+- The overridable hooks `_encrypt_payload_into_cryptainer()` and `_encrypt_payload_and_stream_cryptainer_to_filesystem()`
+  keep their signatures and read the limits from the storage, so that overrides in applications keep working.
+  `_encrypt_payload_into_cryptainer()` also passes the storage's `cryptainer_file_format` (D3).
+- At construction, `CryptainerStorage` checks its `default_cryptoconf` against the nesting cap and the file format
+  fit only, its size estimate depending on the metadata of each call. The `dd13f19` test giving a too deep default
+  cryptoconf to a WA-CBOR storage now expects the refusal at construction, instead of at `encrypt_file()`.
+- `COMPLEX_SHAMIR_CRYPTOCONF` of `tests/test_wacryptolib_cryptainer.py` reaches level 4, not 3 (the corpus does reach
+  at most 3); it is far below the cap. The check that the corpus cryptoconfs reach at most level 3 is in
+  `tests/test_compatibility_fixtures.py`, with the test of task 3.5, which already loads the corpus.
+- The estimate tests serve RSA public keys built from a fixed modulus of 2048, 4096 or 8192 bits (not a product of
+  primes, encryption only), instead of generating keypairs: their ciphertexts have the sizes of real keys of these
+  sizes, and generating an 8192-bit keypair would take minutes on the fallback backend.
+- In `encrypt` without `--cryptoconf`, usage errors name the cryptoconf `<example cryptoconf>`. `cryptoconf validate`
+  bounds its estimates by the default bound too, and reports a format above it as "would exceed the default bound".
+- The argument checkers `check_max_key_cipher_nesting_depth()` and `check_max_total_key_ciphertext_size()` stay in
+  `_limits.py`, not exported.
+- `test_cli_encrypt_validates_cryptoconf_once` of `tests/test_wacryptolib_validation_tokens.py` expected an invalid
+  cryptoconf to end `encrypt` with a raw `SchemaValidationError`; it now expects the usage error of D9 (exit code 2).
+- The limit checks take below 0.1 ms per encryption for the cryptoconfs of `tests/test_wacryptolib_cryptainer.py`
+  (`COMPLEX_SHAMIR_CRYPTOCONF` included), against more than a second for one encryption with key generation, so the
+  sensor and storage tests are not slowed by them.

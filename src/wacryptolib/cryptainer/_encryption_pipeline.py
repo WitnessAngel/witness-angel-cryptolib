@@ -16,6 +16,8 @@ from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_form
     _ensure_cryptainer_targets_not_existing
 from wacryptolib.cryptainer._flightbox_file import DEFAULT_SYNC_INTERVAL, _PeriodicCommitClock, \
     _check_sync_interval, _commit_to_storage_device, _rename_without_replacing
+from wacryptolib.cryptainer._limits import DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, \
+    DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE, check_max_key_cipher_nesting_depth, check_max_total_key_ciphertext_size
 from wacryptolib.exceptions import EncryptionError
 from wacryptolib.keystore import KeystorePoolBase
 from wacryptolib.utilities import dump_to_document_bytes
@@ -93,6 +95,14 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         into the key ciphertexts, independent of the format of the cryptainer file
     :param sync_interval: minimum count of seconds between two commits of the ciphertext file to the storage device
         while recording (10 by default), or None to only commit it at finalization
+    :param max_key_cipher_nesting_depth: maximum key cipher nesting depth of the cryptoconf (8 by default, see
+        `get_key_cipher_nesting_depth()`), or None for no limit
+    :param max_total_key_ciphertext_size: maximum total size, in bytes, of the key ciphertexts of the cryptainer (4 MiB
+        by default, see `estimate_total_key_ciphertext_size()`), or None for no limit
+
+    These limits are checked before any random draw and before any file is created, a cryptoconf exceeding them
+    being refused with a SchemaValidationError; the actual size of the key ciphertexts is checked again once they
+    are built, still before any file is created, for RSA keys larger than those assumed by the estimate.
     """
 
     _output_data_stream = None  # So that __del__() works even when __init__() failed early
@@ -113,10 +123,15 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
         sync_interval: Optional[float] = DEFAULT_SYNC_INTERVAL,
         overwrite: bool = False,
+        max_key_cipher_nesting_depth: Optional[int] = DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+        max_total_key_ciphertext_size: Optional[int] = DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
     ):
         if key_ciphertext_format not in KEY_CIPHERTEXT_FORMATS:  # Before the payload file gets created
             raise ValueError("Unknown key ciphertext format %r" % (key_ciphertext_format,))
         self._sync_interval = _check_sync_interval(sync_interval)
+        # Invalid limit arguments are refused before the targets are checked, like the other invalid arguments
+        check_max_key_cipher_nesting_depth(max_key_cipher_nesting_depth)
+        check_max_total_key_ciphertext_size(max_total_key_ciphertext_size)
         if cryptainer_filepath.name.endswith(CRYPTAINER_TEMP_SUFFIX):
             # Else its payload file would be the one of the cryptainer named without this suffix
             raise ValueError(
@@ -145,6 +160,8 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
             cryptainer_file_format=get_cryptainer_document_format(
                 _get_written_cryptainer_file_format(cryptainer_filepath)
             ),
+            max_key_cipher_nesting_depth=max_key_cipher_nesting_depth,
+            max_total_key_ciphertext_size=max_total_key_ciphertext_size,
         )
 
         (

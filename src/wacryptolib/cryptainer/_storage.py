@@ -17,7 +17,10 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     encrypt_payload_and_stream_cryptainer_to_filesystem, encrypt_payload_into_cryptainer, dump_cryptainer_to_filesystem, \
     is_cryptainer_cryptoconf_streamable, CryptainerEncryptionPipeline, _get_offloaded_file_path, split_cryptainer_suffix,     get_cryptainer_suffix, \
     KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
-    OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format
+    OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format, \
+    check_cryptainer_metadata_sanity, check_cryptoconf_encryption_limits, check_cryptoconf_key_cipher_nesting_depth, \
+    DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE
+from wacryptolib.cryptainer._limits import check_max_key_cipher_nesting_depth, check_max_total_key_ciphertext_size
 from wacryptolib.cryptainer._filesystem import _is_flightbox_filename, _has_finished_sibling_cryptainer, \
     _ensure_cryptainer_targets_not_existing
 from wacryptolib.exceptions import FlightboxFileError, AmbiguousCryptainerNameError
@@ -305,6 +308,15 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
     :param key_ciphertext_format: document format ("json" or "cbor") of the structures serialized then encrypted
         into the key ciphertexts of written cryptainers; defaults to the document format of the cryptainer file
         format (WA-CBOR for flightbox files)
+    :param max_key_cipher_nesting_depth: maximum key cipher nesting depth of the cryptoconfs used (8 by default, see
+        `get_key_cipher_nesting_depth()`), or None for no limit
+    :param max_total_key_ciphertext_size: maximum total size, in bytes, of the key ciphertexts of each written
+        cryptainer (4 MiB by default, see `estimate_total_key_ciphertext_size()`), or None for no limit
+
+    The default cryptoconf is checked at construction against the nesting limit and the nesting allowed by the
+    cryptainer file format. Each encryption checks its cryptoconf (and the estimated size of its key ciphertexts,
+    with its metadata) against the limits in the caller's thread, before any random draw, background encryptions
+    included, a cryptoconf exceeding them being refused with a SchemaValidationError.
     """
 
     def __init__(
@@ -319,6 +331,8 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         offload_payload_ciphertext=True,
         cryptainer_file_format: str = DocumentFormat.JSON,
         key_ciphertext_format: Optional[str] = None,
+        max_key_cipher_nesting_depth: Optional[int] = DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+        max_total_key_ciphertext_size: Optional[int] = DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
     ):
         super().__init__(cryptainer_dir=cryptainer_dir, keystore_pool=keystore_pool)
         self._cryptainer_suffix = get_cryptainer_suffix(cryptainer_file_format)  # Raises if unknown format
@@ -329,11 +343,18 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         if key_ciphertext_format not in KEY_CIPHERTEXT_FORMATS:
             raise ValueError("Unknown key ciphertext format %r" % (key_ciphertext_format,))
         self._key_ciphertext_format = key_ciphertext_format
+        self._max_key_cipher_nesting_depth = check_max_key_cipher_nesting_depth(max_key_cipher_nesting_depth)
+        self._max_total_key_ciphertext_size = check_max_total_key_ciphertext_size(max_total_key_ciphertext_size)
         assert max_cryptainer_quota is None or max_cryptainer_quota >= 0, max_cryptainer_quota
         assert max_cryptainer_count is None or max_cryptainer_count >= 0, max_cryptainer_count
         assert max_cryptainer_age is None or max_cryptainer_age >= timedelta(seconds=0), max_cryptainer_age
         # Falsy values mean "no default cryptoconf" for _resolve_cryptoconf(), so they are not validated
         self._default_cryptoconf = ensure_validated_cryptoconf(default_cryptoconf) if default_cryptoconf else None
+        if self._default_cryptoconf:  # Its size estimate depends on the metadata of each encryption
+            check_cryptoconf_key_cipher_nesting_depth(self._default_cryptoconf, self._max_key_cipher_nesting_depth)
+            check_cryptoconf_fits_cryptainer_file_format(
+                self._default_cryptoconf, get_cryptainer_document_format(self._cryptainer_file_format)
+            )
         self._max_cryptainer_quota = max_cryptainer_quota
         self._max_cryptainer_count = max_cryptainer_count
         self._max_cryptainer_age = max_cryptainer_age
@@ -470,6 +491,8 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             keystore_pool=self._keystore_pool,
             key_ciphertext_format=self._key_ciphertext_format,
             overwrite=overwrite,
+            max_key_cipher_nesting_depth=self._max_key_cipher_nesting_depth,
+            max_total_key_ciphertext_size=self._max_total_key_ciphertext_size,
         )
 
     def _encrypt_payload_into_cryptainer(self, payload, cryptainer_metadata, cryptoconf):
@@ -480,6 +503,9 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             cryptainer_metadata=cryptainer_metadata,
             keystore_pool=self._keystore_pool,
             key_ciphertext_format=self._key_ciphertext_format,
+            cryptainer_file_format=get_cryptainer_document_format(self._cryptainer_file_format),
+            max_key_cipher_nesting_depth=self._max_key_cipher_nesting_depth,
+            max_total_key_ciphertext_size=self._max_total_key_ciphertext_size,
         )
 
     def _get_new_cryptainer_filepath(self, filename_base) -> Path:
@@ -614,14 +640,25 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             cryptoconf
         )
 
-    def _resolve_cryptoconf(self, cryptoconf):
+    def _resolve_cryptoconf(self, cryptoconf, cryptainer_metadata):
         cryptoconf = cryptoconf or self._default_cryptoconf
         if not cryptoconf:
             raise RuntimeError("Either default or file-specific cryptoconf must be provided to CryptainerStorage")
         cryptoconf = ensure_validated_cryptoconf(cryptoconf)  # No-op for the default cryptoconf
+        # The size estimate needs valid metadata; invalid metadata is left to the encryption to refuse, as before
+        try:
+            check_cryptainer_metadata_sanity(cryptainer_metadata)
+            is_metadata_valid = True
+        except Exception:
+            is_metadata_valid = False
         # In the caller's thread, and before any random draw, even for background encryptions
-        check_cryptoconf_fits_cryptainer_file_format(
-            cryptoconf, get_cryptainer_document_format(self._cryptainer_file_format)
+        check_cryptoconf_encryption_limits(
+            cryptoconf,
+            key_ciphertext_format=self._key_ciphertext_format,
+            cryptainer_metadata=cryptainer_metadata if is_metadata_valid else None,
+            cryptainer_file_format=get_cryptainer_document_format(self._cryptainer_file_format),
+            max_key_cipher_nesting_depth=self._max_key_cipher_nesting_depth,
+            max_total_key_ciphertext_size=self._max_total_key_ciphertext_size if is_metadata_valid else None,
         )
         return cryptoconf
 
@@ -665,7 +702,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         cryptainer_encryption_stream_extra_kwargs = cryptainer_encryption_stream_extra_kwargs or {}
 
         logger.debug("Building cryptainer stream %r", filename_base)
-        cryptoconf = self._resolve_cryptoconf(cryptoconf)
+        cryptoconf = self._resolve_cryptoconf(cryptoconf, cryptainer_metadata)
         self._cleanup_before_new_record_encryption()
         cryptainer_filepath = self._get_new_cryptainer_filepath(filename_base)
 
@@ -677,6 +714,14 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
             )
         if overwrite:  # Likewise, custom stream classes written before this parameter keep working by default
             cryptainer_encryption_stream_extra_kwargs = dict(cryptainer_encryption_stream_extra_kwargs, overwrite=True)
+        for limit_name, limit, default_limit in [
+            ("max_key_cipher_nesting_depth", self._max_key_cipher_nesting_depth, DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH),
+            ("max_total_key_ciphertext_size", self._max_total_key_ciphertext_size, DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE),
+        ]:  # Likewise, custom stream classes get the limits of this storage only when they aren't the defaults
+            if limit != default_limit:
+                cryptainer_encryption_stream_extra_kwargs = dict(
+                    cryptainer_encryption_stream_extra_kwargs, **{limit_name: limit}
+                )
 
         cryptainer_encryption_stream = cryptainer_encryption_stream_class(
             cryptainer_filepath,
@@ -718,7 +763,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         assert is_file_basename(filename_base), filename_base
         logger.info("Enqueuing file %r for encryption and storage", filename_base)
 
-        cryptoconf = self._resolve_cryptoconf(cryptoconf)
+        cryptoconf = self._resolve_cryptoconf(cryptoconf, cryptainer_metadata)
         self._cleanup_before_new_record_encryption()
 
         future = self._thread_pool_executor.submit(
@@ -744,7 +789,7 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
 
         Returns the cryptainer basename."""
         assert is_file_basename(filename_base), filename_base
-        cryptoconf = self._resolve_cryptoconf(cryptoconf)
+        cryptoconf = self._resolve_cryptoconf(cryptoconf, cryptainer_metadata)
         return self._do_encrypt_payload_and_dump_cryptainer(
             filename_base=filename_base,
             payload=payload,

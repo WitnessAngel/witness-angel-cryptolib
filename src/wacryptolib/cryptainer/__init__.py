@@ -33,6 +33,11 @@ from ._validation import (_validate_data_tree, check_cryptoconf_sanity, check_cr
                           ensure_validated_cryptoconf, ensure_validated_cryptainer, check_key_cipherdict_sanity,
                           check_cryptainer_metadata_sanity, check_cryptoconf_fits_cryptainer_file_format)
 
+from ._limits import (DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
+                      get_key_cipher_nesting_depth, check_cryptoconf_key_cipher_nesting_depth,
+                      estimate_total_key_ciphertext_size, get_total_key_ciphertext_size,
+                      check_cryptoconf_encryption_limits)
+
 from ._signing import _do_get_message_signature, _inject_payload_digests_and_signatures
 
 from ._flightbox_file import FLIGHTBOX_FILE_LABEL, MAX_FLIGHTBOX_DOCUMENT_SIZE, FLIGHTBOX_FINDING_CRITICITIES,     FlightboxFileFinding, FlightboxFileContent, read_flightbox_file, write_flightbox_file, build_flightbox_head,     FlightboxFileStreamWriter, dump_flightbox_document, encode_flightbox_chunk_header, is_flightbox_file_content, \

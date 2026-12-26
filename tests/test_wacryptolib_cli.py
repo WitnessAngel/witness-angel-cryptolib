@@ -3456,3 +3456,108 @@ def test_cli_cryptainer_commands_with_ambiguous_names(tmp_path):
             assert "several ones in another Unicode normalization form" in result.stderr, (command, result.stderr)
             assert repr(nfd_name) in result.stderr and repr(nfc_name) in result.stderr
         assert _list_filenames(cryptainer_storage) == filenames
+
+
+# --- Encryption limits (limit-cryptoconf-nesting-and-size) ---
+
+
+def test_cli_cryptoconf_validate_applies_nesting_cap_and_warns_about_size(tmp_path):
+    from test_wacryptolib_cryptainer import _get_alternating_nested_cryptoconf
+
+    runner = _get_cli_runner()
+    deep_cryptoconf_file = tmp_path / "deep_cryptoconf.json"
+    dump_to_json_file(deep_cryptoconf_file, _get_alternating_nested_cryptoconf(9))
+
+    result = runner.invoke(cli, ["cryptoconf", "validate", str(deep_cryptoconf_file)], catch_exceptions=False)
+    assert result.exit_code == 2, result.stderr
+    assert "deep_cryptoconf.json' is invalid" in result.stderr
+    assert "nesting depth 9 exceeds the limit of 8" in result.stderr
+    assert "Traceback" not in result.stderr
+
+    for max_depth, expected_exit_code in [("9", 0), ("12", 0), ("8", 2), ("0", 2), ("abc", 2)]:
+        result = runner.invoke(
+            cli,
+            ["cryptoconf", "validate", "--max-key-cipher-nesting-depth", max_depth, str(deep_cryptoconf_file)],
+            catch_exceptions=False,
+        )
+        assert result.exit_code == expected_exit_code, (max_depth, result.stderr)
+        assert "Traceback" not in result.stderr
+
+    # Size estimates are logged, and a warning names the key ciphertext format exceeding the default bound
+    rsa_layer = dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)
+    for chain_length, is_json_above_bound in [(1, False), (4, True)]:
+        cryptoconf_file = tmp_path / ("rsa_chain_%d.json" % chain_length)
+        dump_to_json_file(
+            cryptoconf_file,
+            dict(
+                payload_cipher_layers=[
+                    dict(
+                        payload_cipher_algo="AES_CBC",
+                        key_cipher_layers=[rsa_layer] * chain_length,
+                        payload_ciphertext_signatures=[],
+                    )
+                ]
+            ),
+        )
+        result = runner.invoke(cli, ["-v", "DEBUG", "cryptoconf", "validate", str(cryptoconf_file)], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert "is valid" in result.stderr
+        assert "estimated without metadata" in result.stderr and "WA-CBOR key ciphertexts (cbor), estimated" in result.stderr
+        json_warning = "with Extended JSON key ciphertexts (json), its key ciphertexts would exceed the default bound"
+        assert (json_warning in result.stderr) == is_json_above_bound
+        assert "with WA-CBOR key ciphertexts (cbor), its key ciphertexts would exceed" not in result.stderr
+    assert "total key ciphertext size of 4403 bytes with Extended JSON key ciphertexts" in runner.invoke(
+        cli, ["-v", "DEBUG", "cryptoconf", "validate", str(tmp_path / "rsa_chain_1.json")]
+    ).stderr
+
+
+def test_cli_encrypt_applies_encryption_limits(tmp_path):
+    from test_wacryptolib_cryptainer import _get_alternating_nested_cryptoconf
+
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    deep_cryptoconf_file = tmp_path / "deep_cryptoconf.json"
+    dump_to_json_file(deep_cryptoconf_file, _get_alternating_nested_cryptoconf(9, leaf_algo="ECIES_X25519"))
+    invalid_cryptoconf_file = tmp_path / "invalid_cryptoconf.json"
+    dump_to_json_file(invalid_cryptoconf_file, {})
+
+    with runner.isolated_filesystem():
+        pathlib.Path("report.txt").write_bytes(b"content")
+
+        def _encrypt(*extra_args):
+            return runner.invoke(cli, base_args + ["encrypt", "report.txt", "-o", "report"] + list(extra_args))
+
+        for extra_args, expected_messages in [
+            (
+                ["-c", str(deep_cryptoconf_file)],
+                ["deep_cryptoconf.json' is invalid", "depth 9 exceeds the limit of 8 (max_key_cipher_nesting_depth)"],
+            ),
+            (
+                ["-c", str(deep_cryptoconf_file), "--format", "flightbox"],
+                ["deep_cryptoconf.json' is invalid", "depth 9 exceeds the limit of 8"],
+            ),
+            (["-c", str(invalid_cryptoconf_file)], ["invalid_cryptoconf.json' is invalid", "payload_cipher_layers"]),
+            (
+                ["--max-total-key-ciphertext-size", "1000"],  # Default cryptoconf
+                ["<example cryptoconf>' is invalid", "above the limit of 1000 (max_total_key_ciphertext_size)"],
+            ),
+            (["--max-key-cipher-nesting-depth", "0"], ["Invalid value for '--max-key-cipher-nesting-depth'"]),
+            (["--max-total-key-ciphertext-size", "-5"], ["Invalid value for '--max-total-key-ciphertext-size'"]),
+        ]:
+            result = _encrypt(*extra_args)
+            assert result.exit_code == 2, (extra_args, result.stderr)
+            for expected_message in expected_messages:
+                assert expected_message in result.stderr, (extra_args, result.stderr)
+            assert "Traceback" not in result.stderr
+            assert not any(cryptainer_storage.iterdir())
+
+        # Raised limits
+        result = _encrypt("-c", str(deep_cryptoconf_file), "--max-key-cipher-nesting-depth", "9")
+        assert result.exit_code == 0, result.stderr
+        assert sorted(path.name for path in cryptainer_storage.iterdir()) == [
+            "report.crypt.json",
+            "report.crypt.json.payload",
+        ]
+        result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "report.crypt.json", "-o", "decrypted.txt"])
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("decrypted.txt").read_bytes() == b"content"

@@ -32,6 +32,10 @@ from wacryptolib.cryptainer import (
     check_cryptoconf_sanity,
     ensure_validated_cryptoconf,
     check_cryptainer_sanity,
+    check_cryptoconf_key_cipher_nesting_depth,
+    estimate_total_key_ciphertext_size,
+    DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+    DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
     get_cryptoconf_summary,
     CryptainerStorage,
     CRYPTAINER_TRUSTEE_TYPES,
@@ -571,12 +575,41 @@ def delete_authenticator(ctx, authenticator_dir):
     " inside the cryptainer, independently of its file format  [default: the value of --format, and cbor for"
     " flightbox files]",
 )
+@click.option(
+    "--max-key-cipher-nesting-depth",
+    type=click.IntRange(min=1),
+    default=DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+    show_default=True,
+    help="Maximum nesting depth of the key cipher layers of the cryptoconf (symmetric key layers and shared secrets"
+    " each add a level)",
+)
+@click.option(
+    "--max-total-key-ciphertext-size",
+    type=click.IntRange(min=1),
+    default=DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
+    show_default=True,
+    help="Maximum total size, in bytes, of the key ciphertexts of the cryptainer",
+)
 @FORCE_OPTION
 @click.pass_context
-def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, key_ciphertext_format, force):
+def encrypt(
+    ctx,
+    input_file,
+    output_basename,
+    cryptoconf,
+    bundle,
+    file_format,
+    key_ciphertext_format,
+    max_key_cipher_nesting_depth,
+    max_total_key_ciphertext_size,
+    force,
+):
     """Turn a media file into a secure container
 
     Existing cryptainer files are not overwritten, unless --force is used.
+
+    A cryptoconf exceeding the encryption limits (nesting depth of its key cipher layers, total size of the key
+    ciphertexts it would give) is refused before any file is written.
     """
     file_format = file_format.lower()
     key_ciphertext_format = (
@@ -588,11 +621,16 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
 
     if not cryptoconf:
         logger.warning("No cryptoconf provided, defaulting to simple and INSECURE example cryptoconf")
+        cryptoconf_file_name = "<example cryptoconf>"
         cryptoconf = SIMPLE_EXAMPLE_CRYPTOCONF
     else:
+        cryptoconf_file_name = _get_click_file_name(cryptoconf) or "-"
         cryptoconf = _load_document_from_click_file(cryptoconf)
 
-    cryptoconf = ensure_validated_cryptoconf(cryptoconf)
+    try:
+        cryptoconf = ensure_validated_cryptoconf(cryptoconf)
+    except SchemaValidationError as exc:
+        raise click.UsageError("Cryptoconf file '%s' is invalid: %s" % (cryptoconf_file_name, exc))
 
     keystore_pool = _get_keystore_pool(ctx)
 
@@ -635,6 +673,8 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
         offload_payload_ciphertext=offload_payload_ciphertext,
         cryptainer_file_format=file_format,
         key_ciphertext_format=key_ciphertext_format,
+        max_key_cipher_nesting_depth=max_key_cipher_nesting_depth,
+        max_total_key_ciphertext_size=max_total_key_ciphertext_size,
     )
 
     with click.open_file(input_file, mode="rb") as payload_handle:  # Also handles "-" for STDIN
@@ -648,6 +688,8 @@ def encrypt(ctx, input_file, output_basename, cryptoconf, bundle, file_format, k
             )
         except FileExistsError as exc:  # A target file appeared since the early check, e.g. from a concurrent run
             raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
+        except SchemaValidationError as exc:  # E.g. an encryption limit, checked before any file is written
+            raise click.UsageError("Cryptoconf file '%s' is invalid: %s" % (cryptoconf_file_name, exc))
         assert not payload_handle.closed, payload_handle  # We do not automatically alter the file handle
 
     if bundle and not is_flightbox_file and os.path.lexists(offloaded_payload_filepath):
@@ -875,19 +917,57 @@ def cryptoconf_add_key_shared_secret_shard(
 
 @cryptoconf_group.command("validate")
 @click.argument("cryptoconf_file", type=click.File("rb"))
+@click.option(
+    "--max-key-cipher-nesting-depth",
+    type=click.IntRange(min=1),
+    default=DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+    show_default=True,
+    help="Maximum nesting depth of the key cipher layers (symmetric key layers and shared secrets each add a level)",
+)
 @click.pass_context
-def validate_cryptoconf(ctx, cryptoconf_file):
+def validate_cryptoconf(ctx, cryptoconf_file, max_key_cipher_nesting_depth):
     """Ensure that a cryptoconf structure is valid
 
-    The cryptoconf file (or '-' for STDIN) may be in Extended JSON or WA-CBOR.
+    The cryptoconf file (or '-' for STDIN) may be in Extended JSON or WA-CBOR. Its key cipher layers must not be
+    nested deeper than the maximum depth, which encryption enforces too.
+
+    The total size of the key ciphertexts that it would give, without metadata, is also estimated, with a warning
+    for each key ciphertext format where it would exceed the default bound of encryption.
     """
     cryptoconf = _load_document_from_click_file(cryptoconf_file)
     cryptoconf_file_name = _get_click_file_name(cryptoconf_file) or "-"
     try:
         check_cryptoconf_sanity(cryptoconf)
+        check_cryptoconf_key_cipher_nesting_depth(cryptoconf, max_key_cipher_nesting_depth)
         logger.info("Cryptoconf file '%s' is valid" % cryptoconf_file_name)
     except ValidationError as exc:
         raise click.UsageError("Cryptoconf file '%s' is invalid: %r" % (cryptoconf_file_name, exc))
+    # The key ciphertext format and the metadata are only chosen at encryption, so this doesn't affect the exit code
+    for key_ciphertext_format, format_label in [
+        (DocumentFormat.JSON, "Extended JSON"),
+        (DocumentFormat.CBOR, "WA-CBOR"),
+    ]:
+        estimate = estimate_total_key_ciphertext_size(
+            cryptoconf, key_ciphertext_format=key_ciphertext_format, limit=DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE
+        )
+        if estimate > DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE:  # The estimate then stopped early
+            logger.warning(
+                "Cryptoconf file '%s': with %s key ciphertexts (%s), its key ciphertexts would exceed the default "
+                "bound of %d bytes of encryption (estimated without metadata, for RSA keys of 4096 bits)",
+                cryptoconf_file_name,
+                format_label,
+                key_ciphertext_format,
+                DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
+            )
+        else:
+            logger.info(
+                "Cryptoconf file '%s': total key ciphertext size of %d bytes with %s key ciphertexts (%s), "
+                "estimated without metadata, for RSA keys of 4096 bits",
+                cryptoconf_file_name,
+                estimate,
+                format_label,
+                key_ciphertext_format,
+            )
     authenticity_warning = _get_cryptoconf_authenticity_warning(cryptoconf)
     if authenticity_warning:
         logger.warning("Cryptoconf file '%s': %s", cryptoconf_file_name, authenticity_warning)

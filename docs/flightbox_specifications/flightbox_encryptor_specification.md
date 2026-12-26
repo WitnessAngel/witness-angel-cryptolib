@@ -604,7 +604,8 @@ trustee := {"trustee_type": "local_keyfactory"}
 ```
 
 The structure is recursive: shards and symmetric layers contain their own key cipher layers,
-which may again be shared secrets or symmetric layers, without depth limit in wacryptolib.
+which may again be shared secrets or symmetric layers; the grammar sets no depth limit, and encryptors
+cap the nesting as described in §5.2 ("Nesting depth").
 
 Algorithm names are case-sensitive uppercase strings in the cryptoconf.
 
@@ -658,21 +659,39 @@ random draws (no partial output being written, §7.3):
 
 A failure on such a key aborts the encryption without output, like any validation error.
 
-**Nesting depth.** wacryptolib has no limit of its own on the nesting of key cipher layers, only the one
-of the cryptainer file format: WA-CBOR documents, hence WA-CBOR and flightbox cryptainer files, nest maps
-and arrays at most 64 levels deep, which allows 30 key cipher nesting levels (15 when each level but the
-last is a shared secret); its streaming pipeline and `CryptainerStorage` refuse deeper cryptoconfs for such
-files before any random draw (`check_cryptoconf_fits_cryptainer_file_format()`), while Extended JSON files
-have no limit. An encryptor MAY
-cap it, to bound recursion or stack use, and MUST then reject deeper cryptoconfs at validation time, with a
-dedicated error (§5.5), never fail half-way. The depth unit is the **key cipher nesting level**: the
-`key_cipher_layers` list of a payload layer is at level 1, and the list inside a symmetric key layer or a
-shard is one level deeper than the list holding that layer. A cap SHOULD be at least 8 (the default
-of the C and Rust implementations, which both accept caps from 1 to 64): an encryptor with a lower cap
-remains conformant, but refuses cryptoconfs which other encryptors accept, so that its cap SHOULD be
-documented. The cryptoconfs of the compatibility corpus reach level 3. Such a cap only
+**Nesting depth.** An encryptor MAY cap the nesting of key cipher layers, to bound recursion or stack use,
+and MUST then reject deeper cryptoconfs at validation time, with a dedicated error (§5.5), never fail
+half-way. The depth unit is the **key cipher nesting level**: the `key_cipher_layers` list of a payload
+layer is at level 1, and the list inside a symmetric key layer or a shard is one level deeper than the list
+holding that layer; asymmetric layers, and layers chained in one list, add no level. A cap SHOULD be at
+least 8 (the default of the C, Rust and Go implementations, which accept caps from 1 to 64): an encryptor
+with a lower cap remains conformant, but refuses cryptoconfs which other encryptors accept, so that its cap
+SHOULD be documented. The cryptoconfs of the compatibility corpus reach level 3. Such a cap only
 restricts what an encryptor accepts to produce: decryptors and other readers of cryptainers MUST accept
 any nesting depth, within the item nesting limit of their document format (§5.4).
+
+wacryptolib caps the nesting at 8 levels by default, counted as above, with the
+`max_key_cipher_nesting_depth` argument of its encryption functions, `CryptainerEncryptionPipeline` and
+`CryptainerStorage` (a larger value raises the cap, `None` disables it), and refuses deeper cryptoconfs
+with a `SchemaValidationError` before any random draw, also when they were already validated. It also
+checks the bound of the cryptainer file format, which matters for a raised or disabled cap: WA-CBOR
+documents, hence WA-CBOR and flightbox cryptainer files, nest maps and arrays at most 64 levels deep, which
+allows 30 key cipher nesting levels (15 when each level but the last is a shared secret); its streaming
+pipeline, `CryptainerStorage`, and `encrypt_payload_into_cryptainer()` given a `cryptainer_file_format`
+refuse deeper cryptoconfs for such files before any random draw
+(`check_cryptoconf_fits_cryptainer_file_format()`), while Extended JSON files have no such bound.
+
+**Key ciphertext size.** Each asymmetric layer encrypts a copy of the metadata with the key (§6.5), each
+chained `RSA_OAEP` layer multiplies the size of its input by about 8.5 (512-byte chunks per 60-byte chunk
+with RSA-4096 keys), and each shard of a shared secret gets its own chain: the key ciphertexts of a small
+cryptoconf can thus take gigabytes and hours of work. An encryptor accepting untrusted cryptoconfs SHOULD
+bound the total size of the key ciphertexts of a cryptainer (the `key_ciphertext` fields of its payload
+layers and symmetric key layers) before any random draw, from the cryptoconf, the metadata and the key
+ciphertext format. wacryptolib bounds it at 4 MiB by default, with the `max_total_key_ciphertext_size`
+argument (`None` disables it): it estimates the total before any random draw, for RSA keys of 4096 bits
+(which makes the estimate exact for such keys, `estimate_total_key_ciphertext_size()`), and checks the
+actual total again once the key ciphertexts are built and before any output, for larger RSA keys, both
+with a `SchemaValidationError`. Readers MUST accept key ciphertexts of any size.
 
 ### 5.3 Trustee public key resolution
 
@@ -1545,6 +1564,7 @@ points where implementations have to decide:
 | Key ciphertext format `F` | §2 serializations; field written only for `"cbor"` | one or both of `J`, `C`; one `F` per cryptainer | `F` = file format | `F` = file format | `F` = file format |
 | Extended JSON bytes | decodable relaxed Extended JSON (§2) | any key order, any whitespace | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) |
 | Key cipher nesting | rejecting too deep cryptoconfs at validation | any cap, at least 8 recommended (§5.2) | 8 (compile-time option) | 8 (run-time limit) | 8 (run-time limit) |
+| Key ciphertext size | nothing | a bound on the total key ciphertext size, checked before any random draw (§5.2) | none, the device profile being provisioned by its owner | none, likewise | none, likewise |
 | Metadata | map or null, no keyword maps, WA-CBOR depth limit, Unicode scalar values only (§5.4) | refusing floats, datetimes, decimals, bignums | sub-profile types only | sub-profile types only | sub-profile types only, as native Go values |
 | Randomness | a CSPRNG for every draw (§3.1) | any draw order | §6.8 order, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook | §6.8 order with the draw sizes of C, through one platform hook |
 | UUID0 prefix | 80 random bits | zero prefix without a clock (§3.2) | zero prefix when the clock hook is absent or fails | zero prefix when the clock hook returns none | zero prefix when the clock hook reports no time |

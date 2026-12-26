@@ -11,7 +11,10 @@ from wacryptolib.cryptainer import CryptainerBase, SIGNATURE_POLICIES, PAYLOAD_C
     CRYPTAINER_STATES, CRYPTAINER_TRUSTEE_TYPES, SHARED_SECRET_ALGO_MARKER, get_trustee_proxy, get_trustee_id, \
     _inject_payload_digests_and_signatures, FlightboxUtilitiesBase, FlightBox, ensure_validated_cryptoconf, ValidatedCryptainer, \
     KEY_CIPHERTEXT_FORMAT_JSON, KEY_CIPHERTEXT_FORMATS, check_cryptainer_metadata_sanity, \
-    check_cryptoconf_fits_cryptainer_file_format, get_payload_ciphertext_signatures
+    get_payload_ciphertext_signatures, DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE, \
+    check_cryptoconf_encryption_limits
+from wacryptolib.cryptainer._limits import check_max_key_cipher_nesting_depth, check_max_total_key_ciphertext_size, \
+    check_total_key_ciphertext_size
 
 from wacryptolib.cipher import (
     check_asymmetric_encryption_key_sanity,
@@ -202,6 +205,11 @@ class CryptainerEncryptor(CryptainerBase):
         into the key ciphertexts of produced cryptainers
     :param cryptainer_file_format: document format ("json" or "cbor") of the files which will store the produced
         cryptainers, if known: cryptoconfs nested too deeply for that format are then refused upfront
+    :param max_key_cipher_nesting_depth: maximum level of the key cipher layer lists of cryptoconfs (see
+        `get_key_cipher_nesting_depth()`), or None for no limit; deeper cryptoconfs are refused upfront
+    :param max_total_key_ciphertext_size: maximum total size, in bytes, of the key ciphertexts of produced
+        cryptainers, or None for no limit; it is checked upfront on an estimate (see
+        `estimate_total_key_ciphertext_size()`), then on the actual key ciphertexts, before any output
     """
 
     def __init__(
@@ -209,6 +217,8 @@ class CryptainerEncryptor(CryptainerBase):
         signature_policy,
         key_ciphertext_format: str = KEY_CIPHERTEXT_FORMAT_JSON,
         cryptainer_file_format: Optional[str] = None,
+        max_key_cipher_nesting_depth: Optional[int] = DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH,
+        max_total_key_ciphertext_size: Optional[int] = DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -227,6 +237,8 @@ class CryptainerEncryptor(CryptainerBase):
         if cryptainer_file_format is not None and cryptainer_file_format not in DOCUMENT_FORMATS:
             raise ValueError("Unknown cryptainer file format %r" % (cryptainer_file_format,))
         self._cryptainer_file_format = cryptainer_file_format
+        self._max_key_cipher_nesting_depth = check_max_key_cipher_nesting_depth(max_key_cipher_nesting_depth)
+        self._max_total_key_ciphertext_size = check_max_total_key_ciphertext_size(max_total_key_ciphertext_size)
 
         self._flightbox_utilities = FlightboxUtilitiesImpl(logger=logger, keystore_pool=self._keystore_pool)
         self._flightbox = FlightBox(self._flightbox_utilities)
@@ -378,9 +390,17 @@ class CryptainerEncryptor(CryptainerBase):
         _check_key_algos_supported_by_crypto_backend(
             cryptoconf, include_signatures=self._signature_policy != SIGNATURE_POLICIES.SKIP_SIGNING
         )
-        if self._cryptainer_file_format is not None:  # Else a too deep cryptoconf only fails when dumping the result
-            check_cryptoconf_fits_cryptainer_file_format(cryptoconf, self._cryptainer_file_format)
         check_cryptainer_metadata_sanity(cryptainer_metadata)  # Before any random draw, key generation or output
+        # Checked at each encryption, even for an already validated cryptoconf, since they depend on its arguments;
+        # without a file format, a cryptoconf too deep for WA-CBOR only fails when dumping the result
+        check_cryptoconf_encryption_limits(
+            cryptoconf,
+            key_ciphertext_format=self._key_ciphertext_format,
+            cryptainer_metadata=cryptainer_metadata,
+            cryptainer_file_format=self._cryptainer_file_format,
+            max_key_cipher_nesting_depth=self._max_key_cipher_nesting_depth,
+            max_total_key_ciphertext_size=self._max_total_key_ciphertext_size,
+        )
         cryptainer_metadata = copy.deepcopy(cryptainer_metadata)  # The validated cryptainer must not alias caller data
 
         try:
@@ -392,6 +412,8 @@ class CryptainerEncryptor(CryptainerBase):
             )
         finally:
             self._flightbox_utilities.clear_prefetched_public_keys()  # Keys may change before the next cryptainer
+        # Catches RSA keys larger than those assumed by the estimate, before any output nor payload encryption
+        check_total_key_ciphertext_size(cryptainer, self._max_total_key_ciphertext_size)
         return cryptainer, secrets
 
     def add_authentication_data_to_cryptainer(self, cryptainer: dict, payload_integrity_tags: dict):

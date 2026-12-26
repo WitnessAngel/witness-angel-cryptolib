@@ -611,6 +611,22 @@ Development
   call, whether it succeeds or fails; a cryptainer of 3 payload layers, each a 2-of-2 shared secret under one
   passphrase-protected key, decrypted with 3 passphrases, now needs 3 key derivations instead of 18, and 4 key loads
   and 0.7 s instead of 24 and 4.0 s; failed unlocks are still reported once per key ciphertext, with the same message
+* **BREAKING** (unpublished flightbox trees): the C, Rust, Go and MicroPython flightbox encryptors, hence the
+  TypeScript, Java and Swift bindings, refuse RSA public keys whose exponent has more than 256 bits (`e < 2^256`, the
+  bound of FIPS 186-5), with their key-constraint error, whatever the modulus, so that a key can no longer make each
+  RSA-OAEP chunk cost a private key operation (OpenSpec change `bound-rsa-exponent-and-warn-on-weak-profiles`, C3-4 and
+  RS3-4); `scripts/flightbox/export_device_profile.py` refuses such keys too, and the device profile specification
+  bounds `public_exponent` to 32 bytes; wacryptolib itself keeps encrypting with any odd `3 <= e < n`, and the shared
+  device profile samples change accordingly (`rsa_large_coprime_exponent` becomes the rejected
+  `rsa_exponent_of_2048_bits`, new `rsa_exponent_of_256_bits` and `rsa_exponent_of_257_bits`)
+* New `get_cryptoconf_structure_warnings()` of `wacryptolib.cryptainer`, which lists the weaknesses of a valid
+  cryptoconf that encryptors accept: shards of a shared secret whose keys are all keys of another shard, so that one
+  trustee can decrypt both (RS3-6), and more than `RECOMMENDED_MAX_RSA_OAEP_CHAIN_LENGTH` (2) RSA_OAEP layers
+  successively wrapping the same key, each multiplying the key ciphertext size by 4 to 12 (RS3-4), as sections 6.2
+  and 6.4 of the encryptor specification now recommend; `cryptoconf validate` and `cryptoconf summarize` log them as
+  warnings, with an unchanged exit code, and the device profile exporter prints them as `Warning:` lines on stderr
+  (`export_device_profile(on_warning=...)`), still writing the profile; `encrypt` doesn't compute them, although
+  `cryptoconf validate` reports the shards of its default cryptoconf, which use the same local key
 
 
 

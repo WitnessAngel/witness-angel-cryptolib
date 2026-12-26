@@ -94,7 +94,7 @@
 
 ## 10. CHANGELOG and checks
 
-- [ ] 10.1 Add to the "Development" section of `CHANGELOG`:
+- [x] 10.1 Add to the "Development" section of `CHANGELOG`:
   - a **BREAKING** (unpublished flightbox trees) entry: the C, Rust, Go and MicroPython encryptors, and the TypeScript, Java and Swift bindings, refuse RSA public exponents of more than 256 bits (FIPS 186-5), and the exporter refuses them too;
   - an entry for the new warnings of `cryptoconf validate`, `cryptoconf summarize` and `export_device_profile.py`, and for `get_cryptoconf_structure_warnings()`.
 

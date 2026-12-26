@@ -166,3 +166,40 @@ None for data. Integrators of the embedded encryptors who provision keys with ex
 ## Open Questions
 
 - Should a later change also warn when two shards use the same trustee with different keys? An authenticator holds all its keypairs under one passphrase, so it can decrypt both. This would be a new warning, with no effect on the bound nor on the warnings of this change.
+
+## Implementation notes
+
+- D4: besides the three samples of D4, a fourth one, `unused_entry_rsa_exponent_of_257_bits`, covers the scenario
+  "Large exponent in an unused entry" (an extra local keyfactory entry, rejected at `trustee_public_keys[1]`). The
+  samples go from 150 to 153, and the Go `TestEveryVectorFileLoads`, the Java `DeviceProfileTest` and the Swift
+  `ProfileAndOptionsTests`, which count them, expect 153. The 256-bit exponent of `rsa_exponent_sharing_large_factor`
+  is 3 times the odd 254-bit factor `(3 << 252) | 0x5A...5A | 1`, the other factor of the modulus being
+  `(3 << 1792) | 1`. The interop suite requires both `rsa_exponent_of_257_bits` and `rsa_exponent_of_2048_bits`.
+- Task 5.2: the primitives package of the Go port can't load a whole profile, so the refusal of
+  `rsa_exponent_of_2048_bits` is checked there on its key entry, with the key-constraint error; the loading of every
+  sample, with its error location, stays checked by the tests of `internal/core`.
+- Tasks 2.2, 3.2 and 4.2: the new cases were run against the code before the bound for Go only (they fail there:
+  `e = n - 2` and the 256-bit sample). For C and Rust, `e = n - 2` was asserted as accepted before, so the reversed
+  assertion fails on the former code too.
+- D1, exporter: the bound is checked after the former range check, so an exponent not below its modulus keeps the
+  former message, and `n - 2` gets "public exponent of 2048 bits, above the 256 bits of device profiles".
+- D5, after a shared secret: the design does not say how the count goes on after a shared secret layer. The layers
+  that follow wrap the serialized shard ciphertexts, so the count goes on from the longest chain of its shards. The
+  count followed is thus the longest one: a layer after a shared secret is reported only when this longest count
+  reaches 3 there. A shorter chain through another shard that reaches 3 further down is not reported again, the
+  longer one having already been, and the warning naming the longest length.
+- D6: a shard *j* is reported with the first shard *i* < *j* such that the keys of either one are all keys of the
+  other. The message names first the shard whose keys are all used by the other one, then that other shard, whose
+  holders can decrypt both, and lists the shared keys (those of the first one), in walk order.
+- D7: the root keychain uid and the layers' own ones are resolved with `or`, as the encryptor does; a nil UUID is a
+  value, since UUID objects are always true.
+- D8: `summarize_cryptoconf()` catches `ValidationError`, the parent of `SchemaValidationError`, to log nothing more
+  for any cryptoconf that fails validation. The CLI names the file by the path given, as for its other messages.
+- Task 7.2: `test_no_warning_for_valid_corpus_cryptoconfs` checks every fixture whose sidecar has
+  `fixture_kind: cryptoconf` and `expected_valid`, through the corpus helpers: 45 of them when it was written, not the
+  62 of the probe of D5, which must have counted differently (e.g. both assets of the pairs); the test requires at
+  least 45.
+- Task 9.2: the export of two shards on one authenticator key copies shard 0 of `02_shared_secret` of the
+  `2026_cbor_key_ciphertexts` corpus, with its own `keychain_uid`, since the pool holds no key of that authenticator
+  for the root keychain uid; another `keystore_owner` is set on the copy, which the warning ignores. `pycddl` is not
+  installed in the test environments, so the CDDL check of task 1.1 was skipped.

@@ -292,7 +292,9 @@ Serialized sizes, useful to size buffers, with null metadata and RSA-2048 (each 
 | `CHACHA20_POLY1305` | 168 / 58 bytes | 312 / 92 bytes | 6 / 2 |
 
 Each enclosing layer grows the bytes again: `J` expands every wrapped byte string by about 4/3 plus a
-44-byte wrapper, `C` by a 1 to 9-byte head.
+44-byte wrapper, `C` by a 1 to 9-byte head. An `RSA_OAEP` layer wrapping the output of another one multiplies its size,
+each 60-byte chunk becoming a `k`-byte one: by about 4.3 (RSA-2048) to 8.5 (RSA-4096) in `C`, and 5.7 to 11.4 in `J`;
+section 6.2 ("Chain length") therefore recommends at most two such layers in a row.
 
 ---
 
@@ -871,6 +873,18 @@ So the *k*-th layer encrypts the serialization of the (*k*-1)-th layer's cipherd
 the result is the serialization of the **last** layer's cipherdict, both in format `F`. The
 decryptor walks the list in reverse order.
 
+**Chain length.** A cryptoconf SHOULD NOT have more than two `RSA_OAEP` layers that successively
+wrap the same key bytes, since each one multiplies the size of the key ciphertext by 4 to 12
+(section 2.2). The count goes along a `key_cipher_layers` list in order, `+1` per `RSA_OAEP`
+layer, and continues into each shard of a shared secret (section 6.4), whose chain wraps a piece
+of the current bytes; a symmetric key layer leaves it unchanged, its one-shot cipherdict
+continuing the enclosing chain, while its own sub-chain wraps a fresh symkey and starts again from
+zero; other asymmetric algorithms are not counted, their growth being small. For example,
+`[RSA_OAEP, RSA_OAEP, shared secret of shards [RSA_OAEP]]` gives each shard a chain of 3, whereas
+`[RSA_OAEP, RSA_OAEP, AES_EAX of sub-chain [RSA_OAEP, RSA_OAEP]]` stays at 2. Exporters and
+validators SHOULD warn above this length; encryptors MUST NOT refuse a cryptoconf for this reason
+alone.
+
 ### 6.3 Single key cipher layer
 
 ```
@@ -918,7 +932,11 @@ An unknown `key_cipher_algo` is an error (assertion in the Python code).
   shard goes through its own chain of key cipher layers, typically one trustee per shard. The
   resulting cipherdict `{"shard_ciphertexts": [...]}` keeps the order of
   `key_shared_secret_shards`. Shard *i* (index i, 1-based) MUST be encrypted with the *i*-th
-  shard conf.
+  shard conf. Shards SHOULD be protected by different trustees: whoever can decrypt two shards
+  counts twice towards the threshold. Exporters and `cryptoconf validate` SHOULD warn when the keys
+  of one shard (those of every asymmetric layer of its chain, nested layers included) are all keys
+  of another shard of the same shared secret, a key being identified as in section 5.3 by its
+  trustee, its resolved `keychain_uid` and its algorithm.
 - **Symmetric layer**: a fresh sub-symkey encrypts the current key bytes (one-shot cipherdict,
   integrity tag included for AEAD algos, returned up the chain), while the sub-symkey itself is
   protected by the nested `key_cipher_layers`, and its resulting ciphertext is **written into
@@ -1397,7 +1415,8 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
     `payload_signatures` lists must be empty (`UnsupportedFeatureError`), since the port computes no digests;
   - errors are `FlightboxError` subclasses, themselves `RuntimeError` (above);
   - key cipher layers nested up to 8 levels, like the C and Rust ports, and metadata up to 63 levels;
-  - RSA moduli of 2048 to 4096 bits;
+  - RSA moduli of 2048 to 4096 bits, and public exponents below 2^256, as in device profiles (section 5 of the
+    device profile specification), whereas wacryptolib accepts any `3 <= e < n`;
   - metadata made of dicts with `str` keys, lists, `str`, `bytes`, booleans, `None`, UUIDs and integers on
     64 signed bits; floats, tuples, bytearrays and sets are refused (`UnsupportedFeatureError`), since
     MicroPython's `json.dumps()` might write them as invalid or inexact JSON;
@@ -1570,7 +1589,7 @@ points where implementations have to decide:
 | Topic | Required | Allowed | C choice | Rust choice | Go choice |
 |---|---|---|---|---|---|
 | Input | a cryptoconf valid per §5.1 and §5.2, validated before any random draw | any transport: Extended JSON or WA-CBOR file, device profile, built-in structure | device profile only | device profile only | device profile only |
-| Public keys | §11.2 constraints, lookup of §5.3 | stricter checks (e.g. a maximum RSA size) | device profile rules, RSA ≤ 4096 bits | device profile rules, RSA ≤ 4096 bits (run-time limit) | device profile rules, RSA ≤ 4096 bits (run-time limit) |
+| Public keys | §11.2 constraints, lookup of §5.3 | stricter checks (e.g. a maximum RSA size) | device profile rules, RSA ≤ 4096 bits, e < 2^256 | device profile rules, RSA ≤ 4096 bits (run-time limit), e < 2^256 | device profile rules, RSA ≤ 4096 bits (run-time limit), e < 2^256 |
 | Subset | rejecting unsupported features at validation time (§5.5) | any subset of algos, trustee types, signatures, formats | no signatures, root `keychain_uid` mandatory | same as C | same as C |
 | Key ciphertext format `F` | §2 serializations; field written only for `"cbor"` | one or both of `J`, `C`; one `F` per cryptainer | `F` = file format | `F` = file format | `F` = file format |
 | Extended JSON bytes | decodable relaxed Extended JSON (§2) | any key order, any whitespace | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) | byte-exact CPython output (§2.1) |
@@ -1796,7 +1815,7 @@ Notes:
 
 | Algo | Public key | Constraints | Ciphertext sizes | Checked by |
 |---|---|---|---|---|
-| `RSA_OAEP` | RSA public key `(n, e)`; PEM `SubjectPublicKeyInfo` in CPython | modulus **≥ 2048 bits**; `n` odd and ≥ 3, `e` odd, `3 ≤ e < n`, `gcd(n, e) = 1` (generated keys use `e = 65537`; an even `e` matches no private key, so what it encrypts could never be decrypted) | each chunk is exactly `k` bytes, `k` = modulus byte length (256 for RSA-2048); plaintext chunks ≤ 60 bytes, well under the OAEP-SHA-512 limit of `k − 130` bytes (126 for RSA-2048) | `_check_asymmetric_key_length_bits()` at encryption; public numbers on key import (pycryptodome `construct()`, fallback `_check_rsa_public_numbers()`), and all of them, `e` odd included, before encrypting (`_check_rsa_encryption_key()`) |
+| `RSA_OAEP` | RSA public key `(n, e)`; PEM `SubjectPublicKeyInfo` in CPython | modulus **≥ 2048 bits**; `n` odd and ≥ 3, `e` odd, `3 ≤ e < n`, `gcd(n, e) = 1` (generated keys use `e = 65537`; an even `e` matches no private key, so what it encrypts could never be decrypted); device profiles and the MicroPython port also require `e < 2^256` (device profile specification §5), while wacryptolib keeps `3 ≤ e < n` | each chunk is exactly `k` bytes, `k` = modulus byte length (256 for RSA-2048); plaintext chunks ≤ 60 bytes, well under the OAEP-SHA-512 limit of `k − 130` bytes (126 for RSA-2048) | `_check_asymmetric_key_length_bits()` at encryption; public numbers on key import (pycryptodome `construct()`, fallback `_check_rsa_public_numbers()`), and all of them, `e` odd included, before encrypting (`_check_rsa_encryption_key()`) |
 | `ECIES_X25519` | X25519 public key, 32 raw bytes (RFC 7748); PEM `SubjectPublicKeyInfo` with OID 1.3.101.110 and no parameters in CPython | must be on **Curve25519** (an Ed25519 or NIST-curve key is rejected); **low-order points rejected**: u ∈ {0, 1, the two order-8 points, p−1}, including their non-canonical encoding u + p (u + 2p is not a distinct 32-byte encoding, since RFC 7748 masks bit 255); when importing a key, wacryptolib clears bit 255 and reduces u ≥ p mod p, but encryptors working on raw keys (device profiles, the C, Rust, Go and MicroPython ones) MUST reject non-canonical keys (bit 255 set, or u ≥ p), as the device profile specification §5 requires; keys exported by wacryptolib are always canonical; the sealing also fails if the X25519 shared secret is all zeros | `kem_ciphertext`: 32 bytes; `ciphertext`: plaintext length + 16 | `_check_x25519_key()` at encryption; import functions and HPKE layer of both backends |
 | `ML_KEM_768` | ML-KEM public (encapsulation) key, PEM `SubjectPublicKeyInfo` | parameter set **exactly ML-KEM-768** (FIPS 203): ML-KEM-512 and ML-KEM-1024 keys are rejected; if a private key is given, its public part is used | encapsulation key: 1184 bytes; `kem_ciphertext`: 1088 bytes; `ciphertext`: plaintext length + 16 | `check_pq_key_algo()` at import and encryption; pycryptodome only (no fallback) |
 

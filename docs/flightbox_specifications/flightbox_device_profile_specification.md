@@ -105,6 +105,10 @@ unsupported-feature error when the profile is loaded. The C encryptor of `ports/
 non-empty signature lists (`payload_plaintext_signatures`, `payload_ciphertext_signatures`, `payload_signatures`), and
 `jsonrpc_api` trustees can't be resolved by the export script (section 7).
 
+A cryptoconf SHOULD follow the recommendations of the encryptor specification on the length of `RSA_OAEP` chains
+(section 6.2, "Chain length") and on the keys of shards (section 6.4, "Shared secret"). Loaders accept the profile
+either way; the export script warns about them (section 7).
+
 ## 4. Trustee public key entries
 
 Each entry of `trustee_public_keys` is a map with exactly the keys `trustee`, `keychain_uid`, `key_algo` and
@@ -148,8 +152,11 @@ A device profile MUST only be accepted if every public key respects the constrai
 specification, tightened so that all implementations accept exactly the same keys, whatever their crypto backend:
 
 - RSA: modulus of at least 2048 bits, and at most a maximum configurable by the implementation, 4096 bits by default;
-  odd modulus; `3 <= e < n`, with `e` odd; `gcd(n, e) = 1`, as in section 11.2 (always true for genuine keys, whose
-  prime factors are far larger than `e`).
+  odd modulus; `3 <= e < 2^256`, with `e` odd, the upper bound being that of FIPS 186-5, appendix A.1.1, criterion
+  1(b), so the `public_exponent` byte string holds 1 to 32 bytes; `gcd(n, e) = 1`, as in section 11.2 (always true for
+  genuine keys, whose prime factors are far larger than `e`). The exponent bound is not configurable, and implies the
+  `e < n` of section 11.2 for the moduli allowed; the lower bound stays 3, so a longer exponent is rejected with the
+  key-constraint error whatever the modulus, while wacryptolib itself keeps encrypting with any `3 <= e < n`.
 - X25519: canonical u-coordinate, so the most significant bit of the last byte is clear and u < p = 2^255 - 19. The
   low-order points are rejected: 0, 1, the two points of order 8 (`e0eb7a7c...` and `5f9c95bc...` of RFC 7748), and
   p - 1. As non-canonical encodings are rejected, u + p and u + 2p never need to be checked.
@@ -181,12 +188,16 @@ WA-CBOR, and a filesystem keystore pool:
 PYTHONPATH=src python scripts/flightbox/export_device_profile.py CRYPTOCONF_FILE KEYSTORE_POOL_DIR -o NAME.cbor [--force]
 ```
 
-It validates the cryptoconf with wacryptolib, requires a root `keychain_uid`, gathers the public key of every
-asymmetric layer from the pool's local keyfactory or imported authenticator keystores (refusing `jsonrpc_api`
-trustees), converts each to its raw form, and writes one entry per distinct (trustee identity, keychain uid, key algo),
-with `dump_to_cbor_bytes()`. The same cryptoconf and pool therefore always give the same bytes, whichever the format of
-the cryptoconf file. Trustee maps of the entries are copied from the first layer using them. On any error, it exits
-with a non-zero status and writes nothing; it refuses to overwrite an existing file unless `--force` is given.
+It validates the cryptoconf with wacryptolib, requires a root `keychain_uid`, gathers the public key of every asymmetric
+layer from the pool's local keyfactory or imported authenticator keystores (refusing `jsonrpc_api` trustees), converts
+each to its raw form, and writes one entry per distinct (trustee identity, keychain uid, key algo), with
+`dump_to_cbor_bytes()`. The same cryptoconf and pool therefore always give the same bytes, whichever the format of the
+cryptoconf file. Trustee maps of the entries are copied from the first layer using them. It refuses every key breaking
+the constraints of section 5, which embedded encryptors would refuse, naming the key, its keychain uid and its keystore.
+On any error, it exits with a non-zero status and writes nothing; it refuses to overwrite an existing file unless
+`--force` is given. For each weakness of the cryptoconf against the recommendations of section 3 (a chain of more than
+two `RSA_OAEP` layers, or shards sharing their keys), it prints a line starting with `Warning: ` on stderr before
+writing the profile; these warnings change neither the profile written nor the exit status.
 
 ## 8. CDDL
 
@@ -290,7 +301,7 @@ rsa-oaep-public-key-entry = {
   "key_algo": "RSA_OAEP",
   "public_key": {
     "modulus": bstr .size (256..512),         ; 2048 to 4096 bits, big-endian, no leading zero byte
-    "public_exponent": bstr .size (1..512),   ; big-endian, no leading zero byte
+    "public_exponent": bstr .size (1..32),    ; at most 256 bits, big-endian, no leading zero byte
   },
 }
 

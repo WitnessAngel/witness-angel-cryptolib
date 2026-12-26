@@ -1,13 +1,13 @@
 ## 1. Specification texts
 
-- [ ] 1.1 In `docs/flightbox_specifications/flightbox_device_profile_specification.md` (design D11):
+- [x] 1.1 In `docs/flightbox_specifications/flightbox_device_profile_specification.md` (design D11):
   - section 5: the RSA bullet becomes `3 <= e < 2^256` with `e` odd, citing FIPS 186-5, appendix A.1.1, criterion 1(b), and saying that this implies `e < n` for the moduli allowed, and that the lower bound stays 3;
   - section 8: `"public_exponent": bstr .size (1..32)`, with the comment "at most 256 bits";
   - section 7: the script refuses keys breaking section 5, and prints a `Warning:` line on stderr for each warning of the cryptoconf, the profile being written anyway;
   - section 3: a cryptoconf SHOULD follow sections 6.2 (chain length) and 6.4 (shards) of the encryptor specification, and loaders accept it either way.
 
   Verified by `pytest tests/test_flightbox_device_profile_export.py`, whose CDDL check (`_check_with_pycddl_if_available`, run when `pycddl` is installed) validates the exported profiles against the new CDDL.
-- [ ] 1.2 In `docs/flightbox_specifications/flightbox_encryptor_specification.md` (design D5, D6, D11):
+- [x] 1.2 In `docs/flightbox_specifications/flightbox_encryptor_specification.md` (design D5, D6, D11):
   - section 6.2: a paragraph "Chain length", with the SHOULD of at most two successive `RSA_OAEP` layers, the counting rule of D5 and one example, and the rule that encryptors MUST NOT refuse a longer chain for this reason alone;
   - section 2.2: after "Each enclosing layer grows the bytes again", the growth factors of an `RSA_OAEP` layer and a reference to section 6.2;
   - section 6.4, "Shared secret" bullet: shards SHOULD be protected by different trustees, and exporters and `cryptoconf validate` SHOULD warn when the keys of a shard are all keys of another shard, keys being identified as in section 5.3;

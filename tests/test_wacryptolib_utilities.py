@@ -818,3 +818,99 @@ def test_get_nfc_file_name():
     mixed_name = "Cafe\u0301" + b"\xe9".decode("utf8", "surrogateescape")
     assert get_nfc_file_name(mixed_name) == mixed_name
     assert get_nfc_file_name("Cafe\u0301\ud800") == "Cafe\u0301\ud800"  # Unpaired UTF-16, as on Windows
+
+
+# --- Strict Extended JSON reading (strict-extended-json-reading) ---
+
+
+def test_strict_extended_json_reader_refuses_duplicate_keys_and_bare_constants():
+    from wacryptolib.utilities import ExtendedJsonDecodingError
+    from wacryptolib.utilities.document_utils import _load_from_strict_json_bytes
+
+    assert issubclass(ExtendedJsonDecodingError, ValueError)
+
+    for document, key_name in [
+        (b'{"device": "a", "secret_value": 1, "device": "b"}', "'device'"),
+        (b'{"outer": {"inner": {"k": 1, "k": 2}}}', "'k'"),
+        (b'{"items": [1, {"x": true, "x": false}]}', "'x'"),
+        (b'[{"$binary": {"base64": "AAAA", "subType": "00", "subType": "00"}}]', "'subType'"),
+        (b'{"$binary": {"base64": "AAAA", "subType": "00"}, "$binary": {"base64": "AAAA", "subType": "00"}}', "'$binary'"),
+    ]:
+        with pytest.raises(ExtendedJsonDecodingError) as exc_info:
+            _load_from_strict_json_bytes(document)
+        assert str(exc_info.value) == "Duplicate key %s in an Extended JSON object" % key_name
+        load_from_json_bytes(document)  # Lax reading keeps the last value
+
+    tree = load_from_json_bytes(b'{"device": "a", "secret_value": 1, "device": "b"}')
+    assert tree == {"device": "b", "secret_value": 1}
+
+    # The key is cut, and no value is quoted
+    long_key = "k" * 100
+    document = ('{"%s": "SECRETVALUE1", "%s": "SECRETVALUE2"}' % (long_key, long_key)).encode("ascii")
+    with pytest.raises(ExtendedJsonDecodingError) as exc_info:
+        _load_from_strict_json_bytes(document)
+    message = str(exc_info.value)
+    assert message == "Duplicate key %s... in an Extended JSON object" % repr(long_key)[:64]
+    assert "SECRETVALUE" not in message
+
+    for constant in ["NaN", "Infinity", "-Infinity"]:
+        document = ('{"value": [1, %s]}' % constant).encode("ascii")
+        with pytest.raises(ExtendedJsonDecodingError) as exc_info:
+            _load_from_strict_json_bytes(document)
+        assert str(exc_info.value) == (
+            "Non-standard constant %s in Extended JSON (NaN and infinite floats are written as "
+            '{"$numberDouble": "NaN"} and the like)' % constant
+        )
+        load_from_json_bytes(document)  # Lax reading still accepts it
+
+    tree = _load_from_strict_json_bytes(
+        b'{"a": {"$numberDouble": "NaN"}, "b": {"$numberDouble": "Infinity"}, "c": {"$numberDouble": "-Infinity"},'
+        b' "d": "NaN", "e": "Infinity"}'
+    )
+    assert math.isnan(tree["a"]) and tree["b"] == math.inf and tree["c"] == -math.inf
+    assert tree["d"] == "NaN" and tree["e"] == "Infinity"
+
+    # Usual Extended JSON wrappers and the UTF-8 byte order mark are still handled
+    tree = {"uid": _uuid_module.uuid4(), "data": b"\x00\x01", "number": 3, "float": 1.5, "nested": [{"x": None}]}
+    assert _load_from_strict_json_bytes(dump_to_json_bytes(tree)) == tree
+    assert _load_from_strict_json_bytes(b"\xef\xbb\xbf" + dump_to_json_bytes(tree)) == tree
+    assert _load_from_strict_json_bytes(bytearray(dump_to_json_bytes(tree))) == tree
+
+
+def test_document_loading_with_strict_json(tmp_path):
+    from wacryptolib.utilities import ExtendedJsonDecodingError
+
+    duplicate_key_json = b'{"a": 1, "a": 2}'
+    nan_json = b'{"a": NaN}'
+
+    for format in [None, DocumentFormat.JSON]:
+        with pytest.raises(ExtendedJsonDecodingError, match="Duplicate key 'a'"):
+            load_from_document_bytes(duplicate_key_json, format=format, strict_json=True)
+        with pytest.raises(ExtendedJsonDecodingError, match="Non-standard constant NaN"):
+            load_from_document_bytes(nan_json, format=format, strict_json=True)
+        assert load_from_document_bytes(duplicate_key_json, format=format) == {"a": 2}
+        assert load_from_document_bytes(duplicate_key_json, format=format, strict_json=False) == {"a": 2}
+
+    json_file = tmp_path / "conf.json"
+    json_file.write_bytes(duplicate_key_json)
+    with pytest.raises(ExtendedJsonDecodingError, match="Duplicate key 'a'"):
+        load_from_document_file(json_file, strict_json=True)
+    assert load_from_document_file(json_file) == {"a": 2}
+
+    # WA-CBOR maps with a duplicate key are refused in both modes
+    duplicate_key_cbor = bytes.fromhex("d9d9f7a2616101616102")
+    for strict_json in [False, True]:
+        with pytest.raises(WaCborDecodingError):
+            load_from_document_bytes(duplicate_key_cbor, strict_json=strict_json)
+        with pytest.raises(WaCborDecodingError):
+            load_from_document_bytes(duplicate_key_cbor, format=DocumentFormat.CBOR, strict_json=strict_json)
+
+    # Conversions read Extended JSON strictly
+    for target_format in DocumentFormat.JSON, DocumentFormat.CBOR:
+        with pytest.raises(ExtendedJsonDecodingError, match="Duplicate key 'a'"):
+            convert_document_bytes(duplicate_key_json, target_format=target_format)
+        with pytest.raises(ExtendedJsonDecodingError, match="Non-standard constant NaN"):
+            convert_document_bytes(nan_json, target_format=target_format)
+        assert load_from_document_bytes(
+            convert_document_bytes(b'{"a": 1, "b": {"$numberDouble": "NaN"}}', target_format=target_format)
+        )["a"] == 1

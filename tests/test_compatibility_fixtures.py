@@ -563,6 +563,25 @@ def test_corpus_checks_detect_modified_asset_byte(corpus_copy_dir, tmp_path):
         corpus.check_fixture(sidecar_path, work_dir=tmp_path)
 
 
+def test_corpus_checks_detect_duplicate_key_in_extended_json_asset(corpus_copy_dir, tmp_path):
+    from wacryptolib.utilities import ExtendedJsonDecodingError
+
+    cryptainer_path, sidecar_path = _get_copied_cryptainer_paths(corpus_copy_dir)
+    corpus.check_fixture(sidecar_path, work_dir=tmp_path)
+
+    cryptainer_text = cryptainer_path.read_text(encoding="utf8")
+    first_key, first_value = next(iter(json.loads(cryptainer_text).items()))
+    assert cryptainer_text.startswith("{")
+    cryptainer_path.write_text(
+        "{%s: %s, %s" % (json.dumps(first_key), json.dumps(first_value), cryptainer_text[1:]), encoding="utf8"
+    )
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf8"))
+    sidecar["asset_sha256"] = corpus.compute_asset_sha256(sidecar_path)
+    sidecar_path.write_text(json.dumps(sidecar))
+    with pytest.raises(ExtendedJsonDecodingError, match="Duplicate key %r in an Extended JSON object" % first_key):
+        corpus.check_fixture(sidecar_path, work_dir=tmp_path)
+
+
 def test_corpus_checks_detect_orphans(corpus_copy_dir):
     cryptainer_path, sidecar_path = _get_copied_cryptainer_paths(corpus_copy_dir)
     sidecar_path.unlink()
@@ -965,3 +984,15 @@ def test_usual_cryptoconfs_pass_default_encryption_limits():
                     cryptainer_metadata=cryptainer_metadata,
                     cryptainer_file_format="cbor",
                 )
+
+
+def test_corpus_documents_pass_strict_extended_json_reading():
+    # Gate of strict-extended-json-reading: no Extended JSON document or readable key ciphertext of the corpus holds
+    # a key twice in an object, or a bare NaN or infinite constant
+    result = corpus.check_strict_extended_json_reading()
+    assert result["refusals"] == []
+
+    read_generations = result["read_generations"]
+    for fixture_kind, kind_dirname in [("cryptoconf", "cryptoconfs"), ("cryptainer", "cryptainers")]:
+        expected_generations = {path.name for path in (corpus.CORPUS_DIR / kind_dirname).iterdir() if path.is_dir()}
+        assert read_generations[fixture_kind] == expected_generations, fixture_kind

@@ -180,6 +180,12 @@ Extended JSON files are many-to-one with trees (CANONICAL and RELAXED forms, whi
 wrappers...), so a CANONICAL Extended JSON document converted to WA-CBOR and back comes out in the RELAXED form of
 the same tree. The guarantee is about trees, and about the bytes of the default writers.
 
+An Extended JSON object holding the same key twice has no WA-CBOR counterpart, since readers refuse duplicate map
+keys (section 5). wacryptolib refuses a cryptainer or a cryptoconf holding a key twice in Extended JSON as in
+WA-CBOR, as well as the bare constants `NaN`, `Infinity` and `-Infinity` of some JSON writers, and conversions
+between both formats read Extended JSON this strict way, whatever the document. Other Extended JSON documents, such
+as keystore metadata, are still read with the last value of a duplicate key.
+
 ## 8. File format recognition
 
 The format of a document file is given by its name, the following extensions being matched in any letter case:

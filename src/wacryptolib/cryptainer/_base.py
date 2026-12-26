@@ -11,7 +11,8 @@ from wacryptolib.jsonrpc_client import JsonRpcProxy, status_slugs_response_error
 from wacryptolib.keystore import KeystorePoolBase, InMemoryKeystorePool, FilesystemKeystore
 from wacryptolib.trustee import TrusteeApi, ReadonlyTrusteeApi
 from wacryptolib.utilities import DocumentFormat, normalize_recognized_extension, dump_to_json_bytes, \
-    load_from_cbor_bytes, load_from_json_bytes, FLIGHTBOX_FILE_EXTENSION
+    load_from_cbor_bytes, FLIGHTBOX_FILE_EXTENSION
+from wacryptolib.utilities.document_utils import _load_from_strict_json_bytes
 
 
 CRYPTAINER_SUFFIX = ".crypt"  # Legacy suffix of Extended JSON cryptainers, still read but no longer written
@@ -136,11 +137,14 @@ def get_key_ciphertext_format(cipher_layer: dict) -> str:
 
 def load_key_structure_bytes(data: bytes, key_ciphertext_format: str):
     """Parse a structure serialized in a key ciphertext chain (symkey, key cipherdict, shard, key struct), strictly
-    in the declared format: the format is never inferred from the bytes, since they may be forged."""
+    in the declared format: the format is never inferred from the bytes, since they may be forged.
+
+    Extended JSON is read strictly, an object holding a key twice, or a bare NaN, Infinity or -Infinity constant,
+    raising ExtendedJsonDecodingError, as a WA-CBOR map with a duplicate key raises WaCborDecodingError."""
     if key_ciphertext_format == DocumentFormat.CBOR:
         return load_from_cbor_bytes(data)
     if key_ciphertext_format == DocumentFormat.JSON:
-        return load_from_json_bytes(data)
+        return _load_from_strict_json_bytes(data)
     raise ValueError("Unknown key ciphertext format %r" % (key_ciphertext_format,))
 
 

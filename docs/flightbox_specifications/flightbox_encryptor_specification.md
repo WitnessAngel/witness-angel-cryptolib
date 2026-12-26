@@ -193,6 +193,17 @@ CPython separators, to ease cross-implementation comparisons and test fixtures.
 Decoders also accept canonical forms (`$numberInt`, `$numberLong`, `$binary` with subType `"04"`
 for UUIDs...), but an encoder MUST stick to the relaxed forms above for maximum compatibility.
 
+Decoders of cryptainers and cryptoconfs MUST refuse a document holding an object with the same key
+twice, at any depth (`$`-wrappers included), and the bare constants `NaN`, `Infinity` and
+`-Infinity`, which are not JSON: a duplicate key would otherwise be resolved differently by
+different parsers, and WA-CBOR, which refuses duplicate map keys, could not hold the same tree.
+Encoders MUST NOT write them: NaN and infinite floats are written as `{"$numberDouble": "NaN"}`,
+`{"$numberDouble": "Infinity"}` and `{"$numberDouble": "-Infinity"}`. This applies to the
+structures serialized in Extended JSON key ciphertexts too. wacryptolib reads cryptainers,
+cryptoconfs and these structures this way (`ExtendedJsonDecodingError`), but does not yet check
+the base64 text of `$binary` wrappers nor the range and text of integer and number wrappers
+strictly.
+
 Below, `J(x)` denotes `dump_to_json_bytes(x)`.
 
 **WA-CBOR** is the deterministic CBOR dialect specified in

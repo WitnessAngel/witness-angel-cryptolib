@@ -217,18 +217,21 @@ def _get_click_file_name(file):
 
 
 # What load_from_document_bytes() raises on malformed content: DocumentFormatError and WaCborError (both ValueErrors)
-# but also, for Extended JSON, JSONDecodeError and UnicodeDecodeError (ValueErrors), TypeError on wrongly-typed
+# but also, for Extended JSON, JSONDecodeError and UnicodeDecodeError (ValueErrors), ExtendedJsonDecodingError (a
+# ValueError) on a key given twice or a bare NaN or infinite constant when read strictly, TypeError on wrongly-typed
 # wrappers, OverflowError and decimal.InvalidOperation (ArithmeticErrors), and RecursionError on deep nesting
 _DOCUMENT_LOADING_ERRORS = (ValueError, TypeError, ArithmeticError, RecursionError)
 
 
 def _load_document_from_click_file(file):
     """Load an Extended JSON or WA-CBOR document from a file opened by click.File (or from STDIN), recognizing
-    its format from its name, else from its content."""
+    its format from its name, else from its content; Extended JSON is read strictly, as cryptoconfs are."""
     filename = _get_click_file_name(file)
     document_bytes = file.read()
     try:
-        return load_from_document_bytes(document_bytes, filename=os.path.basename(filename) if filename else None)
+        return load_from_document_bytes(
+            document_bytes, filename=os.path.basename(filename) if filename else None, strict_json=True
+        )
     except _DOCUMENT_LOADING_ERRORS as exc:
         raise click.UsageError("Couldn't load document file '%s': %s" % (filename or "-", exc))
 
@@ -1198,6 +1201,8 @@ def validate_cryptainer(ctx, cryptainer_name):
         raise click.UsageError("Cryptainer file '%s' is invalid: %r" % (cryptainer_name, exc))
     except AmbiguousCryptainerNameError as exc:
         raise click.UsageError(str(exc))
+    except _DOCUMENT_LOADING_ERRORS as exc:  # Unparseable cryptainer file, e.g. truncated or with a duplicate key
+        raise click.UsageError("Cryptainer file '%s' is invalid: %s" % (cryptainer_name, exc))
 
 
 @cryptainer_group.command("summarize")
@@ -1211,6 +1216,8 @@ def summarize_cryptainer(ctx, cryptainer_name):
         cryptainer = cryptainer_storage.load_cryptainer_from_storage(cryptainer_name, include_payload_ciphertext=False)
     except AmbiguousCryptainerNameError as exc:
         raise click.UsageError(str(exc))
+    except _DOCUMENT_LOADING_ERRORS as exc:  # Unparseable cryptainer file, e.g. truncated or with a duplicate key
+        raise click.UsageError("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
     text_summary = get_cryptoconf_summary(cryptainer)  # Works with cryptainers too
     click.echo("\n" + text_summary, nl=False)
 
@@ -1658,7 +1665,9 @@ def _pack_into_flightbox_file(source, source_payload, document, target, force):
 def convert_format(source, target, force):
     """Convert a document file between Extended JSON and WA-CBOR, or pack and unpack flightbox files
 
-    Any document (cryptoconf, cryptainer, cipherdict...) is converted, without validation of its structure.
+    Any document (cryptoconf, cryptainer, cipherdict...) is converted, without validation of its structure. Extended
+    JSON is read strictly: a document holding an object with a key given twice, or a bare NaN, Infinity or -Infinity
+    constant, is refused.
     The offloaded payload file of a cryptainer is copied next to the target. Source files are never modified.
     The encrypted key structures of a cryptainer are kept as they are, in their own key ciphertext format.
 
@@ -1705,7 +1714,7 @@ def convert_format(source, target, force):
             raise click.UsageError("Target file '%s' is the same file as '%s'" % (target, forbidden_path))
 
     try:
-        document = load_from_document_bytes(source_bytes, format=source_format)
+        document = load_from_document_bytes(source_bytes, format=source_format, strict_json=True)
     except _DOCUMENT_LOADING_ERRORS as exc:  # Malformed Extended JSON or WA-CBOR
         raise click.ClickException("Couldn't load document file '%s': %s" % (source, exc))
 

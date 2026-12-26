@@ -449,14 +449,17 @@ def get_declared_document_format(sidecar: dict) -> str:
 def load_document_asset(sidecar_path: Path):
     """Load the document tree of a cipherdict, signature, cryptoconf or cryptainer asset (without its offloaded
     payload), whatever its format; for a flightbox file, this is its last complete document, with the offloaded
-    payload marker (FlightboxFileError is raised for a file to refuse)."""
+    payload marker (FlightboxFileError is raised for a file to refuse).
+
+    Extended JSON is read strictly, like cryptainers and cryptoconfs are by the library (ExtendedJsonDecodingError is
+    raised for an object holding a key twice)."""
     from wacryptolib.cryptainer import read_flightbox_file
     from wacryptolib.utilities import load_from_document_file
 
     asset_path = get_asset_path(sidecar_path)
     if asset_path.name.endswith(FLIGHTBOX_FILE_SUFFIX):
         return read_flightbox_file(asset_path, include_payload_ciphertext=False).cryptainer
-    return load_from_document_file(asset_path)
+    return load_from_document_file(asset_path, strict_json=True)
 
 
 def get_raw_extjson_tree(asset_path: Path, document):
@@ -912,10 +915,12 @@ def _iter_key_ciphertext_holders(tree):
 
 def check_key_ciphertext_formats(cryptainer: dict, declared_key_ciphertext_format: str):
     """Check that the key ciphertexts of a cryptainer have the declared format(s), each outermost cipherdict
-    being parsed in the format stated by its sibling field (WA-CBOR ones with load_from_cbor_bytes())."""
-    from wacryptolib.utilities import load_from_cbor_bytes, load_from_json_bytes
+    being parsed in the format stated by its sibling field (WA-CBOR ones with load_from_cbor_bytes(), Extended JSON
+    ones strictly)."""
+    from wacryptolib.utilities import load_from_cbor_bytes
+    from wacryptolib.utilities.document_utils import _load_from_strict_json_bytes
 
-    loaders = {"json": load_from_json_bytes, "cbor": load_from_cbor_bytes}
+    loaders = {"json": _load_from_strict_json_bytes, "cbor": load_from_cbor_bytes}
     key_ciphertext_formats = set()
     for holder in _iter_key_ciphertext_holders(cryptainer["payload_cipher_layers"]):
         key_ciphertext_format = holder.get("key_ciphertext_format", "json")
@@ -1287,3 +1292,63 @@ def find_non_lowercase_names(corpus_dir: Path = CORPUS_DIR) -> list:
 def snapshot_corpus(corpus_dir: Path = CORPUS_DIR) -> dict:
     """Return the {relpath: sha256} map of all files of the corpus."""
     return snapshot_directory(corpus_dir)
+
+
+# STRICT EXTENDED JSON READING #
+
+def check_strict_extended_json_reading(corpus_dir: Path = CORPUS_DIR) -> dict:
+    """Load strictly (no key given twice in an object, no bare NaN or infinite constant) every Extended JSON document
+    asset of the corpus, recognized by its first significant byte, and every readable Extended JSON key ciphertext of
+    every cryptainer asset (Extended JSON, WA-CBOR and flightbox files, those refused as such being skipped).
+
+    Return a dict with "refusals", a list of (asset path, generation, error message), and "read_generations", the
+    {fixture kind: set of generations} of the assets read."""
+    from wacryptolib.cryptainer import read_flightbox_file
+    from wacryptolib.exceptions import FlightboxFileError
+    from wacryptolib.utilities import DocumentFormat, load_from_cbor_bytes
+    from wacryptolib.utilities.document_utils import _load_from_strict_json_bytes, _sniff_document_format
+
+    refusals = []
+    read_generations = {}
+
+    def _strict_load(data, asset_path, generation, location):
+        try:
+            return _load_from_strict_json_bytes(data)
+        except ValueError as exc:
+            refusals.append((asset_path, generation, "%s: %s" % (location, exc)))
+            return None
+
+    for sidecar_path in iter_sidecar_paths(corpus_dir):
+        sidecar = load_sidecar(sidecar_path)
+        fixture_kind = sidecar["fixture_kind"]
+        if fixture_kind not in DOCUMENT_FIXTURE_KINDS:
+            continue
+        asset_path = get_asset_path(sidecar_path)
+        generation = sidecar["generation"]
+        if asset_path.name.endswith(FLIGHTBOX_FILE_SUFFIX):
+            try:
+                document = read_flightbox_file(asset_path, include_payload_ciphertext=False).cryptainer
+            except FlightboxFileError:
+                continue  # Flightbox files to refuse have no readable cryptainer
+        else:
+            raw_document = asset_path.read_bytes()
+            document_format = _sniff_document_format(raw_document)
+            if document_format == DocumentFormat.JSON:
+                document = _strict_load(raw_document, asset_path, generation, "document")
+                if document is None:
+                    continue
+            elif document_format == DocumentFormat.CBOR:
+                try:
+                    document = load_from_cbor_bytes(raw_document)
+                except ValueError:
+                    continue  # WA-CBOR edge cases refused by their own decoder, e.g. for a duplicate map key
+            else:
+                continue  # E.g. a truncated document of an edge case, which no reader accepts
+        read_generations.setdefault(fixture_kind, set()).add(generation)
+        if fixture_kind == "cryptainer" and isinstance(document, dict):
+            for holder in _iter_key_ciphertext_holders(document.get("payload_cipher_layers", [])):
+                key_ciphertext = holder["key_ciphertext"]
+                if holder.get("key_ciphertext_format", "json") == "json" and isinstance(key_ciphertext, bytes):
+                    if _sniff_document_format(key_ciphertext) == DocumentFormat.JSON:
+                        _strict_load(key_ciphertext, asset_path, generation, "key ciphertext")
+    return dict(refusals=refusals, read_generations=read_generations)

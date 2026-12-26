@@ -581,6 +581,22 @@ Development
   nested too deeply for WA-CBOR is refused before any random draw instead of at the dump; the `encrypt` command
   reports an invalid cryptoconf, or one exceeding a limit, as a usage error naming the cryptoconf file (exit code 2),
   instead of a traceback
+* **BREAKING**: cryptainers, cryptoconfs and converted documents are read strictly from Extended JSON (OpenSpec
+  change `strict-extended-json-reading`, CPY-16): an object holding the same key twice, at any depth, or a bare
+  `NaN`, `Infinity` or `-Infinity` constant, raises the new `ExtendedJsonDecodingError` (a `ValueError`, exported by
+  `wacryptolib.utilities`) naming the key or the constant, instead of a value silently chosen among duplicates, as
+  WA-CBOR documents already refuse duplicate map keys. This applies to `load_cryptainer_from_filesystem()`, hence to
+  storages and to the CLI cryptainer commands, final, temporary and legacy `.crypt` files alike, to the structures
+  serialized in Extended JSON key ciphertexts (`load_key_structure_bytes()`: cipherdicts checked by validation, keys
+  revealed by decryption, key structs checked by trustees), to the cryptoconfs read by the CLI, and to
+  `convert_document_bytes()` and the `convert-format` command, whatever the document. NaN and infinite floats keep
+  loading from their `{"$numberDouble": ...}` wrappers, as all releases wrote them, and every fixture of the
+  compatibility corpus passes. `load_from_document_bytes()` and `load_from_document_file()` take a keyword-only
+  `strict_json` argument, `False` by default; `load_from_json_bytes()` and the other Extended JSON functions, keystore
+  and authenticator metadata, and JSON-RPC answers stay lax, and base64 and integer wrappers are not checked
+  strictly yet
+* `cryptainer validate` and `cryptainer summarize` report a cryptainer file that can't be parsed (truncated, or
+  refused by the strict reading) as a usage error naming it, instead of ending with a traceback
 
 
 

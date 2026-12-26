@@ -781,7 +781,9 @@ def test_key_ciphertext_format_contradicting_the_content():
 
     # Without upfront validation, decryption of the layer fails, without any attempt to parse Extended JSON
     operation_report = OperationReport()
-    with mock.patch("wacryptolib.cryptainer._base.load_from_json_bytes", side_effect=AssertionError("JSON parsed")):
+    with mock.patch(
+        "wacryptolib.cryptainer._base._load_from_strict_json_bytes", side_effect=AssertionError("JSON parsed")
+    ):
         result = CryptainerDecryptor(keystore_pool=keystore_pool)._decrypt_single_payload_cipher_layer(
             payload_ciphertext=b"whatever",
             payload_cipher_layer=payload_cipher_layer,

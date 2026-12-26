@@ -200,6 +200,10 @@ def load_cryptainer_from_filesystem(
     ".flightbox", in any letter case), else in the format detected from its content (flightbox files being
     recognized by their label).
 
+    Extended JSON is read strictly: a cryptainer holding an object with a key given twice, or a bare NaN, Infinity or
+    -Infinity constant, raises ExtendedJsonDecodingError, as WA-CBOR cryptainers with a duplicate map key raise
+    WaCborDecodingError.
+
     A flightbox file gives its last complete document, with the ciphertext of its chunks. Its findings (damaged
     items, inconsistent documents...) are always logged, and also added to the `operation_report` if one is given,
     with the entry type FLIGHTBOX_FILE_ERROR.
@@ -222,7 +226,7 @@ def load_cryptainer_from_filesystem(
 
     cryptainer_bytes = cryptainer_filepath.read_bytes()
     cryptainer = load_from_document_bytes(
-        cryptainer_bytes, filename=_get_final_cryptainer_filename(cryptainer_filepath)
+        cryptainer_bytes, filename=_get_final_cryptainer_filename(cryptainer_filepath), strict_json=True
     )
 
     if include_payload_ciphertext:

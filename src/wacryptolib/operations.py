@@ -24,7 +24,7 @@ from wacryptolib.keystore import (
     FilesystemKeystore,
     load_keystore_metadata,
 )
-from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes, generate_uuid0
+from wacryptolib.utilities import dump_to_json_bytes, generate_uuid0, load_from_document_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ def ___encrypt_payload_to_bytes(payload: bytes, cryptoconf: dict, keystore_pool:
 def ___decrypt_payload_from_bytes(
     cryptainer_bytes: bytes, keystore_pool: KeystorePoolBase, passphrase_mapper=None
 ) -> tuple:  # FIXME useless?
-    cryptainer = load_from_json_bytes(cryptainer_bytes)
+    cryptainer = load_from_document_bytes(cryptainer_bytes, format="json", strict_json=True)
 
     payload = decrypt_payload_from_cryptainer(
         cryptainer, keystore_pool=keystore_pool, passphrase_mapper=passphrase_mapper

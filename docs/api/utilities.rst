@@ -35,6 +35,8 @@ Serialization
 
 .. autofunction:: wacryptolib.utilities.load_from_json_file
 
+.. autoexception:: wacryptolib.utilities.ExtendedJsonDecodingError
+
 
 Miscellaneous
 +++++++++++++++++++++++++

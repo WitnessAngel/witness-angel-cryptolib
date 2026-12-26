@@ -47,6 +47,45 @@ class DocumentFormatError(ValueError):
     """The format of a document can't be determined, or contradicts its filename."""
 
 
+class ExtendedJsonDecodingError(ValueError):
+    """An Extended JSON document holds an object with a key given twice, or a non-standard constant (NaN, Infinity,
+    -Infinity), which the strict reading of cryptainers and cryptoconfs refuses."""
+
+
+_MAX_DUPLICATE_KEY_REPR_LENGTH = 64
+
+
+def _build_dict_refusing_duplicate_keys(pairs):
+    """Object pairs hook of the strict Extended JSON reader, called for every object, innermost first."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            key_repr = repr(key)
+            if len(key_repr) > _MAX_DUPLICATE_KEY_REPR_LENGTH:
+                key_repr = key_repr[:_MAX_DUPLICATE_KEY_REPR_LENGTH] + "..."
+            raise ExtendedJsonDecodingError("Duplicate key %s in an Extended JSON object" % key_repr)
+        result[key] = value
+    return result
+
+
+def _refuse_non_standard_constant(constant):
+    """Constant hook of the strict Extended JSON reader, called for NaN, Infinity and -Infinity only."""
+    raise ExtendedJsonDecodingError(
+        "Non-standard constant %s in Extended JSON (NaN and infinite floats are written as "
+        '{"$numberDouble": "NaN"} and the like)' % constant
+    )
+
+
+def _load_from_strict_json_bytes(data):
+    """Load Extended JSON bytes like `load_from_json_bytes()`, but raise ExtendedJsonDecodingError on an object holding
+    a key twice, and on the bare constants NaN, Infinity and -Infinity (the $numberDouble wrappers are accepted)."""
+    return load_from_json_bytes(
+        bytes(data),
+        object_pairs_hook=_build_dict_refusing_duplicate_keys,
+        parse_constant=_refuse_non_standard_constant,
+    )
+
+
 def get_recognized_extension(filename: str) -> Optional[str]:
     """Return, in lowercase, the longest recognized extension that `filename` ends with, matched in any
     letter case (`.crypt.json`, `.crypt.cbor`, `.flightbox`, `.crypt`, `.json`, `.cbor`), or None.
@@ -145,9 +184,13 @@ def _check_document_format(format):
         raise ValueError("Unknown document format %r" % (format,))
 
 
-def load_from_document_bytes(data, filename=None, format: Optional[str] = None):
+def load_from_document_bytes(data, filename=None, format: Optional[str] = None, *, strict_json: bool = False):
     """Load a document tree from Extended JSON or WA-CBOR bytes, in the `format` given, or else per
-    `detect_document_format()`. A flightbox file is refused in any case."""
+    `detect_document_format()`. A flightbox file is refused in any case.
+
+    With `strict_json`, an Extended JSON document holding an object with a key given twice, or a bare NaN, Infinity or
+    -Infinity constant, raises ExtendedJsonDecodingError, as cryptainers and cryptoconfs are read; without it, the last
+    value of a duplicate key is kept, as by `load_from_json_bytes()`. WA-CBOR documents always refuse duplicate keys."""
     if format:
         _check_document_format(format)
         _check_not_flightbox_file(data, filename)
@@ -155,14 +198,18 @@ def load_from_document_bytes(data, filename=None, format: Optional[str] = None):
         format = detect_document_format(data, filename=filename)
     if format == DocumentFormat.CBOR:
         return load_from_cbor_bytes(data)
+    if strict_json:
+        return _load_from_strict_json_bytes(data)
     return load_from_json_bytes(bytes(data))
 
 
-def load_from_document_file(filepath, format: Optional[str] = None):
+def load_from_document_file(filepath, format: Optional[str] = None, *, strict_json: bool = False):
     """Same as `load_from_document_bytes`, but reads data from filesystem, at the exact path given."""
     with open(filepath, "rb") as f:
         data = f.read()
-    return load_from_document_bytes(data, filename=os.path.basename(os.fspath(filepath)), format=format)
+    return load_from_document_bytes(
+        data, filename=os.path.basename(os.fspath(filepath)), format=format, strict_json=strict_json
+    )
 
 
 def dump_to_document_bytes(data, format: str) -> bytes:
@@ -210,6 +257,9 @@ def convert_document_tree_to_bytes(data, target_format: str) -> bytes:
 
 
 def convert_document_bytes(data, target_format: str, filename=None) -> bytes:
-    """Convert document bytes, whose format is recognized per `detect_document_format()`, to the target format."""
-    tree = load_from_document_bytes(data, filename=filename)
+    """Convert document bytes, whose format is recognized per `detect_document_format()`, to the target format.
+
+    Extended JSON is read strictly, as with `strict_json` of `load_from_document_bytes()`: a duplicate key would be
+    lost in the target, which WA-CBOR can't even hold."""
+    tree = load_from_document_bytes(data, filename=filename, strict_json=True)
     return convert_document_tree_to_bytes(tree, target_format=target_format)

@@ -1372,11 +1372,11 @@ def test_cli_cryptainer_validate(tmp_path):
     result = runner.invoke(
         cli, base_args + ["cryptainer", "validate", "goodfile.crypt.json.payload"]
     )  # Exists but is not a proper cryptainer!
-    assert result.exit_code == 1
-    assert "is invalid" not in result.stderr
-    # Unhandled exception for now: random ciphertext is neither Extended JSON nor WA-CBOR, and depending on its first
-    # byte, it gives a DocumentFormatError, a WaCborDecodingError, or a JSON parsing error (e.g. UnicodeDecodeError)
-    assert isinstance(result.exc_info[1], ValueError), result.exc_info
+    # Random ciphertext is neither Extended JSON nor WA-CBOR, and depending on its first byte, it gives a
+    # DocumentFormatError, a WaCborDecodingError, or a JSON parsing error (e.g. UnicodeDecodeError), all reported
+    assert result.exit_code == 2
+    assert "Cryptainer file 'goodfile.crypt.json.payload' is invalid" in result.stderr
+    assert isinstance(result.exception, SystemExit), result.exc_info
 
     result = runner.invoke(cli, base_args + ["cryptainer", "validate", "badcryptainer.crypt"])
     assert result.exit_code == 2
@@ -3561,3 +3561,86 @@ def test_cli_encrypt_applies_encryption_limits(tmp_path):
         result = runner.invoke(cli, base_args + ["cryptainer", "decrypt", "report.crypt.json", "-o", "decrypted.txt"])
         assert result.exit_code == 0, result.stderr
         assert pathlib.Path("decrypted.txt").read_bytes() == b"content"
+
+
+# --- Strict Extended JSON reading (strict-extended-json-reading) ---
+
+
+def test_cli_reads_cryptoconfs_and_converted_documents_strictly(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem():
+        cryptoconf_text = dump_to_json_str(SIMPLE_CRYPTOCONF)
+        duplicate_layers_text = '{"payload_cipher_layers": [], ' + cryptoconf_text[1:]
+        pathlib.Path("conf.json").write_text(duplicate_layers_text, encoding="utf8")
+
+        for command in [["cryptoconf", "validate", "conf.json"], ["cryptoconf", "summarize", "conf.json"]]:
+            result = runner.invoke(cli, base_args + command)
+            assert result.exit_code == 2, (command, result.stderr)
+            assert "Couldn't load document file 'conf.json'" in result.stderr
+            assert "Duplicate key 'payload_cipher_layers' in an Extended JSON object" in result.stderr
+            assert "Traceback" not in result.stderr
+
+        pathlib.Path("video.mp4").write_bytes(b"video content")
+        pathlib.Path("nan_conf.json").write_text(
+            cryptoconf_text[:-1] + ', "keychain_uid_float": NaN}', encoding="utf8"
+        )
+        result = runner.invoke(cli, base_args + ["encrypt", "video.mp4", "-c", "nan_conf.json"])
+        assert result.exit_code == 2, result.stderr
+        assert "Couldn't load document file 'nan_conf.json'" in result.stderr
+        assert "Non-standard constant NaN in Extended JSON" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not any(cryptainer_storage.iterdir())
+
+        pathlib.Path("meta.json").write_text('{"owner": "a", "devices": [{"id": 1, "id": 2}]}', encoding="utf8")
+        result = runner.invoke(cli, base_args + ["convert-format", "meta.json", "-o", "meta.cbor"])
+        assert result.exit_code == 1, result.stderr
+        assert "Couldn't load document file 'meta.json'" in result.stderr
+        assert "Duplicate key 'id' in an Extended JSON object" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not pathlib.Path("meta.cbor").exists()
+
+        result = runner.invoke(cli, base_args + ["convert-format", "nan_conf.json"])
+        assert result.exit_code == 1, result.stderr
+        assert "Non-standard constant NaN" in result.stderr
+        assert not pathlib.Path("nan_conf.cbor").exists()
+
+
+def test_cli_cryptainer_commands_report_unparseable_cryptainers(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem():
+        pathlib.Path("data.txt").write_bytes(b"some data")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.txt", "-o", "x"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        cryptainer_path = cryptainer_storage / "x.crypt.json"
+        cryptainer_text = cryptainer_path.read_text(encoding="utf8")
+        cryptainer_uid = json.loads(cryptainer_text)["cryptainer_uid"]
+
+        # Truncated cryptainer
+        cryptainer_path.write_text(cryptainer_text[: len(cryptainer_text) // 2], encoding="utf8")
+        result = runner.invoke(cli, base_args + ["cryptainer", "validate", "x.crypt.json"])
+        assert result.exit_code == 2, result.stderr
+        assert isinstance(result.exception, SystemExit)
+        assert "Cryptainer file 'x.crypt.json' is invalid" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        # Cryptainer whose root object holds cryptainer_uid twice
+        cryptainer_path.write_text(
+            '{"cryptainer_uid": %s, ' % json.dumps(cryptainer_uid) + cryptainer_text[1:], encoding="utf8"
+        )
+        for command, expected_message in [
+            (["cryptainer", "validate", "x.crypt.json"], "Cryptainer file 'x.crypt.json' is invalid"),
+            (["cryptainer", "summarize", "x.crypt.json"], "Couldn't load cryptainer 'x.crypt.json'"),
+            (["cryptainer", "decrypt", "x.crypt.json", "-o", "decrypted.txt"], "x.crypt.json"),
+        ]:
+            result = runner.invoke(cli, base_args + command)
+            assert result.exit_code != 0, (command, result.stdout)
+            assert isinstance(result.exception, SystemExit), (command, result.exception)
+            assert expected_message in result.stderr, (command, result.stderr)
+            assert "Duplicate key 'cryptainer_uid' in an Extended JSON object" in result.stderr, command
+            assert "Traceback" not in result.stderr
+            assert "payload_cipher_layers" not in result.stdout  # No summary printed
+        assert not pathlib.Path("decrypted.txt").exists()

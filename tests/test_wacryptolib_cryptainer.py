@@ -7488,3 +7488,132 @@ def test_cryptoconf_fit_for_wacbor_with_nesting_cap_disabled(tmp_path, shared_se
         encrypt_payload_into_cryptainer(
             b"abc", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, cryptainer_file_format="flightbox"
         )
+
+
+# --- Strict Extended JSON reading (strict-extended-json-reading) ---
+
+
+def _get_cryptainer_bytes_with_duplicate_metadata_key(document_format):
+    """Bytes of a cryptainer whose metadata holds the key "device" twice, in Extended JSON or WA-CBOR."""
+    from wacryptolib.utilities import dump_to_document_bytes
+
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"strict payload",
+        cryptoconf=SIMPLE_CRYPTOCONF,
+        cryptainer_metadata={"device": "first", "devicf": "second"},
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+    )
+    cryptainer_bytes = dump_to_document_bytes(cryptainer, format=document_format)
+    if document_format == DocumentFormat.JSON:
+        old, new = b'"devicf"', b'"device"'
+    else:
+        old, new = b"\x66devicf", b"\x66device"  # Same length, so the WA-CBOR item stays well-formed
+    assert cryptainer_bytes.count(old) == 1
+    return cryptainer_bytes.replace(old, new)
+
+
+def test_cryptainers_with_duplicate_key_are_refused_when_loaded(tmp_path):
+    from wacryptolib.utilities import ExtendedJsonDecodingError, WaCborDecodingError
+
+    json_cryptainer_bytes = _get_cryptainer_bytes_with_duplicate_metadata_key(DocumentFormat.JSON)
+    assert load_from_json_bytes(json_cryptainer_bytes)["cryptainer_metadata"] == {"device": "second"}  # Lax
+
+    cryptainer_dir = tmp_path / "cryptainers"
+    cryptainer_dir.mkdir()
+    for filename in ["strict.crypt.json", "legacy.crypt", "unfinished.crypt.json" + CRYPTAINER_TEMP_SUFFIX]:
+        (cryptainer_dir / filename).write_bytes(json_cryptainer_bytes)
+        with pytest.raises(ExtendedJsonDecodingError, match="Duplicate key 'device' in an Extended JSON object"):
+            load_cryptainer_from_filesystem(cryptainer_dir / filename)
+    (cryptainer_dir / "strict.crypt.cbor").write_bytes(
+        _get_cryptainer_bytes_with_duplicate_metadata_key(DocumentFormat.CBOR)
+    )
+    with pytest.raises(WaCborDecodingError, match="Duplicate map key 'device'"):
+        load_cryptainer_from_filesystem(cryptainer_dir / "strict.crypt.cbor")
+
+    storage = CryptainerStorage(keystore_pool=DUMMY_KEYSTORE_POOL, cryptainer_dir=cryptainer_dir)
+    for cryptainer_name, exception_class in [
+        ("strict.crypt.json", ExtendedJsonDecodingError),
+        ("legacy.crypt", ExtendedJsonDecodingError),
+        ("strict.crypt.cbor", WaCborDecodingError),
+    ]:
+        with pytest.raises(exception_class, match="Duplicate"):
+            storage.load_cryptainer_from_storage(cryptainer_name)
+        with pytest.raises(exception_class, match="Duplicate"):
+            storage.decrypt_cryptainer_from_storage(cryptainer_name)
+
+
+def test_cryptainer_with_nan_metadata_float_is_written_and_loaded(tmp_path):
+    import math
+
+    for cryptainer_file_format in [DocumentFormat.JSON, DocumentFormat.CBOR]:
+        (tmp_path / cryptainer_file_format).mkdir()
+        storage = CryptainerStorage(
+            keystore_pool=DUMMY_KEYSTORE_POOL,
+            default_cryptoconf=SIMPLE_CRYPTOCONF,
+            cryptainer_dir=tmp_path / cryptainer_file_format,
+            cryptainer_file_format=cryptainer_file_format,
+        )
+        cryptainer_name = storage.encrypt_file(
+            filename_base="nan", payload=b"abc", cryptainer_metadata={"value": float("nan"), "limit": float("inf")}
+        )
+        cryptainer_bytes = (tmp_path / cryptainer_file_format / cryptainer_name).read_bytes()
+        if cryptainer_file_format == DocumentFormat.JSON:
+            assert b'{"$numberDouble": "NaN"}' in cryptainer_bytes  # Not a bare constant
+        cryptainer = storage.load_cryptainer_from_storage(cryptainer_name)
+        assert math.isnan(cryptainer["cryptainer_metadata"]["value"])
+        assert cryptainer["cryptainer_metadata"]["limit"] == math.inf
+        assert storage.decrypt_cryptainer_from_storage(cryptainer_name)[0] == b"abc"
+
+
+def test_key_structures_with_duplicate_key_are_refused():
+    from wacryptolib.trustee import check_key_struct_metadata
+    from wacryptolib.utilities.document_utils import ExtendedJsonDecodingError
+
+    cryptainer = encrypt_payload_into_cryptainer(
+        b"strict payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=DUMMY_KEYSTORE_POOL
+    )
+    check_cryptainer_sanity(cryptainer)
+
+    # A readable Extended JSON cipherdict holding a key twice
+    payload_cipher_layer = cryptainer["payload_cipher_layers"][0]
+    key_ciphertext = payload_cipher_layer["key_ciphertext"]
+    first_key, first_value = next(iter(load_from_json_bytes(key_ciphertext).items()))
+    forged_cryptainer = copy.deepcopy(cryptainer)
+    forged_cryptainer["payload_cipher_layers"][0]["key_ciphertext"] = (
+        b"{" + dump_to_json_bytes({first_key: first_value})[1:-1] + b", " + key_ciphertext[1:]
+    )
+    with pytest.raises(SchemaValidationError, match="Duplicate key %r" % first_key):
+        check_cryptainer_sanity(forged_cryptainer)
+
+    # An inner key struct holding a key twice, as an encryptor could serialize it
+    original_dump_to_json_bytes = FlightboxUtilitiesImpl.dump_to_json_bytes
+
+    def _dump_to_json_bytes_with_duplicate_key(self, data):
+        data_bytes = original_dump_to_json_bytes(self, data)
+        if isinstance(data, dict) and set(data) == {"key_bytes", "cryptainer_metadata"}:
+            data_bytes = b'{"cryptainer_metadata": null, ' + data_bytes[1:]
+        return data_bytes
+
+    with patch.object(FlightboxUtilitiesImpl, "dump_to_json_bytes", _dump_to_json_bytes_with_duplicate_key):
+        forged_cryptainer = encrypt_payload_into_cryptainer(
+            b"strict payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=DUMMY_KEYSTORE_POOL
+        )
+    check_cryptainer_sanity(forged_cryptainer)  # The key struct is encrypted
+    operation_report = OperationReport()
+    payload = decrypt_payload_from_cryptainer(
+        forged_cryptainer, keystore_pool=DUMMY_KEYSTORE_POOL, operation_report=operation_report
+    )[0]
+    assert payload is None
+    error_entry = operation_report.get_error_entries()[0]
+    assert error_entry["entry_type"] == DecryptionErrorType.ASYMMETRIC_DECRYPTION_ERROR
+    assert "Unparseable key struct, in format 'json' (ExtendedJsonDecodingError" in str(error_entry["entry_exception"])
+
+    key_struct_bytes = (
+        b'{"cryptainer_metadata": null, ' + dump_to_json_bytes(dict(key_bytes=b"x" * 32, cryptainer_metadata=None))[1:]
+    )
+    with pytest.raises(DecryptionIntegrityError, match="Malformed key struct") as exc_info:
+        check_key_struct_metadata(key_struct_bytes, cryptainer_metadata=None)
+    assert isinstance(exc_info.value.__cause__, ExtendedJsonDecodingError)
+    check_key_struct_metadata(
+        dump_to_json_bytes(dict(key_bytes=b"x" * 32, cryptainer_metadata=None)), cryptainer_metadata=None
+    )

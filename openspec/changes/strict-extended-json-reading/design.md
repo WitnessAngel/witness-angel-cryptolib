@@ -189,3 +189,27 @@ include cryptainers of the releases 0.9, 0.10 and 0.11.
 
 No format change, and no writer change. Documents written by any release keep loading (D5, D6). Rollback is
 reverting the change.
+
+## Implementation notes
+
+- Corpus gate (D5, tasks 2.1 and 2.2): nothing was refused, so the change went on. The check of
+  `tests/_compatibility_corpus.py` (`check_strict_extended_json_reading()`) strictly loaded the 257 Extended JSON
+  document assets (45 cryptoconfs, 46 cryptainers, 139 cipherdicts, 27 signatures) and the 75 readable Extended JSON
+  key ciphertexts of the cryptainer assets, and read cryptoconfs and cryptainers of all 10 generations. The probe of
+  D5 counted 101 key ciphertexts, by a counting not given; the corpus holds 116 key ciphertexts in all, the 41 others
+  being WA-CBOR ones. The check skips WA-CBOR assets refused by their own decoder (the invalid cryptoconfs of
+  `cryptoconfs/2026_cbor_pairs/invalid/`, e.g. `duplicate_key.cryptoconf.cbor`), and flightbox files refused as
+  such. With the strict call sites in place, the whole of `tests/test_compatibility_fixtures.py` passes, decryption of
+  every generation included.
+- `check_key_ciphertext_formats()` of the corpus module parses Extended JSON key ciphertexts with the private
+  `_load_from_strict_json_bytes()`, like `load_key_structure_bytes()` does, rather than through
+  `load_from_document_bytes()`, since key ciphertexts are not documents with a filename.
+- `cryptainer validate` reports parsing errors with `%s`, giving the message of the error, whereas validation errors
+  keep their `%r`. The existing test `test_cli_cryptainer_validate`, which expected a traceback (exit status 1) for a
+  payload file given as a cryptainer, now expects this usage error (exit status 2), which is the fix of D7; and
+  `test_key_ciphertext_format_contradicting_the_content` patches `_load_from_strict_json_bytes` instead of
+  `load_from_json_bytes` in `cryptainer/_base.py`, which no longer imports the latter.
+- Temporary `x.crypt.json~` cryptainers are tested through `load_cryptainer_from_filesystem()` only, since storages
+  don't serve them by name.
+- The documentation build (`sphinx -W`) gives no warning for the new entry of `docs/api/utilities.rst`. Run outside
+  tox, it gives 24 warnings of the CLI tutorial, whose `flightbox` commands were not in the `PATH`; they are unrelated.

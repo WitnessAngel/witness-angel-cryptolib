@@ -18,7 +18,7 @@ from wacryptolib.cryptainer import CRYPTAINER_SUFFIXES, CRYPTAINER_TEMP_SUFFIX, 
     is_cryptainer_cryptoconf_streamable, CryptainerEncryptionPipeline, _get_offloaded_file_path, split_cryptainer_suffix,     get_cryptainer_suffix, \
     KEY_CIPHERTEXT_FORMATS, KEY_CIPHERTEXT_FORMAT_JSON, FLIGHTBOX_FILE_FORMAT, get_cryptainer_document_format, \
     OperationReport, DecryptionErrorType, DecryptionErrorCriticity, check_cryptoconf_fits_cryptainer_file_format
-from wacryptolib.cryptainer._filesystem import _is_flightbox_filename
+from wacryptolib.cryptainer._filesystem import _is_flightbox_filename, _has_finished_sibling_cryptainer
 from wacryptolib.exceptions import FlightboxFileError, AmbiguousCryptainerNameError
 from wacryptolib.keystore import KeystorePoolBase
 from wacryptolib.utilities import get_utc_now_date, is_file_basename, catch_and_log_exception, synchronized, \
@@ -366,14 +366,32 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         return self._purge_exceeding_cryptainers()
 
     def _purge_exceeding_cryptainers(self) -> int:
-        """Purge cryptainers first by date, then total quota, then count, depending on instance settings.
+        """Purge stale temporary cryptainers, then cryptainers by date, then total quota, then count, depending on
+        instance settings.
 
-        Unfinished cryptainers are included in the purge, since we assume they are forsaken if they are still pending
-        at this time, except those which an encryption in progress in this storage instance is writing (an open
-        encryption stream, or a background encryption), which are neither deleted nor counted.
+        Temporary cryptainers lying next to their finished cryptainer (e.g. left by a crash between the final dump
+        and the deletion of the savegame) are always deleted first, whatever the settings, since the finished
+        cryptainer holds the same recording; their shared payload file is kept (see
+        `delete_cryptainer_from_filesystem()`).
+
+        Other unfinished cryptainers are included in the purge, since we assume they are forsaken if they are still
+        pending at this time, except those which an encryption in progress in this storage instance is writing (an
+        open encryption stream, or a background encryption), which are neither deleted nor counted.
         """
 
         deleted_cryptainer_count = 0
+
+        in_progress_cryptainer_names = self._get_in_progress_cryptainer_names()
+        for cryptainer_filepath in self.list_cryptainer_names(as_absolute_paths=True, finished=False):
+            if cryptainer_filepath.name in in_progress_cryptainer_names:
+                continue  # E.g. a stream between its final dump and the deletion of its savegame
+            if _has_finished_sibling_cryptainer(cryptainer_filepath):
+                logger.info(
+                    "Deleting stale temporary cryptainer %s, lying next to its finished cryptainer",
+                    cryptainer_filepath.name,
+                )
+                self._delete_cryptainer(Path(cryptainer_filepath.name))
+                deleted_cryptainer_count += 1
 
         if self._max_cryptainer_age is not None:  # FIRST these, since their deletion is unconditional
             cryptainer_dicts = self._list_purgeable_cryptainer_properties(with_age=True)
@@ -609,6 +627,12 @@ class CryptainerStorage(ReadonlyCryptainerStorage):
         Create and return a cryptainer encryption stream.
 
         Purges exceeding cryptainers and pending results beforehand.
+
+        If the stream fails or is aborted before finalization, and its initial cryptainer was dumped, its temporary
+        cryptainer ("<name>~") and the ciphertext written until then are kept for recovery (decryption with
+        `allow_unfinished=True`), and purged later like other unfinished cryptainers; without initial cryptainer,
+        nothing is left. The interval between the commits of the recording to the storage device can be given as
+        `sync_interval` in `cryptainer_encryption_stream_extra_kwargs` (see CryptainerEncryptionPipeline).
         """
 
         cryptainer_encryption_stream_class = cryptainer_encryption_stream_class or CryptainerEncryptionPipeline

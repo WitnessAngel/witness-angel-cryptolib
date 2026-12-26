@@ -32,14 +32,31 @@ def _get_final_cryptainer_filename(cryptainer_filepath) -> str:
     return filename
 
 
-def _write_bytes_or_delete_file(filepath: Path, data: bytes) -> None:
+def _has_finished_sibling_cryptainer(cryptainer_filepath) -> bool:
+    """Whether a temporary DOCUMENT cryptainer ("x.crypt.json~", "x.crypt.cbor~", legacy "x.crypt~") lies next to the
+    finished cryptainer of its final name, in which case their shared payload file belongs to the finished one (it
+    is a stale savegame, e.g. left by a crash between the final dump and the deletion of the savegame).
+
+    Always False for finished cryptainers and for flightbox files, which hold their own ciphertext."""
+    cryptainer_filepath = Path(cryptainer_filepath)
+    if not cryptainer_filepath.name.endswith(CRYPTAINER_TEMP_SUFFIX) or _is_flightbox_filename(cryptainer_filepath):
+        return False
+    return os.path.lexists(cryptainer_filepath.with_name(_get_final_cryptainer_filename(cryptainer_filepath)))
+
+
+def _write_bytes_or_delete_file(filepath: Path, data: bytes, commit_to_storage_device: bool = False) -> None:
     """Write a whole file, and delete it if this write fails, so that no partial file remains.
+
+    With `commit_to_storage_device`, the file is flushed and committed (`os.fsync()`) before being closed.
 
     A file which couldn't even be opened for writing (e.g. a read-only existing one) is left untouched."""
     output_stream = open(filepath, mode="wb")
     try:
         with output_stream:  # Its closing may fail too (e.g. disk full when flushing)
             output_stream.write(data)
+            if commit_to_storage_device:
+                output_stream.flush()
+                os.fsync(output_stream.fileno())
     except BaseException:
         with suppress(OSError):  # A cleanup failure must not replace the original error
             filepath.unlink(missing_ok=True)
@@ -185,9 +202,13 @@ def load_cryptainer_from_filesystem(
 def delete_cryptainer_from_filesystem(cryptainer_filepath):
     """Delete a cryptainer file and its potential offloaded payload file.
 
-    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is left untouched."""
+    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is left untouched.
+
+    A temporary cryptainer ("x.crypt.json~") lying next to its finished cryptainer ("x.crypt.json") is a stale
+    savegame, whose payload file is the one of the finished cryptainer: only the temporary file is deleted."""
+    has_finished_sibling = _has_finished_sibling_cryptainer(cryptainer_filepath)  # Before any deletion
     os.remove(cryptainer_filepath)  # TODO - additional retries if file access error?
-    if _is_flightbox_filename(cryptainer_filepath):
+    if has_finished_sibling or _is_flightbox_filename(cryptainer_filepath):
         return
     offloaded_file_path = _get_offloaded_file_path(cryptainer_filepath)
     if offloaded_file_path.exists():
@@ -198,10 +219,12 @@ def delete_cryptainer_from_filesystem(cryptainer_filepath):
 def get_cryptainer_size_on_filesystem(cryptainer_filepath):
     """Return the total size in bytes occupied by a cryptainer and its potential offloaded payload file.
 
-    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is not counted."""
+    A flightbox file (by its name) has no payload file: a file named after it with ".payload" is not counted. Nor is
+    the payload file of a stale temporary cryptainer lying next to its finished cryptainer, which owns it (see
+    `delete_cryptainer_from_filesystem()`)."""
     cryptainer_filepath = Path(cryptainer_filepath)
     size = cryptainer_filepath.stat().st_size  # FIXME - Might fail if file got deleted concurrently
-    if _is_flightbox_filename(cryptainer_filepath):
+    if _is_flightbox_filename(cryptainer_filepath) or _has_finished_sibling_cryptainer(cryptainer_filepath):
         return size
     offloaded_file_path = _get_offloaded_file_path(cryptainer_filepath)
     if offloaded_file_path.exists():

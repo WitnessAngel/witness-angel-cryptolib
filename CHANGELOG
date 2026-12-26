@@ -520,6 +520,24 @@ Development
   storage (loads, decryptions, sanity checks, deletions, and the `cryptainer` commands), several matches raising the
   new `AmbiguousCryptainerNameError`; the warning about a cryptainer with the same basename in another format compares
   NFC forms; passphrases keep their treatment (stripped, NFKC, UTF-8)
+* Fix a data loss: a stale temporary cryptainer `x.crypt.json~` (or `x.crypt.cbor~`, legacy `x.crypt~`) left next to
+  its finished cryptainer, e.g. by a crash between the final dump and the deletion of the savegame, shares its payload
+  file `x.crypt.json.payload`, which `delete_cryptainer_from_filesystem()`, `CryptainerStorage.delete_cryptainer()`
+  and storage purges deleted with it; such a stale temporary cryptainer now only deletes its own file, its size
+  (`get_cryptainer_size_on_filesystem()`, `list_cryptainer_properties(with_size=True)`, quota purges) excludes that
+  payload file, and storage purges delete it first, whatever their settings, since its finished cryptainer holds the
+  same recording (OpenSpec change `keep-unfinished-cryptainers-for-recovery`, CPY3-4)
+* A recording which fails after its savegame was written (an encryption stream created with
+  `dump_initial_cryptainer=True` whose `encrypt_chunk()` or `finalize_cryptainer()` raises, or which is aborted)
+  keeps its temporary cryptainer and the ciphertext written until then, for decryption with `allow_unfinished=True`,
+  as specified now (decision 3 of CPY3-4); without savegame, nothing remains
+* `CryptainerEncryptionPipeline` hands each output of the cipher to the operating system at once, offloaded payload
+  files of document cryptainers included, and commits the file receiving the ciphertext to the storage device
+  (`os.fsync()`) at most every `sync_interval` seconds (new argument, 10 by default, `None` to only commit at
+  finalization; also an argument of `FlightboxFileStreamWriter`), so that a crash or a power cut loses about that
+  much of a recording; storages and sensors pass it through `cryptainer_encryption_stream_extra_kwargs`, and
+  `encrypt_payload_and_stream_cryptainer_to_filesystem()` disables it; at finalization, the payload file is committed
+  before the finished cryptainer is written, and the finished cryptainer is committed before the savegame is deleted
 
 
 

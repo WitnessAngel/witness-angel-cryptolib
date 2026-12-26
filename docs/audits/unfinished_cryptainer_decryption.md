@@ -13,6 +13,19 @@ not checked. AES_CBC layers decrypt their whole blocks without unpadding. Valida
 shared payload of `foo.crypt` and a stale `foo.crypt~`, and writer flush/fsync), integer
 indexes (they still reach only finished cryptainers), and decision 3 of the review (keeping the
 savegame and partial payload when a pipeline fails).
+
+Update of 2026-12-26 (OpenSpec change `keep-unfinished-cryptainers-for-recovery`): decision 3
+is confirmed and specified: a pipeline failing after its savegame was written keeps the savegame
+and the payload written until then, for decryption with `allow_unfinished`, and a failure before
+it deletes the payload file. Section 6, point 1 is fixed: a stale `foo.crypt~` next to its
+`foo.crypt` only deletes its own file, its size excludes the shared payload, and storage purges
+delete it first, whatever their settings. Point 2 was done on 2026-12-20 (the report mentions the
+padding bytes of AES_CBC layers). Point 3 is done: each output of the cipher is flushed to the
+operating system at once, the ciphertext file is committed (`fsync`) every `sync_interval`
+seconds (10 by default) while recording, and at finalization the payload is committed before
+the finished cryptainer, which is committed before the savegame is deleted. Point 4
+(authenticating partial recordings) stays out of scope. Integer indexes still reach only
+finished cryptainers.
 Scope: how to decrypt "unfinished" cryptainers (state `STARTED`, left behind
 when a recording stops before `finalize()`: crash, power loss, destroyed
 device), and how to tell users what such a decryption can and cannot

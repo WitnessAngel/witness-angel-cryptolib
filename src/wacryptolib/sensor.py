@@ -405,7 +405,9 @@ class PeriodicEncryptionStreamMixin:
         return filename
 
     def _get_cryptainer_encryption_stream_creation_kwargs(self) -> dict:
-        """Good hook to provide e.g. cryptainer_encryption_stream_class and/or cryptainer_encryption_stream_extra_kwargs parameters"""
+        """Good hook to provide e.g. cryptainer_encryption_stream_class and/or cryptainer_encryption_stream_extra_kwargs parameters,
+        for instance `dict(cryptainer_encryption_stream_extra_kwargs=dict(sync_interval=30))` to commit recordings
+        to the storage device every 30 seconds instead of 10 (None: only at finalization)."""
         return {}
 
     def _build_cryptainer_encryption_stream(self):  # FIXME rename to encryption-pipeline ???
@@ -422,7 +424,13 @@ class PeriodicEncryptionStreamMixin:
 
 
 class PeriodicSubprocessStreamRecorder(PeriodicEncryptionStreamMixin, PeriodicSensorRestarter):
-    """THIS IS PRIVATE API"""
+    """THIS IS PRIVATE API
+
+    Each recording goes to a cryptainer encryption stream dumping its initial cryptainer: if the recording fails
+    (e.g. the encryption of a chunk raises), its temporary cryptainer and the ciphertext written until then are
+    kept for recovery, as after a crash, and can be decrypted with `allow_unfinished=True`; a stream which received
+    no data at all is discarded instead. While recording, the ciphertext is committed to the storage device every
+    few seconds (see `_get_cryptainer_encryption_stream_creation_kwargs()`)."""
 
     # How much data to push to encryption stream at the same time
     subprocess_data_chunk_size = 2 * 1024**2

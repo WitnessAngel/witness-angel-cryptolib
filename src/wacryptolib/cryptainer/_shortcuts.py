@@ -62,6 +62,7 @@ def encrypt_payload_and_stream_cryptainer_to_filesystem(
         keystore_pool=keystore_pool,
         dump_initial_cryptainer=False,
         key_ciphertext_format=key_ciphertext_format,
+        sync_interval=None,  # Without savegame there is nothing to recover anyway, and finalization commits
     )
 
     try:

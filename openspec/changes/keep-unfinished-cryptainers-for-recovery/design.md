@@ -95,3 +95,21 @@ by the pipeline's final dump. Then it deletes the savegame. Flightbox files alre
 
 No format change. Existing storages holding stale savegames get them deleted at their next purge, and their finished
 cryptainers keep their payloads. Rollback is reverting the change.
+
+## Implementation notes
+
+- `sync_interval` must be `None` or a number of seconds `>= 0`; anything else (negative, NaN) raises `ValueError`
+  before any file is created. `FlightboxFileStreamWriter` gets the same default as the pipeline (10 seconds), and
+  `write_flightbox_file()`, a one-call writer committing once complete, passes `sync_interval=None`, like the
+  streaming shortcut.
+- The interval logic is shared by both writers (`_PeriodicCommitClock` in `_flightbox_file.py`); the payload file of
+  document cryptainers is wrapped in `_PayloadFileWriter` (`_encryption_pipeline.py`), which ignores empty writes, as
+  `FlightboxFileStreamWriter.write()` already did, so that the empty output of a cipher's finalization triggers no
+  extra commit.
+- The savegame dumped at creation is not committed by itself: before the first periodic commit there is little to
+  recover, and committing it would add one `fsync` per recording at its start.
+- The final dump of the pipeline serializes the cryptainer and writes it through
+  `_write_bytes_or_delete_file(..., commit_to_storage_device=True)` directly, instead of through
+  `dump_cryptainer_to_filesystem()`, which keeps its behaviour.
+- The first step of the purge lists the unfinished cryptainers as absolute paths (not through `_make_absolute()`),
+  skipping those in `_get_in_progress_cryptainer_names()`.

@@ -1254,6 +1254,193 @@ def test_cryptainer_encryption_pipeline_failed_state(tmp_path, dump_initial_cryp
     assert cryptainer["cryptainer_state"] == CRYPTAINER_STATES.FINISHED
 
 
+STREAM_CIPHER_CRYPTOCONF_NO_SIGNING = dict(  # Its cipher outputs each chunk at once, without block buffering
+    payload_cipher_layers=[
+        dict(
+            payload_cipher_algo="CHACHA20_POLY1305",
+            key_cipher_layers=[dict(key_cipher_algo="RSA_OAEP", key_cipher_trustee=LOCAL_KEYFACTORY_TRUSTEE_MARKER)],
+            payload_ciphertext_signatures=[],
+        )
+    ]
+)
+
+
+@pytest.mark.parametrize("failure_mode", ["chunk_failure", "abort"])
+@pytest.mark.parametrize("cryptainer_filename", ["rec.crypt.json", "rec.crypt.cbor", "rec.flightbox"])
+def test_failed_recording_is_kept_for_recovery(tmp_path, cryptainer_filename, failure_mode):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / cryptainer_filename
+    savegame_filepath = tmp_path / (cryptainer_filename + "~")
+    is_flightbox_file = cryptainer_filename.endswith(".flightbox")
+    chunks = [b"A" * 300, b"B" * 300, b"C" * 300]
+
+    def _build_pipeline(dump_initial_cryptainer):
+        return CryptainerEncryptionPipeline(
+            cryptainer_filepath,
+            cryptoconf=SIMPLE_CRYPTOCONF_NO_SIGNING,
+            cryptainer_metadata=None,
+            signature_policy=None,
+            keystore_pool=keystore_pool,
+            dump_initial_cryptainer=dump_initial_cryptainer,
+        )
+
+    def _break_recording(pipeline):
+        if failure_mode == "abort":
+            pipeline.abort()
+            return
+        with patch.object(pipeline._encryption_pipeline, "encrypt_chunk", side_effect=OSError(5, "Input/output error")):
+            with pytest.raises(OSError, match="Input/output error"):
+                pipeline.encrypt_chunk(b"D" * 300)
+
+    # With its savegame, a broken recording keeps it and its ciphertext, decryptable as an unfinished cryptainer
+
+    pipeline = _build_pipeline(dump_initial_cryptainer=True)
+    for chunk in chunks:
+        pipeline.encrypt_chunk(chunk)
+    _break_recording(pipeline)
+    expected_filepaths = [savegame_filepath] if is_flightbox_file else [tmp_path / (cryptainer_filename + ".payload"), savegame_filepath]
+    assert sorted(tmp_path.iterdir()) == sorted(expected_filepaths)
+    assert not cryptainer_filepath.exists()
+
+    unfinished_cryptainer = load_cryptainer_from_filesystem(savegame_filepath, include_payload_ciphertext=True)
+    assert unfinished_cryptainer["cryptainer_state"] == CRYPTAINER_STATES.STARTED
+    result, operation_report = decrypt_payload_from_cryptainer(
+        unfinished_cryptainer, keystore_pool=keystore_pool, allow_unfinished=True
+    )
+    plaintext = b"".join(chunks)
+    assert result and plaintext.startswith(result)
+    assert len(result) == 896  # AES_CBC kept back the last incomplete block of the chunks received
+    assert operation_report.get_error_entries()[0]["entry_message"] == UNFINISHED_CRYPTAINER_ENTRY_MESSAGE
+
+    for filepath in tmp_path.iterdir():
+        filepath.unlink()
+
+    # Without savegame, nothing remains
+
+    pipeline = _build_pipeline(dump_initial_cryptainer=False)
+    for chunk in chunks:
+        pipeline.encrypt_chunk(chunk)
+    _break_recording(pipeline)
+    assert not list(tmp_path.iterdir())
+
+
+def _get_monotonic_clock_mock(start=1000.0):
+    clock = mock.Mock()
+    clock.now = start
+    clock.monotonic = lambda: clock.now
+    return clock
+
+
+@pytest.mark.parametrize("cryptainer_filename", ["rec.crypt.json", "rec.crypt.cbor", "rec.flightbox"])
+def test_cryptainer_encryption_pipeline_commits_recordings(tmp_path, cryptainer_filename):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / cryptainer_filename
+    is_flightbox_file = cryptainer_filename.endswith(".flightbox")
+    ciphertext_filepath = tmp_path / (cryptainer_filename + ("~" if is_flightbox_file else ".payload"))
+    real_fsync = os.fsync
+    fsync_listings = []  # Names of the files present at each commit, and the name of the file committed
+
+    def _fake_fsync(fd):
+        fd_stat = os.fstat(fd)
+        listing = sorted(filepath.name for filepath in tmp_path.iterdir())
+        committed_names = [
+            filepath.name
+            for filepath in tmp_path.iterdir()
+            if os.path.samestat(os.stat(filepath), fd_stat)
+        ]
+        fsync_listings.append((committed_names[0] if committed_names else None, listing))
+        real_fsync(fd)
+
+    def _build_pipeline(**extra_kwargs):
+        return CryptainerEncryptionPipeline(
+            cryptainer_filepath,
+            cryptoconf=STREAM_CIPHER_CRYPTOCONF_NO_SIGNING,
+            cryptainer_metadata=None,
+            signature_policy=None,
+            keystore_pool=keystore_pool,
+            dump_initial_cryptainer=True,
+            **extra_kwargs,
+        )
+
+    for sync_interval in (-1, float("nan"), float("-inf")):
+        with pytest.raises(ValueError, match="Sync interval"):
+            _build_pipeline(sync_interval=sync_interval)
+    assert not list(tmp_path.iterdir())
+
+    clock = _get_monotonic_clock_mock()
+    with patch("wacryptolib.cryptainer._flightbox_file.time", clock), patch("os.fsync", _fake_fsync):
+
+        # Ciphertext visible to other file handles after each chunk, and periodic commits
+
+        pipeline = _build_pipeline(sync_interval=1)
+        initial_commit_count = len(fsync_listings)  # The head of a flightbox file
+        assert initial_commit_count == (1 if is_flightbox_file else 0)
+        previous_size = ciphertext_filepath.stat().st_size
+        for _ in range(6):  # 3 seconds of recording
+            pipeline.encrypt_chunk(b"x" * 100)
+            clock.now += 0.5
+            size = ciphertext_filepath.stat().st_size
+            assert size >= previous_size + 100  # Not buffered in the process
+            previous_size = size
+        # Not on every chunk, but every second
+        assert [name for name, _ in fsync_listings[initial_commit_count:]] == [ciphertext_filepath.name] * 2
+        del fsync_listings[:]
+
+        pipeline.finalize_cryptainer()
+        if is_flightbox_file:  # Its tail, then the rename
+            assert fsync_listings == [(ciphertext_filepath.name, [ciphertext_filepath.name])]
+        else:  # The payload file before the final cryptainer exists, the final cryptainer before the savegame deletion
+            savegame_name = cryptainer_filename + "~"
+            assert fsync_listings == [
+                (ciphertext_filepath.name, sorted([ciphertext_filepath.name, savegame_name])),
+                (cryptainer_filename, sorted([ciphertext_filepath.name, savegame_name, cryptainer_filename])),
+            ]
+        assert not (tmp_path / (cryptainer_filename + "~")).exists()
+        result, _ = decrypt_payload_from_cryptainer(
+            load_cryptainer_from_filesystem(cryptainer_filepath), keystore_pool=keystore_pool
+        )
+        assert result == b"x" * 600
+        for filepath in tmp_path.iterdir():
+            filepath.unlink()
+        del fsync_listings[:]
+
+        # Without interval, only the finalization commits (and the head of a flightbox file)
+
+        pipeline = _build_pipeline(sync_interval=None)
+        for _ in range(6):
+            pipeline.encrypt_chunk(b"x" * 100)
+            clock.now += 100
+        assert len(fsync_listings) == (1 if is_flightbox_file else 0)
+        pipeline.finalize_cryptainer()
+        assert len(fsync_listings) == 2
+        for filepath in tmp_path.iterdir():
+            filepath.unlink()
+        del fsync_listings[:]
+
+        # The default interval is 10 seconds
+
+        pipeline = _build_pipeline()
+        for _ in range(4):
+            pipeline.encrypt_chunk(b"x" * 100)
+            clock.now += 4
+        assert [name for name, _ in fsync_listings[1 if is_flightbox_file else 0:]] == [ciphertext_filepath.name]
+        pipeline.abort()
+        for filepath in tmp_path.iterdir():
+            filepath.unlink()
+        del fsync_listings[:]
+
+        # The one-call shortcut, which dumps no savegame, only commits at finalization
+
+        encrypt_payload_and_stream_cryptainer_to_filesystem(
+            payload=io.BytesIO(b"y" * (3 * 1024**2)),  # Several chunks
+            cryptainer_filepath=cryptainer_filepath,
+            cryptoconf=STREAM_CIPHER_CRYPTOCONF_NO_SIGNING,
+            cryptainer_metadata=None,
+            keystore_pool=keystore_pool,
+        )
+        assert len(fsync_listings) == 2
+
+
 def test_cryptainer_encryptor_rejects_unknown_signature_policies_and_payload_types():
     for signature_policy in ("BOGUS", "skip_signing", "__module__", "__doc__", "", 33):
         with pytest.raises(ValueError, match="Unknown signature policy"):
@@ -4164,6 +4351,147 @@ def test_cryptainer_storage_purge_spares_encryptions_in_progress(tmp_path):
         storage.wait_for_idle_state()
     assert listings_during_encryption == [[Path("bg.dat.crypt.json~")]]
     assert storage._in_progress_cryptainer_names == {}
+
+
+def _record_cryptainer_with_stale_savegame(storage, filename_base, payload=b"abc" * 100) -> Path:
+    """Record a cryptainer, then put back its savegame, as after a crash between the final dump and the deletion
+    of the savegame; return the path of the finished cryptainer."""
+    stream = storage.create_cryptainer_encryption_stream(
+        filename_base, cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=True
+    )
+    stream.encrypt_chunk(payload)
+    savegame_bytes = stream._cryptainer_filepath_temp.read_bytes()
+    stream.finalize_cryptainer()
+    stream._cryptainer_filepath_temp.write_bytes(savegame_bytes)
+    return stream._cryptainer_filepath
+
+
+@pytest.mark.parametrize("cryptainer_file_format", ["json", "cbor"])
+def test_stale_temporary_cryptainer_does_not_own_the_payload(tmp_path, cryptainer_file_format):
+    # Audit of unfinished cryptainers, section 6: deleting the stale savegame used to delete the shared payload file
+    storage = CryptainerStorage(
+        cryptainer_dir=tmp_path,
+        keystore_pool=DUMMY_KEYSTORE_POOL,
+        default_cryptoconf=SIMPLE_CRYPTOCONF_NO_SIGNING,
+        cryptainer_file_format=cryptainer_file_format,
+    )
+    payload = b"abc" * 100
+    cryptainer_filepath = _record_cryptainer_with_stale_savegame(storage, "rec.dat", payload=payload)
+    cryptainer_name = cryptainer_filepath.name
+    savegame_filepath = tmp_path / (cryptainer_name + "~")
+    payload_filepath = tmp_path / (cryptainer_name + ".payload")
+    savegame_bytes = savegame_filepath.read_bytes()
+    assert sorted(tmp_path.iterdir()) == [cryptainer_filepath, payload_filepath, savegame_filepath]
+
+    def _check_finished_cryptainer_intact():
+        assert sorted(tmp_path.iterdir()) == [cryptainer_filepath, payload_filepath]
+        result, _ = storage.decrypt_cryptainer_from_storage(cryptainer_name)
+        assert result == payload
+
+    # Sizes: the payload file only counts for the finished cryptainer
+    cryptainer_sizes = {
+        str(entry["name"]): entry["size"] for entry in storage.list_cryptainer_properties(with_size=True, finished=None)
+    }
+    assert cryptainer_sizes == {
+        cryptainer_name: cryptainer_filepath.stat().st_size + payload_filepath.stat().st_size,
+        cryptainer_name + "~": len(savegame_bytes),
+    }
+    assert get_cryptainer_size_on_filesystem(savegame_filepath) == len(savegame_bytes)
+
+    # Deletion through the filesystem function, then through the storage
+    delete_cryptainer_from_filesystem(savegame_filepath)
+    _check_finished_cryptainer_intact()
+    savegame_filepath.write_bytes(savegame_bytes)
+    storage.delete_cryptainer(cryptainer_name + "~")
+    _check_finished_cryptainer_intact()
+
+    # A temporary cryptainer alone owns its payload file
+    savegame_filepath.write_bytes(savegame_bytes)
+    cryptainer_filepath.unlink()
+    assert get_cryptainer_size_on_filesystem(savegame_filepath) == len(savegame_bytes) + payload_filepath.stat().st_size
+    storage.delete_cryptainer(cryptainer_name + "~")
+    assert not list(tmp_path.iterdir())
+
+    # Legacy "x.crypt~" next to "x.crypt"
+    legacy_cryptainer = encrypt_payload_into_cryptainer(
+        payload, cryptoconf=SIMPLE_CRYPTOCONF_NO_SIGNING, cryptainer_metadata=None, keystore_pool=DUMMY_KEYSTORE_POOL
+    )
+    legacy_filepath = tmp_path / "legacy.crypt"
+    dump_cryptainer_to_filesystem(legacy_filepath, cryptainer=legacy_cryptainer, offload_payload_ciphertext=True)
+    legacy_savegame_filepath = tmp_path / "legacy.crypt~"
+    shutil.copyfile(legacy_filepath, legacy_savegame_filepath)
+    legacy_payload_filepath = tmp_path / "legacy.crypt.payload"
+    assert get_cryptainer_size_on_filesystem(legacy_savegame_filepath) == legacy_savegame_filepath.stat().st_size
+    delete_cryptainer_from_filesystem(legacy_savegame_filepath)
+    assert sorted(tmp_path.iterdir()) == [legacy_filepath, legacy_payload_filepath]
+    assert load_cryptainer_from_filesystem(legacy_filepath)["payload_ciphertext_struct"]["ciphertext_value"]
+
+
+@pytest.mark.parametrize(
+    "purge_settings",
+    [
+        dict(),
+        dict(max_cryptainer_count=10),
+        dict(max_cryptainer_count=3),
+        dict(max_cryptainer_age=timedelta(days=1)),
+        "exact_quota",
+    ],
+)
+def test_cryptainer_storage_purges_stale_temporary_cryptainers_first(tmp_path, purge_settings):
+    writing_storage = CryptainerStorage(
+        cryptainer_dir=tmp_path, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF_NO_SIGNING
+    )
+    writing_storage.encrypt_file("a.dat", b"aaa" * 100, cryptainer_metadata=None)
+    writing_storage.encrypt_file("b.dat", b"bbb" * 100, cryptainer_metadata=None)
+    _record_cryptainer_with_stale_savegame(writing_storage, "c.dat")
+    finished_names = [Path("a.dat.crypt.json"), Path("b.dat.crypt.json"), Path("c.dat.crypt.json")]
+    assert writing_storage.list_cryptainer_names(as_sorted_list=True, finished=None) == finished_names + [
+        Path("c.dat.crypt.json~")
+    ]
+
+    if purge_settings == "exact_quota":  # The stale savegame used to count the shared payload file a second time
+        purge_settings = dict(
+            max_cryptainer_quota=sum(
+                entry["size"] for entry in writing_storage.list_cryptainer_properties(with_size=True, finished=True)
+            )
+        )
+    purging_storage = CryptainerStorage(cryptainer_dir=tmp_path, keystore_pool=DUMMY_KEYSTORE_POOL, **purge_settings)
+    assert purging_storage.purge_exceeding_cryptainers() == 1
+    assert purging_storage.list_cryptainer_names(as_sorted_list=True, finished=None) == finished_names
+    assert sorted(filepath.name for filepath in tmp_path.iterdir() if filepath.name.endswith(".payload")) == [
+        "a.dat.crypt.json.payload",
+        "b.dat.crypt.json.payload",
+        "c.dat.crypt.json.payload",
+    ]
+    for cryptainer_name in finished_names:
+        result, _ = purging_storage.decrypt_cryptainer_from_storage(cryptainer_name)
+        assert result
+
+
+def test_cryptainer_storage_purge_spares_stream_between_final_dump_and_savegame_deletion(tmp_path):
+    from wacryptolib.cryptainer import _encryption_pipeline
+
+    storage = CryptainerStorage(
+        cryptainer_dir=tmp_path, keystore_pool=DUMMY_KEYSTORE_POOL, default_cryptoconf=SIMPLE_CRYPTOCONF_NO_SIGNING
+    )
+    original_write_bytes_or_delete_file = _encryption_pipeline._write_bytes_or_delete_file
+    listings_during_finalization = []
+
+    def _write_then_purge(*args, **kwargs):  # Final dump, just before the deletion of the savegame
+        original_write_bytes_or_delete_file(*args, **kwargs)
+        storage.purge_exceeding_cryptainers()
+        listings_during_finalization.append(storage.list_cryptainer_names(as_sorted_list=True, finished=None))
+
+    stream = storage.create_cryptainer_encryption_stream(
+        "live.dat", cryptainer_metadata=None, signature_policy=None, dump_initial_cryptainer=True
+    )
+    stream.encrypt_chunk(b"abc")
+    with patch.object(_encryption_pipeline, "_write_bytes_or_delete_file", _write_then_purge):
+        stream.finalize_cryptainer()
+    assert listings_during_finalization == [[Path("live.dat.crypt.json"), Path("live.dat.crypt.json~")]]
+    assert storage.list_cryptainer_names(as_sorted_list=True, finished=None) == [Path("live.dat.crypt.json")]
+    result, _ = storage.decrypt_cryptainer_from_storage("live.dat.crypt.json")
+    assert result == b"abc"
 
 
 @pytest.mark.parametrize(

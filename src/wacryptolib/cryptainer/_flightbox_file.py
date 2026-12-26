@@ -19,6 +19,7 @@ import io
 import os
 from pathlib import Path
 import struct
+import time
 from typing import Iterable, Optional
 
 from wacryptolib.cryptainer import CRYPTAINER_STATES, CRYPTAINER_TEMP_SUFFIX, DEFAULT_DATA_CHUNK_SIZE, \
@@ -535,9 +536,37 @@ def dump_flightbox_document(cryptainer: dict) -> bytes:
     return document_bytes
 
 
+DEFAULT_SYNC_INTERVAL = 10.0  # Seconds between two commits of a recording to the storage device
+
+
 def _commit_to_storage_device(stream):
     stream.flush()
     os.fsync(stream.fileno())
+
+
+def _check_sync_interval(sync_interval: Optional[float]) -> Optional[float]:
+    if sync_interval is not None and not sync_interval >= 0:  # Also refuses NaN
+        raise ValueError("Sync interval must be None or a number of seconds >= 0, not %r" % (sync_interval,))
+    return sync_interval
+
+
+class _PeriodicCommitClock:
+    """Tell when a file being written must be committed again to the storage device: after a write, once
+    `sync_interval` seconds (measured with time.monotonic()) passed since its last commit; never if it is None."""
+
+    def __init__(self, sync_interval: Optional[float]):
+        self._sync_interval = _check_sync_interval(sync_interval)
+        self.mark_committed()
+
+    def mark_committed(self):
+        self._last_commit_time = time.monotonic()
+
+    def commit_if_due(self, stream):
+        if self._sync_interval is None:
+            return
+        if time.monotonic() - self._last_commit_time >= self._sync_interval:
+            _commit_to_storage_device(stream)
+            self.mark_committed()
 
 
 class FlightboxFileStreamWriter:
@@ -548,9 +577,20 @@ class FlightboxFileStreamWriter:
 
     If the label and the head can't be written and committed, the file is closed and deleted, since it holds no
     loadable cryptainer; a file which couldn't even be opened is left untouched. With `exclusive`, an existing file
-    is refused with FileExistsError instead of being truncated."""
+    is refused with FileExistsError instead of being truncated.
 
-    def __init__(self, filepath, head_bytes: bytes, exclusive: bool = False):
+    Each chunk is handed to the operating system at once; the file is also committed to the storage device after a
+    write when `sync_interval` seconds passed since its last commit (None: only the head and the tail are
+    committed), so that a crash or a power cut loses at most about that much of a recording."""
+
+    def __init__(
+        self,
+        filepath,
+        head_bytes: bytes,
+        exclusive: bool = False,
+        sync_interval: Optional[float] = DEFAULT_SYNC_INTERVAL,
+    ):
+        _check_sync_interval(sync_interval)  # Before the file is created
         self._stream = open(filepath, "xb" if exclusive else "wb")
         try:
             self._stream.write(FLIGHTBOX_FILE_LABEL + head_bytes)
@@ -560,6 +600,7 @@ class FlightboxFileStreamWriter:
             with suppress(OSError):  # A cleanup failure must not replace the original error
                 Path(filepath).unlink(missing_ok=True)
             raise
+        self._commit_clock = _PeriodicCommitClock(sync_interval)  # The head was just committed
 
     @property
     def closed(self):
@@ -570,6 +611,7 @@ class FlightboxFileStreamWriter:
             self._stream.write(encode_flightbox_chunk_header(len(data)))
             self._stream.write(data)
             self._stream.flush()  # What the cipher produced goes to the operating system at once
+            self._commit_clock.commit_if_due(self._stream)
         return len(data)
 
     def flush(self):
@@ -680,7 +722,9 @@ def write_flightbox_file(
     )
 
     temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
-    writer = FlightboxFileStreamWriter(temporary_filepath, head_bytes=head_bytes, exclusive=not overwrite)
+    writer = FlightboxFileStreamWriter(  # One quick call, committed once complete
+        temporary_filepath, head_bytes=head_bytes, exclusive=not overwrite, sync_interval=None
+    )
     try:
         for block in ciphertext_blocks:
             writer.write(block)

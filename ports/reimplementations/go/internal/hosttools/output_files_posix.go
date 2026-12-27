@@ -10,6 +10,7 @@ package hosttools
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -27,6 +28,11 @@ func fileIsReadOnly(string) bool {
 func syncDirectoryOfFile(path string) error {
 	directory, err := os.Open(filepath.Dir(path))
 	if err != nil {
+		// EACCES, EPERM: a directory which cannot be read, so cannot be synchronized by this process either, having
+		// nothing to synchronize like EINVAL below
+		if errors.Is(err, fs.ErrPermission) {
+			return nil
+		}
 		return err
 	}
 	defer directory.Close()

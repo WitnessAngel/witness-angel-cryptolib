@@ -440,7 +440,8 @@ build/host/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format flightb
 
 - Both names are outputs: without `--force`, an existing flightbox file, then an existing `~` file, are refused.
   With `--force`, a leftover `~` file is deleted (a symbolic link itself, not its target) at the first write of the
-  library, so that a creation refused by the library neither creates nor deletes a file.
+  library, so that a creation refused by the library neither creates nor deletes a file; a read-only one is refused
+  on Windows, with `Error: cannot replace <path>~ (read-only file)`.
 - The `~` file is created exclusively, flushed to its storage device at the two commits the library asks for, and
   handed to the operating system after each chunk. Once closed, it is renamed without replacing a flightbox file
   that appeared during the run (as `EncryptToFiles` does), or, with `--force`, over the existing one, whose
@@ -455,12 +456,17 @@ For the other formats, it handles its output files as the C tool of the same nam
 - Existing outputs are refused without `--force`, and an output that is one of the input files always is. With
   `--bundle`, an existing `<cryptainer file>.payload`, which would pass for the payload of the new cryptainer, is
   refused as well, and deleted with `--force`.
+- The outputs are always written to `<output>.tmp-NNN` files, created exclusively, and renamed to their final paths
+  at the end, so that an interrupted run leaves only such files, never a partial output. Without `--force`, the
+  renamings replace nothing: an output that appeared during the run is kept, and the run fails with
+  `Error: <path> already exists (use --force to overwrite it)`.
 - The payload file is created once the encryptor exists, so that a profile or metadata refused at creation leaves no
   file. It is written first and the cryptainer last; the files created are deleted on failure.
 - Each output is flushed to its storage device before it is renamed or reported, and on POSIX systems the directory
-  is synchronized once the outputs are in place (on Windows renamings are written through instead).
-- With `--force`, the new outputs are written to `<output>.tmp-NNN` files, which keep the permission bits of the
-  files they replace on POSIX systems. The previous payload file is moved aside to `<payload>.old-NNN`, put back if
+  is synchronized once the outputs are in place (on Windows renamings are written through instead); a directory
+  that cannot be opened for lack of permission, such as a write-only drop-box directory, has nothing to synchronize.
+- With `--force`, the `<output>.tmp-NNN` files keep the permission bits of the files they replace on POSIX
+  systems. The previous payload file is moved aside to `<payload>.old-NNN`, put back if
   the cryptainer cannot be replaced, and deleted once both outputs are in place. If it cannot be put back, nothing
   is deleted and the previous and new files are listed. Read-only outputs are refused on Windows before anything is
   moved.

@@ -386,7 +386,64 @@ func TestRejectedMetadataIsReportedBeforeAnyOutputIsCreated(t *testing.T) {
 	}
 	run = runCommand(t, directory, nil, "input.bin", "-p", "profile.cbor", "-m", "map.cbor", "-o",
 		missingDirectoryBasename)
-	checkFailure(t, run, "Error: cannot create "+missingDirectoryBasename+".crypt.json.payload (existing file?)\n")
+	checkFailure(t, run, "Error: cannot create "+missingDirectoryBasename+".crypt.json.payload (temporary file)\n"+
+		"  the "+missingDirectoryBasename+".crypt.json.payload.tmp-NNN files left by interrupted runs can be deleted\n")
+}
+
+// Without --force too, the outputs are written to temporary files, renamed at the end: a cryptainer which cannot be
+// renamed leaves no file, the renamed payload file being deleted; when that deletion fails too, nothing is deleted,
+// and the files are named.
+func TestRunWithoutForceUnableToRenameTheCryptainerLeavesNoFile(t *testing.T) {
+	directory := prepareDirectory(t)
+	run := runCommand(t, directory, []string{"rename out.crypt.json.tmp-000 " + cryptainerName},
+		encryptionArguments()...)
+	checkFailure(t, run, "Error: cannot rename out.crypt.json.tmp-000 to "+cryptainerName+"\n")
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", "profile.cbor"}) {
+		t.Fatalf("files %v", files)
+	}
+
+	run = runCommand(t, directory, []string{"rename out.crypt.json.tmp-000 " + cryptainerName,
+		"remove " + payloadName}, encryptionArguments()...)
+	checkFailure(t, run, "Error: cannot rename out.crypt.json.tmp-000 to "+cryptainerName+"\n"+
+		"Error: cannot restore the previous state of "+payloadName+"; nothing was deleted:\n"+
+		"  the new payload file is "+payloadName+"\n"+
+		"  the new cryptainer file is out.crypt.json.tmp-000\n")
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", payloadName,
+		cryptainerName + ".tmp-000", "profile.cbor"}) {
+		t.Fatalf("files %v", files)
+	}
+}
+
+// Without --force, an output created by another process during the run is kept, the renaming refusing to replace
+// it, and the new payload file is deleted; no temporary file is left.
+func TestRunWithoutForceKeepsACryptainerAppearingDuringTheRun(t *testing.T) {
+	directory := prepareDirectory(t)
+	run := runCommand(t, directory, []string{"appear " + cryptainerName}, encryptionArguments()...)
+	checkFailure(t, run, "Error: "+cryptainerName+" already exists (use --force to overwrite it)\n")
+	if string(readFile(t, filepath.Join(directory, cryptainerName))) != "other" {
+		t.Fatal("the other file changed")
+	}
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", cryptainerName,
+		"profile.cbor"}) {
+		t.Fatalf("files %v", files)
+	}
+}
+
+// Without --force, a leftover temporary file of an interrupted run is left as it is, the next number being used.
+func TestRunWithoutForceLeavesLeftoverTemporaryFilesAlone(t *testing.T) {
+	directory := prepareDirectory(t)
+	writeFile(t, filepath.Join(directory, cryptainerName+".tmp-000"), []byte("leftover"))
+	run := runCommand(t, directory, nil, encryptionArguments()...)
+	if run.exitCode != 0 || run.stdout != cryptainerName+"\n"+payloadName+"\n" {
+		t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+	}
+	if string(readFile(t, filepath.Join(directory, cryptainerName+".tmp-000"))) != "leftover" {
+		t.Fatal("the leftover changed")
+	}
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", cryptainerName,
+		payloadName, cryptainerName + ".tmp-000", "profile.cbor"}) {
+		t.Fatalf("files %v", files)
+	}
 }
 
 func TestEmptyInputGivesBothOutputFiles(t *testing.T) {

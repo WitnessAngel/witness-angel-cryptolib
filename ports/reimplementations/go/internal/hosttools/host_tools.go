@@ -12,8 +12,10 @@ package hosttools
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"runtime"
 	"strconv"
@@ -70,8 +72,10 @@ func openOutputFileWithPermissions(path string, force bool, permissions os.FileM
 	return os.OpenFile(path, flags, permissions)
 }
 
-// openNewSiblingFile creates exclusively a new file next to path, named path.KIND-NNN (kind being 3 letters), and
-// returns it with its path, or false.
+// openNewSiblingFile creates exclusively a new file next to path, named path.KIND-NNN (kind being 3 letters) with the
+// first number whose creation does not fail because the name exists, whatever it names (a symbolic link to nothing
+// included, which is left as it is), and returns it with its path, or false; any other error of the creation stops
+// the search (a directory which is not writable).
 func openNewSiblingFile(path, kind string, permissions os.FileMode) (*os.File, string, bool) {
 	for attempt := 0; attempt < 1000; attempt++ {
 		siblingPath := fmt.Sprintf("%s.%s-%03d", path, kind, attempt)
@@ -79,19 +83,24 @@ func openNewSiblingFile(path, kind string, permissions os.FileMode) (*os.File, s
 		if err == nil {
 			return file, siblingPath, true
 		}
-		if !FileExists(siblingPath) {
+		if !errors.Is(err, fs.ErrExist) {
 			break // Not a name clash: the directory is not writable
 		}
 	}
 	return nil, "", false
 }
 
-// OpenTemporaryOutputFile creates a new file next to finalPath, named finalPath.tmp-NNN, to be renamed over it once
-// complete; it returns the file and its path, or false. On POSIX systems, the file which replaces an existing
-// regular file keeps its permission bits (not its owner), as with the C tools: a private file must not become
-// readable by others. It is created with them at most, the umask narrowing them, then given exactly them.
-func OpenTemporaryOutputFile(finalPath string) (*os.File, string, bool) {
-	permissions, isReplacing := permissionsOfReplacedFile(finalPath)
+// OpenTemporaryOutputFile creates a new file next to finalPath, named finalPath.tmp-NNN, to be renamed to it once
+// complete; it returns the file and its path, or false. On POSIX systems, it has the permissions 0644 narrowed by the
+// umask, except that with isForced, the file which replaces an existing regular file keeps its permission bits (not
+// its owner), as with the C tools: a private file must not become readable by others. It is created with them at
+// most, the umask narrowing them, then given exactly them. Without isForced, nothing is replaced: a file appearing at
+// finalPath is refused by the renaming.
+func OpenTemporaryOutputFile(finalPath string, isForced bool) (*os.File, string, bool) {
+	permissions, isReplacing := defaultOutputPermissions, false
+	if isForced {
+		permissions, isReplacing = permissionsOfReplacedFile(finalPath)
+	}
 	file, temporaryPath, ok := openNewSiblingFile(finalPath, "tmp", permissions)
 	if ok && isReplacing {
 		if err := file.Chmod(permissions); err != nil {
@@ -136,8 +145,9 @@ func FileIsReadOnly(path string) bool {
 }
 
 // SyncDirectoryOfFile flushes to its storage device the directory holding path, so that the files created, renamed
-// and deleted there survive a power loss: on POSIX systems, a file system whose directories cannot be synchronized
-// (EINVAL) having nothing to synchronize. On Windows it does nothing, renamings being written through.
+// and deleted there survive a power loss: on POSIX systems, a directory which cannot be opened for lack of permission
+// (EACCES, EPERM, such as a 0300 drop box), or whose file system cannot synchronize directories (EINVAL), having
+// nothing to synchronize. On Windows it does nothing, renamings being written through.
 func SyncDirectoryOfFile(path string) error {
 	return syncDirectoryOfFile(path)
 }

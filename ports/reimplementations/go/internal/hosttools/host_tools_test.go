@@ -151,11 +151,11 @@ func TestOutputFilesAreCreatedExclusivelyUnlessForced(t *testing.T) {
 		t.Fatal(string(content))
 	}
 
-	file, temporaryPath, ok := OpenTemporaryOutputFile(path)
+	file, temporaryPath, ok := OpenTemporaryOutputFile(path, true)
 	if !ok || temporaryPath != path+".tmp-000" {
 		t.Fatal(temporaryPath)
 	}
-	secondFile, secondTemporaryPath, ok := OpenTemporaryOutputFile(path)
+	secondFile, secondTemporaryPath, ok := OpenTemporaryOutputFile(path, true)
 	if !ok || secondTemporaryPath != path+".tmp-001" {
 		t.Fatal(secondTemporaryPath)
 	}
@@ -249,7 +249,7 @@ func TestTemporaryOutputFilesKeepThePermissionsOfTheReplacedFile(t *testing.T) {
 	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "out.crypt.json")
-	file, temporaryPath, ok := OpenTemporaryOutputFile(path)
+	file, temporaryPath, ok := OpenTemporaryOutputFile(path, true)
 	if !ok {
 		t.Fatal("temporary file")
 	}
@@ -266,7 +266,7 @@ func TestTemporaryOutputFilesKeepThePermissionsOfTheReplacedFile(t *testing.T) {
 		if err := os.Chmod(path, permissions); err != nil {
 			t.Fatal(err)
 		}
-		file, temporaryPath, ok := OpenTemporaryOutputFile(path)
+		file, temporaryPath, ok := OpenTemporaryOutputFile(path, true)
 		if !ok {
 			t.Fatal("temporary file")
 		}
@@ -275,6 +275,66 @@ func TestTemporaryOutputFilesKeepThePermissionsOfTheReplacedFile(t *testing.T) {
 			t.Fatalf("%v, expected %v", information.Mode().Perm(), permissions)
 		}
 		_ = os.Remove(temporaryPath)
+	}
+}
+
+// Without --force, nothing is replaced: on POSIX systems, the temporary file has the default permissions narrowed by
+// the umask, whatever the permissions of an existing file at the final path.
+func TestTemporaryOutputFilesWithoutForceHaveTheDefaultPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits on Windows")
+	}
+	directory := t.TempDir()
+	path := filepath.Join(directory, "out.crypt.json")
+	file, temporaryPath, ok := OpenTemporaryOutputFile(path, false)
+	if !ok || temporaryPath != path+".tmp-000" {
+		t.Fatal("temporary file")
+	}
+	_ = file.Close()
+	information, _ := os.Stat(temporaryPath)
+	defaultPermissions := information.Mode().Perm()
+	for _, permissions := range []os.FileMode{0o600, 0o666, 0o700} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, permissions); err != nil {
+			t.Fatal(err)
+		}
+		file, temporaryPath, ok := OpenTemporaryOutputFile(path, false)
+		if !ok {
+			t.Fatal("temporary file")
+		}
+		_ = file.Close()
+		if information, _ := os.Stat(temporaryPath); information.Mode().Perm() != defaultPermissions {
+			t.Fatalf("%v, expected %v", information.Mode().Perm(), defaultPermissions)
+		}
+		_ = os.Remove(temporaryPath)
+	}
+}
+
+// A sibling name taken by a symbolic link to nothing is skipped, the link being left as it is (GO-3): the search
+// goes on whenever the creation fails because the name exists.
+func TestSiblingNamesTakenByDanglingLinksAreSkipped(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "out.crypt.cbor")
+	linkPath := path + ".tmp-000"
+	targetPath := filepath.Join(directory, "missing")
+	if err := os.Symlink(targetPath, linkPath); err != nil {
+		t.Skipf("symbolic links cannot be created: %v", err)
+	}
+	for _, isForced := range []bool{false, true} {
+		file, temporaryPath, ok := OpenTemporaryOutputFile(path, isForced)
+		if !ok || temporaryPath != path+".tmp-001" {
+			t.Fatalf("forced %v: %q, %v", isForced, temporaryPath, ok)
+		}
+		_ = file.Close()
+		_ = os.Remove(temporaryPath)
+		if target, err := os.Readlink(linkPath); err != nil || target != targetPath {
+			t.Fatalf("the link changed: %q, %v", target, err)
+		}
+		if FileExists(targetPath) {
+			t.Fatal("the target of the link was created")
+		}
 	}
 }
 
@@ -306,5 +366,27 @@ func TestDirectoryOfAFileIsSynchronized(t *testing.T) {
 		if err := SyncDirectoryOfFile(filepath.Join(directory, "missing", "file")); err == nil {
 			t.Fatal("a missing directory was synchronized")
 		}
+	}
+}
+
+// On POSIX systems, a directory which cannot be opened for lack of permission (a 0300 drop box) has nothing to
+// synchronize.
+func TestDirectoryThatCannotBeOpenedHasNothingToSynchronize(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directories are not synchronized on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can open any directory")
+	}
+	directory := filepath.Join(t.TempDir(), "box")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(directory, 0o700)
+	if err := os.Chmod(directory, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncDirectoryOfFile(filepath.Join(directory, "file")); err != nil {
+		t.Fatal(err)
 	}
 }

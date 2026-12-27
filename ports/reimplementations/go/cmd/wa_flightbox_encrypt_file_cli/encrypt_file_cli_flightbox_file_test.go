@@ -227,12 +227,32 @@ func TestFlightboxFormatDirectoryThatCannotBeSynchronizedFailsTheRun(t *testing.
 }
 
 // With --force, the flightbox file keeps the permission bits of the regular file it replaces (POSIX systems); on
-// Windows, a read-only flightbox file is refused.
+// Windows, a read-only flightbox file is refused, and so is a read-only leftover temporary file (GO-2), reported
+// once, without the line of the creation failure.
 func TestFlightboxFormatForcedRunKeepsPermissionsOrRefusesReadOnlyFiles(t *testing.T) {
 	directory := prepareDirectory(t)
 	path := filepath.Join(directory, flightboxFileName)
 	writeFile(t, path, []byte("previous"))
 	if runtime.GOOS == "windows" {
+		leftoverDirectory := prepareDirectory(t)
+		leftoverPath := filepath.Join(leftoverDirectory, temporaryFileName)
+		writeFile(t, leftoverPath, []byte("leftover"))
+		if err := os.Chmod(leftoverPath, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(leftoverPath, 0o644)
+		leftoverRun := runCommand(t, leftoverDirectory, nil, flightboxArguments("--force")...)
+		checkFailure(t, leftoverRun)
+		if leftoverRun.stderr != "Error: cannot replace "+temporaryFileName+" (read-only file)\n" {
+			t.Fatalf("stderr %q", leftoverRun.stderr)
+		}
+		if string(readFile(t, leftoverPath)) != "leftover" {
+			t.Fatal("the read-only leftover changed")
+		}
+		if files := listFiles(t, leftoverDirectory); !slices.Equal(files, []string{"input.bin", temporaryFileName,
+			"profile.cbor"}) {
+			t.Fatalf("files %v", files)
+		}
 		if err := os.Chmod(path, 0o444); err != nil {
 			t.Fatal(err)
 		}

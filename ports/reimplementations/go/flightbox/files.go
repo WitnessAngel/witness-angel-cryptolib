@@ -100,7 +100,8 @@ func fileExistsError(path string) error {
 //
 // For the inline and offloaded layouts, both files are created exclusively. The encryptor is created before any file,
 // the payload file is complete and flushed to its storage device before the cryptainer file is created, and the
-// cryptainer file is flushed too, then their directory (on POSIX systems).
+// cryptainer file is flushed too, then their directory (on POSIX systems; a directory that cannot be opened for lack
+// of permission, such as a write-only drop-box directory, has nothing to flush).
 //
 // For the flightbox file layout, the file is written under its name followed by TemporaryFileSuffix ("~"), created
 // exclusively at the first write of the encryptor, so that a creation failing its checks creates no file; an existing
@@ -110,7 +111,7 @@ func fileExistsError(path string) error {
 // renamex_np() with RENAME_EXCL on Apple systems, MoveFileExW() without MOVEFILE_REPLACE_EXISTING on Windows, and
 // link() then unlink() elsewhere or on the file systems without these; on a file system without hard links either,
 // the absence of the final file is checked before a plain rename, leaving a race with a file created in between. The
-// directory is then flushed (on POSIX systems).
+// directory is then flushed (on POSIX systems, as for the other layouts).
 //
 // On any failure, the files created ("~" included) are deleted and the error is returned:
 //   - ErrInvalidArgument for a nil source, an invalid layout, an invalid document format, or a basename that is not

@@ -6,11 +6,14 @@
 // "flightbox encrypt" does with a cryptoconf (encryptor specification, section 9), with the arguments, messages and
 // exit statuses of the C tool of the same name. The payload ciphertext is offloaded into "<cryptainer file>.payload"
 // unless --bundle is given; the payload file is created once the encryptor exists, written first, and the cryptainer
-// last, so that a cryptainer never refers to a missing payload, and the files created are deleted on failure. Output
-// files are flushed to their storage device before they are renamed or reported, and their directory too on POSIX
-// systems. With --force, existing output files are only replaced (by renaming) once their new versions are complete,
-// keeping their permission bits on POSIX systems; the previous payload file is moved aside first, and put back if
-// the cryptainer cannot be replaced. With --bundle, a "<cryptainer file>.payload" left by a previous offloaded
+// last, so that a cryptainer never refers to a missing payload, and the files created are deleted on failure. Both
+// are written to "<output>.tmp-NNN" files, flushed to their storage device and renamed to their final paths once
+// complete (their directory being flushed too on POSIX systems), so that an interrupted run never leaves a partial
+// file there (no signal handler is installed). Without --force, the renaming never replaces a file
+// (hosttools.RenameWithoutReplacement), and an output appearing during the run is refused and kept. With --force,
+// existing output files are only replaced once their new versions are complete, keeping their permission bits on
+// POSIX systems; the previous payload file is moved aside first, and put back if the cryptainer cannot be
+// replaced. With --bundle, a "<cryptainer file>.payload" left by a previous offloaded
 // cryptainer is refused, or deleted with --force. Output files that are one of the input files are always refused.
 //
 // It goes through the public API of package flightbox, except for the decoding of the metadata file, which keeps
@@ -24,7 +27,7 @@
 // storage device at each commit it asks for, and renamed to the flightbox file once finished (section 3 of
 // docs/flightbox_specifications/flightbox_cli_specification.md). Without --force, the renaming never replaces a file
 // (hosttools.RenameWithoutReplacement); with --force, it replaces the flightbox file, after a leftover temporary file
-// was deleted at the first write.
+// was deleted at the first write, unless it is read-only (Windows).
 package main
 
 import (
@@ -110,7 +113,7 @@ var (
 	moveFileAside       = hosttools.MoveFileAside
 	removeFile          = hosttools.RemoveFile
 	syncDirectoryOfFile = hosttools.SyncDirectoryOfFile
-	// The renaming of a flightbox file without --force
+	// The renaming of an output without --force
 	renameWithoutReplacement = hosttools.RenameWithoutReplacement
 )
 
@@ -221,12 +224,12 @@ func printStatusError(context string, err error, withLocation bool) {
 	fmt.Fprintln(os.Stderr, message)
 }
 
-// cliOutput is an output file. Without --force it is created exclusively at its final path; with --force it is
-// written to a new temporary file next to it, renamed over the final path only once complete, so that a failure
-// never loses the existing file.
+// cliOutput is an output file, written to a new temporary file next to its final path ("<final path>.tmp-NNN"),
+// renamed to it only once complete: without --force, never replacing a file; with --force, replacing the existing
+// file, which a failure never loses.
 type cliOutput struct {
 	finalPath string
-	// With --force only
+	// Until renamed to the final path
 	temporaryPath string
 	sink          *hosttools.FileSink
 	// The file at the write path was created by this run, and is deleted on failure
@@ -241,23 +244,13 @@ func (output *cliOutput) writePath() string {
 }
 
 func (output *cliOutput) open(isForced bool) bool {
-	var file *os.File
-	reason := " (existing file?)"
-	if isForced {
-		reason = " (temporary file)"
-		if temporaryFile, temporaryPath, ok := hosttools.OpenTemporaryOutputFile(output.finalPath); ok {
-			file, output.temporaryPath = temporaryFile, temporaryPath
-		}
-	} else if createdFile, err := hosttools.OpenOutputFile(output.finalPath, false); err == nil {
-		file = createdFile
-	}
-	if file == nil {
-		printError("cannot create %s%s", output.finalPath, reason)
-		if isForced {
-			fmt.Fprintf(os.Stderr, "  the %s.tmp-NNN files left by interrupted runs can be deleted\n", output.finalPath)
-		}
+	file, temporaryPath, ok := hosttools.OpenTemporaryOutputFile(output.finalPath, isForced)
+	if !ok {
+		printError("cannot create %s (temporary file)", output.finalPath)
+		fmt.Fprintf(os.Stderr, "  the %s.tmp-NNN files left by interrupted runs can be deleted\n", output.finalPath)
 		return false
 	}
+	output.temporaryPath = temporaryPath
 	output.sink = hosttools.NewFileSink(file)
 	output.isCreated = true
 	return true
@@ -279,23 +272,34 @@ func (output *cliOutput) Close() error {
 	return sink.Close()
 }
 
-// moveToFinalPath moves the temporary file of a complete output to its final path, which becomes its write path.
-func (output *cliOutput) moveToFinalPath() bool {
-	if replaceFile(output.temporaryPath, output.finalPath) != nil {
-		printError("cannot replace %s", output.finalPath)
+// moveToFinalPath moves the temporary file of a complete output to its final path, which becomes its write path:
+// with --force, replacing what is there; without it, never replacing a file (CLI specification, section 3.6, step 4).
+func (output *cliOutput) moveToFinalPath(isForced bool) bool {
+	if isForced {
+		if replaceFile(output.temporaryPath, output.finalPath) != nil {
+			printError("cannot replace %s", output.finalPath)
+			return false
+		}
+	} else if err := renameWithoutReplacement(output.temporaryPath, output.finalPath); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			printError("%s already exists (use --force to overwrite it)", output.finalPath)
+		} else {
+			printError("cannot rename %s to %s", output.temporaryPath, output.finalPath)
+		}
 		return false
 	}
 	output.temporaryPath = ""
 	return true
 }
 
-// commitOutputs keeps complete outputs, as wa_cli_commit_outputs() of the C tool does. Without --force they are at
-// their final paths already. With --force their temporary files are renamed to the final paths, the payload file
-// first and the cryptainer last. What is at payloadPath belongs to the cryptainer being replaced, even when the new
-// one is bundled (payloadOutput is nil): it is moved aside first, put back if an output cannot be renamed, and
-// deleted once both are. So a failure leaves the existing files as they were, never a cryptainer next to the payload
-// of another one; if they cannot be put back, nothing is deleted, and the paths of the previous and new files are
-// reported. A directory which cannot be synchronized afterwards is reported too, the outputs being kept.
+// commitOutputs keeps complete outputs, as wa_cli_commit_outputs() of the C tool does: their temporary files are
+// renamed to the final paths, the payload file first and the cryptainer last, without replacing a file unless
+// isForced. With --force, what is at payloadPath belongs to the cryptainer being replaced, even when the new one is
+// bundled (payloadOutput is nil): it is moved aside first, put back if an output cannot be renamed, and deleted once
+// both are. So a failure leaves the existing files as they were, never a cryptainer next to the payload of another
+// one; without --force, a payload file renamed before its cryptainer could not be is deleted. If they cannot be put
+// back, nothing is deleted, and the paths of the previous and new files are reported. A directory which cannot be
+// synchronized afterwards is reported too, the outputs being kept.
 func commitOutputs(isForced bool, cryptainerOutput, payloadOutput *cliOutput, payloadPath string) bool {
 	payloadBackupPath := ""
 	if isForced {
@@ -314,31 +318,31 @@ func commitOutputs(isForced bool, cryptainerOutput, payloadOutput *cliOutput, pa
 			}
 			payloadBackupPath = backupPath
 		}
-		isPayloadMoved := payloadOutput != nil && payloadOutput.moveToFinalPath()
-		if (payloadOutput != nil && !isPayloadMoved) || !cryptainerOutput.moveToFinalPath() {
-			// Back to the existing files: the previous payload file, or none
-			var isRestored bool
-			if payloadBackupPath != "" {
-				isRestored = replaceFile(payloadBackupPath, payloadPath) == nil
-			} else {
-				isRestored = !isPayloadMoved || removeFile(payloadPath) == nil
-			}
-			if isRestored && isPayloadMoved {
-				payloadOutput.isCreated = false // The new payload file is replaced, or deleted
-			} else if !isRestored {
-				printError("cannot restore the previous state of %s; nothing was deleted:", payloadPath)
-				if payloadBackupPath != "" {
-					fmt.Fprintf(os.Stderr, "  the previous payload file is %s\n", payloadBackupPath)
-				}
-				if payloadOutput != nil {
-					fmt.Fprintf(os.Stderr, "  the new payload file is %s\n", payloadOutput.writePath())
-					payloadOutput.isCreated = false
-				}
-				fmt.Fprintf(os.Stderr, "  the new cryptainer file is %s\n", cryptainerOutput.writePath())
-				cryptainerOutput.isCreated = false
-			}
-			return false
+	}
+	isPayloadMoved := payloadOutput != nil && payloadOutput.moveToFinalPath(isForced)
+	if (payloadOutput != nil && !isPayloadMoved) || !cryptainerOutput.moveToFinalPath(isForced) {
+		// Back to the existing files: the previous payload file, or none
+		var isRestored bool
+		if payloadBackupPath != "" {
+			isRestored = replaceFile(payloadBackupPath, payloadPath) == nil
+		} else {
+			isRestored = !isPayloadMoved || removeFile(payloadPath) == nil
 		}
+		if isRestored && isPayloadMoved {
+			payloadOutput.isCreated = false // The new payload file is replaced, or deleted
+		} else if !isRestored {
+			printError("cannot restore the previous state of %s; nothing was deleted:", payloadPath)
+			if payloadBackupPath != "" {
+				fmt.Fprintf(os.Stderr, "  the previous payload file is %s\n", payloadBackupPath)
+			}
+			if payloadOutput != nil {
+				fmt.Fprintf(os.Stderr, "  the new payload file is %s\n", payloadOutput.writePath())
+				payloadOutput.isCreated = false
+			}
+			fmt.Fprintf(os.Stderr, "  the new cryptainer file is %s\n", cryptainerOutput.writePath())
+			cryptainerOutput.isCreated = false
+		}
+		return false
 	}
 	// The outputs are at their final paths, where they may have replaced existing files
 	cryptainerOutput.isCreated = false
@@ -536,22 +540,35 @@ func pathIsTaken(path string) bool {
 	return err == nil
 }
 
+// errReadOnlyTemporaryFile is the error of a read-only leftover temporary flightbox file, already reported.
+var errReadOnlyTemporaryFile = errors.New("read-only leftover temporary file")
+
 // newFlightboxFileOutput returns the output of the temporary file of a flightbox file, created at the first write
 // of the library, exclusively: with --force, a leftover temporary file is deleted first (a symbolic link itself,
-// not its target), and the new one gets the permission bits of the regular file it will replace (POSIX systems).
-func newFlightboxFileOutput(finalPath string, isForced bool) *hosttools.FlightboxFileOutput {
-	return hosttools.NewFlightboxFileOutput(finalPath+flightbox.TemporaryFileSuffix,
+// not its target), unless it is read-only (Windows: section 3.6, step 3), which is reported and kept, and the new
+// one gets the permission bits of the regular file it will replace (POSIX systems). isRefused tells whether that
+// leftover was refused, the error being printed already.
+func newFlightboxFileOutput(finalPath string, isForced bool) (output *hosttools.FlightboxFileOutput,
+	isRefused func() bool) {
+	isLeftoverRefused := false
+	output = hosttools.NewFlightboxFileOutput(finalPath+flightbox.TemporaryFileSuffix,
 		func(temporaryPath string) (*os.File, error) {
 			if !isForced {
 				return hosttools.OpenOutputFile(temporaryPath, false)
 			}
 			if pathIsTaken(temporaryPath) {
+				if hosttools.FileIsReadOnly(temporaryPath) {
+					printError("cannot replace %s (read-only file)", temporaryPath)
+					isLeftoverRefused = true
+					return nil, errReadOnlyTemporaryFile
+				}
 				if err := os.Remove(temporaryPath); err != nil {
 					return nil, err
 				}
 			}
 			return hosttools.CreateFlightboxTemporaryFile(temporaryPath, finalPath)
 		})
+	return output, func() bool { return isLeftoverRefused }
 }
 
 // renameFlightboxFile renames the closed temporary file to the flightbox file, replacing it only with --force;
@@ -583,7 +600,7 @@ func renameFlightboxFile(temporaryPath, finalPath string, isForced bool) bool {
 
 // runFlightboxFile does everything after the parsing of the command line with --format flightbox, and reports
 // whether it succeeded, and whether the temporary file was renamed; if not, it is the caller's to delete.
-func runFlightboxFile(arguments *cliArguments, output *hosttools.FlightboxFileOutput,
+func runFlightboxFile(arguments *cliArguments, output *hosttools.FlightboxFileOutput, isOutputRefused func() bool,
 	finalPath string) (isSuccessful, isRenamed bool) {
 	if !checkOutputs(arguments, []string{finalPath, output.Path()}, pathIsTaken) {
 		return false, false
@@ -610,7 +627,9 @@ func runFlightboxFile(arguments *cliArguments, output *hosttools.FlightboxFileOu
 	switch step {
 	case hosttools.NoFailedStep:
 	case hosttools.StepEncryptorCreation:
-		printStatusError("cryptainer creation failed", err, false)
+		if !isOutputRefused() {
+			printStatusError("cryptainer creation failed", err, false)
+		}
 	case hosttools.StepSourceReading:
 		printError("cannot read the input file %s", arguments.inputPath)
 	case hosttools.StepPayloadEncryption:
@@ -660,8 +679,8 @@ func main() {
 			printError("invalid output basename")
 			os.Exit(exitFailure)
 		}
-		output := newFlightboxFileOutput(flightboxFilePath, arguments.isForced)
-		isSuccessful, isRenamed := runFlightboxFile(arguments, output, flightboxFilePath)
+		output, isOutputRefused := newFlightboxFileOutput(flightboxFilePath, arguments.isForced)
+		isSuccessful, isRenamed := runFlightboxFile(arguments, output, isOutputRefused, flightboxFilePath)
 		// On failure, delete the temporary file if this run created it and did not rename it
 		if !isSuccessful {
 			output.Abandon()

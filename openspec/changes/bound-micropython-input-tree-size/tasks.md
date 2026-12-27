@@ -18,7 +18,7 @@
 
 - [x] 3.1 Encryptor specification §10.1: add both bounds to the list of policy choices of the port, with the error, and the reason (Python inputs can share sub-trees, which the copies and the cryptainer expand).
 - [x] 3.2 CHANGELOG, Development section: the bounds (BREAKING for the MicroPython port).
-- [ ] 3.3 Mark MPY-21 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md` (untracked, not committed).
+- [x] 3.3 Mark MPY-21 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md` (untracked, not committed).
 
 ## 4. Verification
 

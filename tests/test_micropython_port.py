@@ -33,7 +33,13 @@ from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_stor
 from wacryptolib.shared_secret import recombine_secret_from_shards
 from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
 
-from _micropython_port_interpreters import INTERPRETERS, find_mismatches, make_case, run_validation_driver
+from _micropython_port_interpreters import (
+    INTERPRETERS,
+    encode_data_tree,
+    find_mismatches,
+    make_case,
+    run_validation_driver,
+)
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
@@ -614,6 +620,32 @@ def test_micropython_flightbox_rejects_invalid_public_keys_before_any_random_dra
     # The largest odd exponent below 2^256 coprime with this modulus (2^256 - 1 shares the factor 3 with it)
     utilities = _build_flightbox(port, _keystore_data(dict(n=(1 << 2047) + 1, e=(1 << 256) - 3)))._fbu
     assert utilities.get_public_key(key_algo="RSA_OAEP", **get_public_key_kwargs).e == (1 << 256) - 3
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
+def test_micropython_validation_driver_rebuilds_shared_containers(interpreter, tmp_path):
+    """The token format of the validation driver writes a shared container once, so that a DAG reaches the
+    interpreter with the same sharing, in time proportional to its number of distinct containers. Its dicts have one
+    key, since those of MicroPython don't keep the insertion order, which the comparison of tokens would see."""
+    leaf = ["shared", b"_", uuid.UUID(int=7)]
+    middle = {"a": (leaf, leaf, [])}
+    small_dag = [middle, leaf, [middle, leaf], middle]
+    small_dag_tokens = encode_data_tree(small_dag)
+    assert small_dag_tokens[0::2].count("ref") == 5  # Leaf in the tuple, leaf, middle and leaf, middle
+    large_dag = functools.reduce(lambda tree, _: [tree, tree], range(62), [])  # 63 levels, 2^62 paths
+    large_dag_tokens = encode_data_tree(large_dag)
+    assert len(large_dag_tokens) == 2 * (1 + 62 * 2)  # Besides the next list: a header and a reference
+
+    cases = [
+        make_case("small_dag", "data_tree", dict(tokens=small_dag_tokens), tree=small_dag),
+        make_case("large_dag", "data_tree", dict(tokens=large_dag_tokens), tree=large_dag),
+        make_case("tree", "data_tree", dict(tokens=encode_data_tree(_nested_dicts(10))), tree=_nested_dicts(10)),
+    ]
+    results = run_validation_driver(interpreter, cases, tmp_path)
+
+    mismatches = find_mismatches(cases, results)
+    assert not mismatches, "\n".join(mismatches)
 
 
 @pytest.mark.parametrize("interpreter", INTERPRETERS)

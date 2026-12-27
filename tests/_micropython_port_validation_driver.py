@@ -85,18 +85,25 @@ def _build_container(tag, items):
 
 
 def decode_data_tree(tokens):
-    """Rebuild the data tree flattened by encode_data_tree() of _micropython_port_interpreters.py, iteratively."""
+    """Rebuild the data tree flattened by encode_data_tree() of _micropython_port_interpreters.py, iteratively, with
+    the same sharing of containers."""
     position = 0
-    pending_containers = []  # [tag, items, remaining item count]
+    pending_containers = []  # [tag, items, remaining item count, index]
+    containers = []  # In the order they are opened, None until complete
     while True:
         tag, payload = tokens[position], tokens[position + 1]
         position += 2
         if tag in ("list", "tuple", "set", "dict"):
             count = payload * 2 if tag == "dict" else payload
+            containers.append(None)
             if count:
-                pending_containers.append([tag, [], count])
+                pending_containers.append([tag, [], count, len(containers) - 1])
                 continue
-            value = _build_container(tag, [])
+            value = containers[-1] = _build_container(tag, [])
+        elif tag == "ref":
+            value = containers[payload]
+            if value is None:
+                raise ValueError("Reference to container %d, which is not complete (a cycle)" % payload)
         else:
             value = _decode_scalar(tag, payload)
         while True:  # Add the value to its container, and close the containers which are complete
@@ -108,19 +115,26 @@ def decode_data_tree(tokens):
             if container[2]:
                 break
             pending_containers.pop()
-            value = _build_container(container[0], container[1])
+            value = containers[container[3]] = _build_container(container[0], container[1])
 
 
 def encode_data_tree(tree):
-    """Flatten a data tree like encode_data_tree() of _micropython_port_interpreters.py, iteratively (to compare
-    trees without recursion)."""
+    """Flatten a data tree like encode_data_tree() of _micropython_port_interpreters.py, shared containers included,
+    iteratively (to compare trees without recursion, nor a walk of each path of a DAG)."""
     import binascii
     from uuid import UUID
 
     tokens = []
+    container_indexes = {}  # id() of each container written, the tree keeping them all alive
     pending_items = [tree]
     while pending_items:
         item = pending_items.pop()
+        if isinstance(item, (list, tuple, set, dict)):
+            index = container_indexes.get(id(item))
+            if index is not None:
+                tokens += ["ref", index]
+                continue
+            container_indexes[id(item)] = len(container_indexes)
         if item is None:
             tokens += ["none", 0]
         elif isinstance(item, bool):
@@ -237,6 +251,11 @@ def check_is_well_formed_text(port, data):
     return dict(result=port.text_validation.is_well_formed_text(data["text"]))
 
 
+def check_data_tree(port, data):
+    """Flatten the data tree rebuilt from the request again, to check that it is the same, with the same sharing."""
+    return dict(tokens=encode_data_tree(data["tree"]))
+
+
 def check_find_ill_formed_text(port, data):
     return dict(result=port.text_validation.find_ill_formed_text(data["tree"]))
 
@@ -278,6 +297,7 @@ CHECKS = dict(
     get_public_key=check_get_public_key,
     seal=check_seal,
     is_well_formed_text=check_is_well_formed_text,
+    data_tree=check_data_tree,
     find_ill_formed_text=check_find_ill_formed_text,
     well_formed_utf8_sweep=check_well_formed_utf8_sweep,
     chr_sweep=check_chr_sweep,

@@ -10,7 +10,9 @@ skipped, unless WA_REQUIRE_MICROPYTHON is set to a non-empty value (as in CI), w
 The validation driver (_micropython_port_validation_driver.py) runs check cases, each having a name, a check kind, the
 expected observations, and data: a data tree (dicts, lists, tuples, sets, str, bytes, bytearrays, UUIDs, ints, floats,
 booleans, None) flattened into a list of tokens by encode_data_tree(), since JSON lacks most of these types and
-MicroPython's recursion limit (about 100 frames on its unix port) forbids recursive decoding of deep trees."""
+MicroPython's recursion limit (about 100 frames on its unix port) forbids recursive decoding of deep trees. A container
+appearing several times in the tree (a DAG) is written once, then referenced, so that the driver rebuilds the same
+sharing, whatever the number of paths leading to it."""
 
 import json
 import os
@@ -60,11 +62,21 @@ def encode_text(text):
 def encode_data_tree(tree):
     """Flatten a data tree into a JSON-serializable list of (tag, payload) tokens, in prefix order: containers have
     their item count as payload (dicts their key-value pair count), followed by their items (keys and values
-    alternating). Iterative, for trees deeper than the recursion limit."""
+    alternating). A container already written is replaced by a ("ref", index) token, its index counting the
+    containers in the order they are written, from 0. Iterative, for trees deeper than the recursion limit.
+
+    Cycles can't be encoded: a reference to a container not yet complete is refused by the driver."""
     tokens = []
+    container_indexes = {}  # id() of each container written, the tree keeping them all alive
     pending_items = [tree]
     while pending_items:
         item = pending_items.pop()
+        if type(item) in (list, tuple, set, dict):
+            index = container_indexes.get(id(item))
+            if index is not None:
+                tokens += ["ref", index]
+                continue
+            container_indexes[id(item)] = len(container_indexes)
         if item is None:
             tokens += ["none", 0]
         elif isinstance(item, bool):

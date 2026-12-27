@@ -13,11 +13,14 @@ import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.DosFileAttributes;
 import java.security.CodeSource;
 import java.text.Normalizer;
 import org.jspecify.annotations.Nullable;
@@ -246,6 +249,24 @@ final class HostTools {
         } catch (IOException error) {
             return false;
         }
+    }
+
+    /**
+     * Whether a regular file is at this path with the read-only attribute of Windows, which the tools refuse to replace
+     * or delete (section 3.6, step 3, of the CLI specification); a symbolic link is not followed. False on POSIX
+     * systems, which have no such attribute, and when nothing is there.
+     */
+    static boolean isReadOnlyRegularFile(Path path) throws IOException {
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            return false;
+        }
+        DosFileAttributes attributes;
+        try {
+            attributes = Files.readAttributes(path, DosFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException error) {
+            return false;
+        }
+        return attributes.isRegularFile() && attributes.isReadOnly();
     }
 
     /** Whether both paths lead to the same existing file, under any name (relative paths, links). */

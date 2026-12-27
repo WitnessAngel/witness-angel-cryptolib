@@ -6,14 +6,27 @@ package org.witnessangel.flightbox.hosttools;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.witnessangel.flightbox.DocumentFormat;
 
 /** The naming and parsing rules shared with the C and Rust tools, as their own unit tests check them. */
 public class HostToolsTest {
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
     @Test
     public void cryptainerPathsFollowTheNamingOfTheSpecification() {
         String[][] cases = {
@@ -125,6 +138,36 @@ public class HostToolsTest {
         assertEquals("C:\\dir\\clip.flightbox", HostTools.buildFlightboxFilePath("C:\\dir\\clip"));
         assertEquals("C:/dir/clip.crypt.cbor", HostTools.buildCryptainerPath("C:/dir/clip.Crypt", DocumentFormat.CBOR));
         assertEquals("d:ir/clip.flightbox", HostTools.buildFlightboxFilePath("d:ir/clip"));
+    }
+
+    /**
+     * The read-only attribute of Windows, refused by the tools for a file they would replace or delete, is seen on
+     * regular files only, not on a directory or a missing path; POSIX systems have no such attribute, so a file
+     * without write permission is not read-only in this sense.
+     */
+    @Test
+    public void readOnlyRegularFilesAreThoseWithTheWindowsAttribute() throws IOException {
+        Path directory = temporaryFolder.newFolder().toPath();
+        Path file = directory.resolve("file");
+        Files.write(file, "content".getBytes(StandardCharsets.UTF_8));
+        Path subdirectory = Files.createDirectory(directory.resolve("subdirectory"));
+        assertFalse(HostTools.isReadOnlyRegularFile(file));
+        assertFalse(HostTools.isReadOnlyRegularFile(subdirectory));
+        assertFalse(HostTools.isReadOnlyRegularFile(directory.resolve("missing")));
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("r--r--r--"));
+            assertFalse(HostTools.isReadOnlyRegularFile(file));
+            return;
+        }
+        Files.setAttribute(file, "dos:readonly", true);
+        Files.setAttribute(subdirectory, "dos:readonly", true);
+        try {
+            assertTrue(HostTools.isReadOnlyRegularFile(file));
+            assertFalse(HostTools.isReadOnlyRegularFile(subdirectory));
+        } finally {
+            Files.setAttribute(file, "dos:readonly", false);
+            Files.setAttribute(subdirectory, "dos:readonly", false);
+        }
     }
 
     @Test

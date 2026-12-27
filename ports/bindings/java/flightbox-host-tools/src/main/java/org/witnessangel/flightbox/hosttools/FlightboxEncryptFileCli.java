@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -18,8 +19,6 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.DosFileAttributes;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -800,6 +799,9 @@ public final class FlightboxEncryptFileCli {
         /** The temporary file was created by this run, and is deleted on failure. */
         private boolean isCreated;
 
+        /** A read-only leftover temporary file was refused, the error being printed already. */
+        private boolean isRefused;
+
         FlightboxFileCliOutput(String finalPath, boolean isForced) {
             this.finalPath = finalPath;
             this.temporaryPath = HostTools.buildTemporaryFilePath(finalPath);
@@ -808,7 +810,8 @@ public final class FlightboxEncryptFileCli {
 
         /**
          * Create the temporary file, exclusively: with {@code --force}, a leftover one is deleted first (a symbolic
-         * link itself, not its target). On POSIX systems, it has the permissions {@code 0644} narrowed by the umask,
+         * link itself, not its target), unless it is read-only (Windows: section 3.6, step 3, of the command-line
+         * specification), which is reported and kept, {@link #isRefused} telling it. On POSIX systems, it has the permissions {@code 0644} narrowed by the umask,
          * except that, with {@code --force}, it gets exactly the permission bits of the regular file it replaces from
          * its creation on, so that a private recording is never readable by others (section 3.6, step 2, of the
          * command-line specification); a symbolic link at the final path is not followed.
@@ -816,6 +819,11 @@ public final class FlightboxEncryptFileCli {
         private void create() throws IOException {
             Path temporary = HostTools.toPath(temporaryPath);
             if (isForced && HostTools.pathIsTaken(temporaryPath)) {
+                if (HostTools.isReadOnlyRegularFile(temporary)) {
+                    HostTools.STDERR.println("Error: cannot replace " + temporaryPath + " (read-only file)");
+                    isRefused = true;
+                    throw new AccessDeniedException(temporaryPath, null, "read-only file");
+                }
                 Files.delete(temporary);
             }
             boolean isPosix = isPosix();
@@ -879,6 +887,11 @@ public final class FlightboxEncryptFileCli {
             openChannel.force(true);
         }
 
+        /** Whether a read-only leftover temporary file was refused, the error being printed already. */
+        boolean isRefused() {
+            return isRefused;
+        }
+
         /** Step 10: flush and close the temporary file; whether it succeeded. */
         boolean close() {
             boolean isFlushed;
@@ -921,15 +934,9 @@ public final class FlightboxEncryptFileCli {
         private boolean renameOver() {
             try {
                 Path finalFile = HostTools.toPath(finalPath);
-                if (!isPosix() && Files.exists(finalFile, LinkOption.NOFOLLOW_LINKS)) {
-                    BasicFileAttributes attributes =
-                            Files.readAttributes(finalFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (attributes.isRegularFile()
-                            && Files.readAttributes(finalFile, DosFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
-                                    .isReadOnly()) {
-                        HostTools.STDERR.println("Error: cannot replace " + finalPath + " (read-only file)");
-                        return false;
-                    }
+                if (HostTools.isReadOnlyRegularFile(finalFile)) {
+                    HostTools.STDERR.println("Error: cannot replace " + finalPath + " (read-only file)");
+                    return false;
                 }
                 replaceFile(temporaryPath, finalPath);
                 return true;
@@ -1055,6 +1062,10 @@ public final class FlightboxEncryptFileCli {
                 // The documents of a flightbox file are WA-CBOR whatever the options say
                 encryptor = CryptainerEncryptor.createFlightboxFile(profile, metadata, EncryptorOptions.defaults(), output);
             } catch (FlightboxException error) {
+                // A read-only leftover temporary file, refused at the first write of the library, is reported already
+                if (output.isRefused()) {
+                    return false;
+                }
                 printStatusError("cryptainer creation failed", error.getStatus(), "");
                 return false;
             }

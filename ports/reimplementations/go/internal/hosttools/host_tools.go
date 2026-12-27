@@ -214,13 +214,25 @@ func endsWithIgnoringASCIICase(text, suffix string) bool {
 
 // BuildCryptainerPath returns the path of the cryptainer file of an output basename (encryptor specification,
 // section 9): a trailing ".crypt", ".crypt.json", ".crypt.cbor" or ".flightbox", in any case, is replaced by the
-// lowercase suffix of the format (NormalizeCryptainerBasename); false when nothing is left to name the file.
+// lowercase suffix of the format (NormalizeCryptainerBasename); false when nothing is left to name the file, or on
+// Windows when its file name holds a colon (isOutputStem).
 func BuildCryptainerPath(basename string, format common.DocumentFormat) (string, bool) {
 	stem := NormalizeCryptainerBasename(basename)
-	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
+	if !isOutputStem(stem) {
 		return "", false
 	}
 	return stem + format.CryptainerSuffix(), true
+}
+
+// isOutputStem reports whether a normalized output basename names a file (section 3.3 of the command-line
+// specification): something is left after its last '/' or '\\', and on Windows this file name holds no colon, which
+// would name an NTFS alternate data stream ("name:stream") or a path relative to the current directory of a drive
+// ("C:clip"); a colon in the directory part is left to the system.
+func isOutputStem(stem string) bool {
+	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
+		return false
+	}
+	return runtime.GOOS != "windows" || !strings.ContainsRune(stem[strings.LastIndexAny(stem, `/\`)+1:], ':')
 }
 
 // NFCName returns the Unicode Normalization Form C of a name (CLI specification section 2.5): e.g. "e" followed by
@@ -246,10 +258,10 @@ func PathWithNFCName(path string) string {
 
 // BuildFlightboxFilePath returns the path of the flightbox file of an output basename (section 3.3 of the
 // command-line specification): the normalized basename followed by ".flightbox"; false when nothing is left to name
-// the file.
+// the file, or on Windows when its file name holds a colon (isOutputStem).
 func BuildFlightboxFilePath(basename string) (string, bool) {
 	stem := NormalizeCryptainerBasename(basename)
-	if stem == "" || stem[len(stem)-1] == '/' || stem[len(stem)-1] == '\\' {
+	if !isOutputStem(stem) {
 		return "", false
 	}
 	return stem + FlightboxFileSuffix, true

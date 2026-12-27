@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/common"
@@ -99,6 +100,35 @@ func TestFlightboxFilePaths(t *testing.T) {
 	}
 	if path, ok := BuildCryptainerPath("clip.flightbox", common.FormatCBOR); !ok || path != "clip.crypt.cbor" {
 		t.Errorf("cryptainer path of a flightbox basename: %q", path)
+	}
+}
+
+func TestColonsInOutputFileNamesAreRefusedOnWindows(t *testing.T) {
+	// "name:stream" names an NTFS alternate data stream, "C:clip" a path relative to the current directory of a drive
+	// (CLI specification section 3.3, step 3); a colon is an ordinary character elsewhere
+	for _, basename := range []string{"ab:c", "rec_20:43.flightbox", "name:stream:$DATA", "C:clip", "dir/ab:c"} {
+		stem := strings.TrimSuffix(basename, ".flightbox")
+		path, ok := BuildFlightboxFilePath(basename)
+		if ok == (runtime.GOOS == "windows") || (ok && path != stem+".flightbox") {
+			t.Errorf("%q: %q, %v", basename, path, ok)
+		}
+		path, ok = BuildCryptainerPath(basename, common.FormatExtendedJSON)
+		if ok == (runtime.GOOS == "windows") || (ok && path != stem+".crypt.json") {
+			t.Errorf("cryptainer path of %q: %q, %v", basename, path, ok)
+		}
+	}
+	if path, ok := BuildFlightboxFilePath("di:r/clip"); !ok || path != "di:r/clip.flightbox" {
+		t.Errorf("colon in the directory part: %q", path) // Left to the system
+	}
+	if runtime.GOOS == "windows" {
+		if path, ok := BuildFlightboxFilePath(`dir\ab:c`); ok {
+			t.Errorf("%q", path)
+		}
+		for _, basename := range []string{`C:\records\clip`, `\\?\C:\records\clip`} {
+			if path, ok := BuildFlightboxFilePath(basename); !ok || path != basename+".flightbox" {
+				t.Errorf("%q: %q", basename, path)
+			}
+		}
 	}
 }
 

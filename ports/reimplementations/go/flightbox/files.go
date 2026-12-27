@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/WitnessAngel/witness-angel-cryptolib/ports/reimplementations/go/internal/common"
@@ -74,10 +75,12 @@ func FlightboxFileName(basename string) string {
 }
 
 // isFileNameStem reports whether a normalized basename names a file of a directory: not empty, "." nor "..", and
-// without a path separator, a volume name or a NUL character.
+// without a path separator, a volume name or a NUL character, nor a colon on Windows, where "name:stream" would name
+// an NTFS alternate data stream of the file "name".
 func isFileNameStem(stem string) bool {
 	return stem != "" && stem != "." && stem != ".." && !strings.ContainsAny(stem, "/\x00") &&
-		!strings.ContainsRune(stem, os.PathSeparator) && filepath.VolumeName(stem) == ""
+		!strings.ContainsRune(stem, os.PathSeparator) && filepath.VolumeName(stem) == "" &&
+		!(runtime.GOOS == "windows" && strings.ContainsRune(stem, ':'))
 }
 
 // fileExistsError is the error of an output file that exists, matching fs.ErrExist.
@@ -115,8 +118,8 @@ func fileExistsError(path string) error {
 //
 // On any failure, the files created ("~" included) are deleted and the error is returned:
 //   - ErrInvalidArgument for a nil source, an invalid layout, an invalid document format, or a basename that is not
-//     a file name once normalized (empty, "." or "..", or holding a path separator), with the location "basename" for
-//     the latter;
+//     a file name once normalized (empty, "." or "..", or holding a path separator, or a colon on Windows, which
+//     would name an NTFS alternate data stream), with the location "basename" for the latter;
 //   - the errors of [NewInlineEncryptor], [NewOffloadedEncryptor] or [NewFlightboxFileEncryptor], of
 //     [Encryptor.Write], of [Encryptor.FinalizeCryptainer] and of [FinishedCryptainer.WriteTo];
 //   - ErrSinkWriteFailure wrapping the error of a file that cannot be created, written, flushed, closed or renamed

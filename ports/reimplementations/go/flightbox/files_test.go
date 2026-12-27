@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -407,5 +408,45 @@ func TestEncryptToFilesRefusesInvalidArguments(t *testing.T) {
 	}
 	if names := listDirectory(t, directory); len(names) != 0 {
 		t.Fatalf("files %v", names)
+	}
+}
+
+func TestEncryptToFilesRefusesColonsOnWindows(t *testing.T) {
+	// On NTFS, "name:stream" opens the alternate data stream "stream" of the file "name", creating that file empty
+	// if needed, so a colon in a basename is refused on Windows (section 3.3 of the command-line specification)
+	if runtime.GOOS != "windows" {
+		t.Skip("a colon is an ordinary character of file names on POSIX systems")
+	}
+	profile := loadExampleProfile(t)
+	for _, layout := range []flightbox.CryptainerLayout{flightbox.InlineLayout, flightbox.OffloadedLayout,
+		flightbox.FlightboxFileLayout} {
+		for _, basename := range []string{"a:b", "existing:b", "rec_20:43.flightbox", "name:stream:$DATA"} {
+			directory := t.TempDir()
+			existingPath := filepath.Join(directory, "existing")
+			if err := os.WriteFile(existingPath, []byte("previous"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := flightbox.EncryptToFiles(profile, nil, strings.NewReader("payload"), directory, basename,
+				layout, flightbox.EncryptorOptions{DocumentFormat: flightbox.FormatCBOR})
+			var libraryError *flightbox.Error
+			if !errors.As(err, &libraryError) || libraryError.Kind != flightbox.ErrInvalidArgument ||
+				libraryError.Location != "basename" {
+				t.Errorf("layout %v, basename %q: %v", layout, basename, err)
+			}
+			if names := listDirectory(t, directory); !slices.Equal(names, []string{"existing"}) {
+				t.Errorf("layout %v, basename %q: files %v", layout, basename, names)
+			}
+			if string(readTestFile(t, existingPath)) != "previous" {
+				t.Errorf("layout %v, basename %q: existing changed", layout, basename)
+			}
+			// A stream of "existing" can be opened under its path, a missing one cannot
+			for _, name := range []string{flightbox.CryptainerFileName("existing:b", flightbox.FormatCBOR),
+				flightbox.CryptainerFileName("existing:b", flightbox.FormatCBOR) + flightbox.OffloadedPayloadSuffix,
+				flightbox.FlightboxFileName("existing:b"), flightbox.FlightboxFileName("existing:b") + "~"} {
+				if _, err := os.Stat(filepath.Join(directory, name)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("layout %v, basename %q: stream %s: %v", layout, basename, name, err)
+				}
+			}
+		}
 	}
 }

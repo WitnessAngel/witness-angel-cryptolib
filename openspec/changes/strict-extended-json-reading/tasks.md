@@ -75,6 +75,6 @@
 
 ## 6. Verification
 
-- [ ] 6.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows, and check that the corpus test of 2.1 and the
-  whole of `tests/test_compatibility_fixtures.py` pass in both
+- [x] 6.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows, and check that the corpus test of 2.1 and the
+  whole of `tests/test_compatibility_fixtures.py` pass in both. Done 2026-12-27 on Windows at `84d574d`: py313 2065 passed, 7 skipped; py311-fallback 1671 passed, 71 skipped, 330 deselected; in both, the only failure is the known `test_micropython_vendored_copies_are_verbatim` (stale vendored `lib/hpke_x25519_seal.py`, not part of this change); the corpus test of 2.1 and `tests/test_compatibility_fixtures.py` pass in both.
 - [x] 6.2 Run `openspec validate strict-extended-json-reading --strict`

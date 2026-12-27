@@ -179,3 +179,34 @@ Alternative: test the name with `lstat()` in place of `stat()`. Rejected: it kee
 ## Migration Plan
 
 None: host tools with no persisted state. Users who used to delete partial outputs after an interrupted run now delete `.tmp-NNN` files instead.
+
+## Implementation notes
+
+- **C exclusive creations on Windows.** The interop test of a symbolic link to nothing at a sibling name showed that
+  `_wopen(_O_CREAT | _O_EXCL)` follows a dangling link on Windows: it created the link's target and wrote through
+  it. `wa_tool_open_output_file_with_permissions` now creates files without `--force` with
+  `CreateFileW(CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT)`, mapping `ERROR_FILE_EXISTS`/`ERROR_ALREADY_EXISTS` to
+  `EEXIST`, `ERROR_ACCESS_DENIED` to `EACCES` and other errors to `ENOENT`, then `_open_osfhandle()`. The forced
+  path keeps `_wopen(_O_TRUNC)`. Go and Rust already refused such links.
+- **GO-2 refusal without a second error line.** The read-only leftover `~` is detected inside the output callback
+  that the library calls at its first write, so the library then reports a sink failure in the context
+  `cryptainer creation failed`. Each port records the refusal (C: `is_refused` of `wa_cli_flightbox_destination_t`;
+  Go: the `isRefused` function returned by `newFlightboxFileOutput`; Rust: an `Rc<Cell<bool>>` shared with
+  `FlightboxFileOutput`), prints `Error: cannot replace <path>~ (read-only file)` itself, and skips the status
+  error line, so that stderr holds that line only, as design D10 asks.
+- **Rust `rename_without_replacing`.** It is a hard link then the removal of the source, `AlreadyExists` being
+  returned when the destination exists (by `symlink_metadata`, so a dangling link counts), with the existing
+  check-then-rename fallback where hard links fail, as `FlightboxFileOutput::rename` did.
+- **Interop tests.** The interrupted-run test waits (`_wait_for_any_path`) for the payload's `.tmp-000`, or, without
+  `--force`, for the payload file itself, so that a tool writing at the final paths (the code before the change) fails
+  the test instead of making it wait 60 s; it then stops the process tree with a new `stop_process()` helper of the
+  support module; on Windows the stderr of the C
+  tool is normalized from CRLF; the dangling link tests compare `os.readlink()` with the value read before the run
+  (Windows adds a `\?\` prefix); the test of 3.4 named `test_dangling_link_at_an_output_path_is_refused_at_the_rename`
+  is parametrized by output (cryptainer, payload); 5b.1's sibling test is `test_runs_skip_dangling_links_at_sibling_names`,
+  parametrized with and without `--force`; the write-only directory tests decrypt with the
+  `synthetic_all_payload_algos` profile of the corpus.
+- **Observation, not changed.** The existence check of step 4 in C uses `_wstat64` on Windows, which may not follow
+  every kind of reparse point like POSIX `stat()` follows links; the rename without replacement catches what it
+  misses.
+

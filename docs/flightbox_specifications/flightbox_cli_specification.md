@@ -300,21 +300,40 @@ before step 7 is allowed. A tool runs these steps in order, and stops at the fir
    `invalid metadata`. A decoded document that is not valid metadata (not a map, too deep) is refused by the encryptor
    at the next step.
 7. Open the input file, and create the encryptor (context `cryptainer creation failed`).
-8. Unless `--bundle` is given, create the payload output (section 3.6 for its name with `--force`). An implementation
-   MAY create it before the encryptor (C does), as long as it deletes it on failure.
+8. Unless `--bundle` is given, create the temporary file of the payload output (section 3.6, step 1), with or
+   without `--force`. An implementation MAY create it before the encryptor (C does), as long as it deletes it on
+   failure.
 9. Read the input in chunks of `--chunk-size` bytes until its end, giving each non-empty chunk to the encryptor
    (context `payload encryption failed`). An empty input gives no chunk. A read error gives
    `Error: cannot read the input file <path>`.
 10. Finalize the encryptor (context `finalization failed`).
 11. Flush the payload output to its storage device and close it.
-12. Create the cryptainer output, write the cryptainer into it (context `cryptainer writing failed`), flush it to its
-    storage device and close it. A write, flush or close failure of the cryptainer output is reported with
+12. Create the temporary file of the cryptainer output (section 3.6, step 1), with or without `--force`, write the
+    cryptainer into it (context `cryptainer writing failed`), flush it to its storage device and close it. A write, flush or close failure of the cryptainer output is reported with
     `WA_STATUS_SINK_WRITE_FAILURE` when the encryptor itself reported no error.
 13. Commit the outputs (section 3.6).
 14. Print the output paths (section 3.8) and exit with 0.
 
 The payload file is always written, and committed, before the cryptainer file, so that a cryptainer never refers to a
 missing payload file.
+
+**Interrupted runs.** A tool installs no signal handler. An interrupted run (Ctrl-C, `SIGTERM`, a kill, a power loss)
+is not a failure in the sense of the first sentence of this section: it cannot clean up. It never leaves a partially
+written file at the path of the cryptainer file, the payload file or the flightbox file, since a file only gets there
+by a rename (or a hard link) of a complete file, flushed to its storage device. It can leave:
+
+- `<final path>.tmp-NNN` files (`NNN` being three digits), next to the outputs: new outputs, complete or partial,
+  which were not committed and can be deleted. After an interrupted `link()` then `unlink()`, such a name can also be
+  a second name of a complete output, and deleting it is harmless too;
+- with `--force`, a `<payload file>.old-NNN` file: the previous payload file, to be renamed back to the payload file
+  when that path is empty, else to be deleted;
+- with `--format flightbox`, `<flightbox file>~`: an unfinished recording, which wacryptolib lists and can still
+  decrypt (section 3.5).
+
+The commit (section 3.6, step 4) has a window of a few system calls between its two renames, in which an interruption
+leaves the new payload file at its final path without its cryptainer file (still at its `.tmp-NNN` name), or, with
+`--force`, next to the previous cryptainer file. With `--force`, an interruption just before the rename of the payload
+file can also leave the previous cryptainer file with its payload file at `.old-NNN`.
 
 **With `--format flightbox`**, the library writes the file as it encrypts (`docs/specifications/flightbox_file_format.md`,
 section 11), and the steps become:
@@ -359,12 +378,12 @@ Error: the output file <path> is the <input file|profile|metadata file>
 Error: <path> already exists (use --force to overwrite it)
 ```
 
-Both refusals happen before anything is read or encrypted. The outputs created without `--force` are created
-exclusively (`O_EXCL`, `CREATE_NEW`), so an output that appears during the run makes it fail rather than be
-overwritten: `Error: cannot create <path> (existing file?)`.
+Both refusals happen before anything is read or encrypted. The outputs are written to temporary files, renamed
+without replacing a file at the end (section 3.6, step 4), so an output that appears during the run is kept, and the
+run fails at that rename with the line above.
 
 Existence is that of the target of a symbolic link, every port following links: a link to nothing is not an existing
-output, so the run reads and encrypts, then fails at the exclusive creation with the line above. With `--force
+output, so the run reads and encrypts, then the rename, which sees the link itself, refuses it with the line above. With `--force
 --bundle`, such a link at the payload path is neither moved aside nor deleted.
 
 **Flightbox outputs.** With `--format flightbox`, the outputs are the flightbox file and its temporary file: both are
@@ -374,16 +393,20 @@ even to nothing, is an existing flightbox output, refused before anything is rea
 existing temporary file is the leftover of an unfinished recording, which wacryptolib lists and can still decrypt; it
 is only deleted with `--force`. The temporary file is created exclusively, with or without `--force`.
 
-### 3.6 Replacing outputs (`--force`)
+### 3.6 Temporary files and replacement (`--force`)
 
-With `--force`, a failure before or during the commit (steps 1 to 5 below) MUST leave the existing outputs as they
-were, and a cryptainer MUST never end up next to the payload file of another cryptainer. A failure of step 7 comes
-after the commit, and leaves the new outputs in place.
+The outputs are always written to temporary files, then renamed to their final paths, so that no partial output is
+ever found at a final path (section 3.4, "Interrupted runs"). Without `--force`, steps 1, 4, 5 and 7 below apply,
+nothing being moved aside and no rename replacing a file; steps 2, 3 and 6 do not. With `--force`, a failure before or
+during the commit (steps 1 to 5 below) MUST leave the existing outputs as they were, and a cryptainer MUST never end up
+next to the payload file of another cryptainer. A failure of step 7 comes after the commit, and leaves the new outputs
+in place.
 
-1. **Temporary files.** Each output is written to a new file next to its final path, named
+1. **Temporary files**, with or without `--force`. Each output is written to a new file next to its final path, named
    `<final path>.tmp-NNN`, `NNN` being the first number from `000` to `999` for which an exclusive creation succeeds.
-   The search stops early when a creation fails for another reason than an existing file (an unwritable directory).
-   The tools never reclaim these names, so the error is followed by a hint:
+   The search goes on only when a creation fails because the name exists, whatever it names (a symbolic link to
+   nothing included, which is neither followed nor replaced), and stops at any other failure (an unwritable
+   directory). The tools never reclaim these names, so the error is followed by a hint:
 
    ```
    Error: cannot create <path> (temporary file)
@@ -401,14 +424,26 @@ after the commit, and leaves the new outputs in place.
 3. **Read-only files** (Windows). Before moving anything, a tool refuses to replace a cryptainer file or a payload file
    that has the read-only attribute: `Error: cannot replace <path> (read-only file)`.
 4. **Commit**, once both outputs are complete, flushed and closed:
-   1. the existing payload file, if any, is moved aside to `<payload file>.old-NNN` (the name being reserved first by
-      an empty file created exclusively); a failure gives `Error: cannot replace <payload file>`;
+   1. with `--force`, the existing payload file, if any, is moved aside to `<payload file>.old-NNN` (the name being
+      reserved first by an empty file created exclusively); a failure gives `Error: cannot replace <payload file>`;
    2. the temporary payload file, if any, is renamed to the payload file;
-   3. the temporary cryptainer file is renamed to the cryptainer file. A rename replaces an existing file; on Windows
-      it is written through (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). A failure gives
-      `Error: cannot replace <path>`.
+   3. the temporary cryptainer file is renamed to the cryptainer file.
+
+   With `--force`, a rename replaces an existing file; on Windows it is written through (`MoveFileExW` with
+   `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). A failure gives `Error: cannot replace <path>`.
+
+   Without `--force`, a rename MUST NOT replace a file: it is done with `renameat2()` and `RENAME_NOREPLACE` on
+   Linux, `renamex_np()` and `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
+   `MOVEFILE_REPLACE_EXISTING` on Windows, or else `link()` then `unlink()`, which a tool that reaches these calls only
+   through unsafe code or a native shim MAY use on every system (section 11.3 of the flightbox file format
+   specification; the Rust and Java tools, and the Swift tool on Linux, see section 7). Where none of them is available
+   (a file system without hard links), the tool checks that the final path does not exist, then renames. A file which
+   appeared at the final path during the run, or a symbolic link there (even to nothing), gives
+   `Error: <path> already exists (use --force to overwrite it)`, and is left as it is. Any other failure gives
+   `Error: cannot rename <temporary file> to <path>`.
 5. **Rollback.** When a rename of step 4 fails, the previous payload file is put back from `.old-NNN`, or, when there
-   was none, the new payload file is deleted. The temporary files are deleted. If the previous state cannot be
+   was none (always without `--force`), the new payload file is deleted if it was renamed. The temporary files are
+   deleted. If the previous state cannot be
    restored, nothing is deleted, and the tool prints where each file is:
 
    ```
@@ -425,27 +460,21 @@ after the commit, and leaves the new outputs in place.
 6. **Clean-up.** After a successful commit, the `.old-NNN` file is deleted. A failure to delete it gives
    `Warning: cannot delete <path>.old-NNN, the previous version of <payload file>`, and the run still succeeds.
 7. **Durability** (POSIX systems). The directory of the cryptainer file is then flushed (`fsync` of the directory,
-   `EINVAL` meaning there is nothing to flush). A failure gives
+   `EINVAL` meaning there is nothing to flush). A directory that cannot be opened for lack of permission (`EACCES`,
+   `EPERM`, for example a `0300` drop-box directory) has nothing to flush either. Any other failure gives
    `Error: cannot synchronize the directory of <cryptainer file>` and exit 1, although the outputs are kept.
-
-Without `--force`, the outputs are written at their final paths directly, and step 7 applies too.
 
 **Flightbox files.** With `--format flightbox`, there is a single output, written under its temporary name with or
 without `--force` (section 3.4), and none of the `.tmp-NNN` and `.old-NNN` names above is used: the rename of the
 temporary file is the commit, and needs no rollback.
 
-- **Without `--force`**, the rename MUST NOT replace a file: it is done with `renameat2()` and `RENAME_NOREPLACE` on
-  Linux, `renamex_np()` and `RENAME_EXCL` on Apple systems, `MoveFileExW()` with `MOVEFILE_WRITE_THROUGH` and without
-  `MOVEFILE_REPLACE_EXISTING` on Windows, or else `link()` then `unlink()`, which a tool that reaches these calls only
-  through unsafe code or a native shim MAY use on every system (section 11.3 of the flightbox file format
-  specification; the Rust and Java tools, and the Swift tool on Linux, see section 7). Where none of them is available
-  (a file system without hard links), the tool checks that the flightbox file does not exist, then renames. A flightbox file
-  which appeared during the run gives `Error: <path> already exists (use --force to overwrite it)`, and is left as it
-  is.
+- **Without `--force`**, the rename MUST NOT replace a file, with the calls of step 4. A flightbox file which
+  appeared during the run gives `Error: <path> already exists (use --force to overwrite it)`, and is left as it is.
 - **With `--force`**, steps 2 (permissions of a replaced regular file) and 3 (read-only flightbox file, Windows) apply
   to the temporary file and the flightbox file, and the rename replaces an existing flightbox file (`rename()`, or
   `MoveFileExW()` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`). A failure gives
-  `Error: cannot replace <path>`.
+  `Error: cannot replace <path>`. A leftover temporary file with the read-only attribute (Windows) is refused before
+  it is deleted, with `Error: cannot replace <flightbox file>~ (read-only file)`.
 - Any other failure of the rename gives `Error: cannot rename <temporary file> to <path>`. In every case, the
   temporary file is then deleted (section 3.4), and step 7 (durability) follows a successful rename.
 
@@ -497,7 +526,8 @@ Error: cannot rename <temporary file> to <path>
 Error: out of memory
 ```
 
-`Error: cannot rename <temporary file> to <path>` only occurs with `--format flightbox` (section 3.6).
+`Error: cannot rename <temporary file> to <path>` occurs with `--format flightbox`, and for the other formats without
+`--force` (section 3.6, step 4).
 
 ---
 
@@ -728,7 +758,9 @@ How the suite uses the tools, which ports MUST support:
 - the CLI tests (`test_c_flightbox_cli_files.py`) check sections 3.2 to 3.8: chunk sizes accepted and refused, stdin used
   once, outputs being inputs, existing outputs with and without `--force`, rollback when the cryptainer cannot be
   replaced, the leftover payload file of `--bundle`, files locked or read-only on Windows, permissions kept on POSIX
-  systems, names outside ASCII, and NFC output names, the same in every build (section 2.5); the rejection tests
+  systems, names outside ASCII, and NFC output names, the same in every build (section 2.5), interrupted runs, an
+  output appearing during a run, symbolic links to nothing at output and temporary file names, and a write-only output
+  directory; the rejection tests
   (`test_c_flightbox_rejections.py`) check the status error line of each rejected input, an empty stdout, no output file
   and a non-zero exit;
 - the parity tests compare the outputs of `encrypt-cryptainer` across builds, byte for byte;
@@ -746,14 +778,15 @@ How the suite uses the tools, which ports MUST support:
      finding;
   5. `wa_flightbox_encrypt_file_cli --format flightbox` follows sections 3.2 to 3.8: output names (`.flightbox`
      typed in any case), a leftover temporary file refused without `--force` and replaced with it, an existing
-     flightbox file kept by a failed forced run, no temporary file left by a failure, `--bundle` without effect, and
-     the refusal of builds without `cbor`.
+     flightbox file kept by a failed forced run, no temporary file left by a failure, an interrupted run leaving only
+     the temporary file, a read-only leftover temporary file refused on Windows, a write-only output directory,
+     `--bundle` without effect, and the refusal of builds without `cbor`.
 
 ---
 
 ## 7. Differences between ports (informative)
 
-As of 2026-12-26. "C" is the reference; a port not named on a row behaves like C.
+As of 2026-12-27. "C" is the reference; a port not named on a row behaves like C.
 
 | Topic | Differences |
 |---|---|
@@ -767,6 +800,9 @@ As of 2026-12-26. "C" is the reference; a port not named on a row behaves like C
 | Read-only check before the commit (Windows) | For the cryptainer formats, Java has none (it has one for flightbox files): a read-only payload file is moved aside and replaced, then Java warns that it cannot delete its `.old-NNN` copy (exit 0, the copy left behind); a read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The `wasm32-wasip1` build of Rust has no check, WASI having no read-only attribute (section 5). Go and native Rust builds behave like C. The suite tests the read-only payload case for C, Go and Rust |
 | Permissions kept on replacement, `0644` default | For the cryptainer formats, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files (they behave like C for flightbox files). Go and native Rust builds behave like C. The suite tests this for C, Go and Rust |
 | Directory flush after the commit | For the cryptainer formats, Java and Swift have none (both flush it for flightbox files) |
+| Outputs without `--force` (section 3.6) | Java and Swift write the cryptainer formats at their final paths, so an interrupted run can leave a partial file there, and an output that appears during the run gives `Error: cannot create <path> (existing file?)` |
+| Directory that cannot be opened (section 3.6, step 7) | Java and Swift fail with `Error: cannot synchronize the directory of <path>` and exit 1, for flightbox files, the only outputs whose directory they flush |
+| Read-only leftover temporary file (section 3.6, "Flightbox files", Windows) | Java deletes it with `--force` without checking the read-only attribute |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
 | Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>`; Java uses `Files.createLink()` then a deletion on every system, Windows included; Swift uses `renamex_np()` on Apple systems, and `link()` then `unlink()` on Linux |
@@ -789,7 +825,8 @@ As of 2026-12-26. "C" is the reference; a port not named on a row behaves like C
 Decisions to take before this draft becomes normative:
 
 1. **Divergences of section 7.** Bring Java and Swift to the C file handling (read-only check, permissions,
-   directory flush, write-through renames), and Rust for the write-through renames and, on Windows, a same-file check
+   directory flush, write-through renames, temporary files without `--force`, a directory that cannot be opened having
+   nothing to flush, and for Java the read-only check of a leftover flightbox temporary file), and Rust for the write-through renames and, on Windows, a same-file check
    that does not open the files, or relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,

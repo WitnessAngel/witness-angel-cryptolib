@@ -7,6 +7,22 @@ responses bound to each other (sections 3 and 5), signature, freshness, revocati
 was read only, in this repository, witness-angel-server and witness-angel-suite; `file:line` references are those
 of their working trees on 2026-12-27.
 
+## Open questions for the project owner
+
+These need a decision before the design is built (details in section 9):
+
+1. Who runs the registry authority? It should be independent of the gateway operator, ideally of the software
+   publisher too. One authority, or several that must agree (k of n)?
+2. How long is each registry version valid? Seven days is suggested, but an expired registry stops every
+   revelation.
+3. Should registry entries checked only by email ("mailbox only") be accepted at all?
+4. May new authenticators still answer requests in the current format, and until when?
+5. Is it acceptable to trust the key guardian's signature key the first time it is fetched from the gateway? And is
+   a proof of release that can be shown to third parties wanted?
+6. Is the out-of-band verification code optional, or required for a first request?
+7. Should requests be encrypted to the key guardian now, or later?
+8. How exactly are key fingerprints computed, and what are the numeric limits (sizes, counts)?
+
 Question: during a revelation, the way the gateway hands decrypted symkeys and shards back to the decryptor is
 hand-made. Could the authenticator instead return this data in a single cryptainer, built with the flightbox
 encryptor, aimed at one or several public keys owned by the requester?

@@ -71,7 +71,7 @@
 
 ## 4. Verification
 
-- [ ] 4.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows
+- [x] 4.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows. Done 2026-12-27 on Windows at `84d574d`: py313 2065 passed, 7 skipped; py311-fallback 1671 passed, 71 skipped, 330 deselected; in both, the only failure is the known `test_micropython_vendored_copies_are_verbatim` (stale vendored `lib/hpke_x25519_seal.py`, not part of this change).
 - [x] 4.2 Rerun the measurement of the proposal and check that it shows 4 key loads and about 0.7 s instead of 24 and
   4.0 s
 - [x] 4.3 Mark CPY-28 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md`

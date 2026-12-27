@@ -60,11 +60,15 @@ Each algorithm SHALL produce the exact cipherdict shape, key sizes and parameter
 - **AND** with the same 32 bytes of encapsulation randomness, the KEM ciphertext and shared secret are byte-identical to pycryptodome's ML-KEM-768 encapsulation
 
 ### Requirement: RSA public exponents
-`RSA_OAEP` SHALL work with every public exponent that the device profile capability accepts, up to one less than the modulus, not only with exponents that fit in a machine word.
+`RSA_OAEP` SHALL work with every public exponent that the device profile capability accepts, up to 256 bits, not only with exponents that fit in a machine word.
 
 #### Scenario: RSA public exponent larger than a machine word
-- **WHEN** a key struct is wrapped with the valid sample profile key whose public exponent is a 2047-bit integer coprime with the modulus
-- **THEN** the wrapping succeeds, and each chunk decrypts with the matching private key
+- **WHEN** a key struct is wrapped with the valid sample profile key whose public exponent is a 256-bit integer coprime with the modulus
+- **THEN** the wrapping succeeds, and each chunk is the raw RSA operation of its OAEP encoding, computed with `math/big` over the same modulus and exponent
+
+#### Scenario: RSA public exponent above 256 bits
+- **WHEN** the rejected sample profile whose key has the exponent `n - 2` of its 2048-bit modulus is loaded
+- **THEN** loading fails with the key-constraint error, before any key struct is wrapped
 
 ### Requirement: Device profile input
 The Go encryptor SHALL take its cryptoconf and trustee public keys from a device profile, as defined by the `flightbox-device-profile` capability and by `docs/flightbox_specifications/flightbox_device_profile_specification.md`. Its loader SHALL apply every rule of that capability, including the mandatory root `keychain_uid` of the cryptoconf.

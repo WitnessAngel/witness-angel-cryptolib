@@ -62,9 +62,9 @@ def is_well_formed_text(text: str) -> bool:
     return is_well_formed_utf8(data)
 
 
-# Levels of dicts, lists and tuples walked by find_ill_formed_text(), above every depth that the validation accepts (63
-# levels of metadata, a few levels per key cipher nesting level of a cryptoconf): deeper parts, and cyclic trees, are
-# left to the depth checks, which refuse them
+# Levels of dicts, lists and tuples walked by find_ill_formed_text() and count_data_tree_nodes(), above every depth
+# that the validation accepts (63 levels of metadata, a few levels per key cipher nesting level of a cryptoconf):
+# deeper parts, and cyclic trees, are left to the depth checks, which refuse them
 _MAX_TEXT_CHECK_DEPTH = 128
 
 
@@ -111,6 +111,36 @@ def find_ill_formed_text(tree):
         else:
             pending.pop()
     return None
+
+
+def count_data_tree_nodes(tree, max_count: int) -> int:
+    """Count the nodes of a data tree as an expanded tree: its dicts, lists and tuples, and the values they hold (not
+    the dict keys), a container met through several paths being counted each time, down to _MAX_TEXT_CHECK_DEPTH
+    levels like find_ill_formed_text(), in the same order and also with an explicit stack.
+
+    The walk stops as soon as the count passes max_count, so that it takes O(max_count) steps whatever the sharing
+    of the tree (a few shared containers can stand for an endless tree), and a cycle is only counted down to that
+    depth.
+
+    :return: the node count, or max_count + 1 if it is greater than max_count
+    """
+    count = 1
+    if count > max_count:
+        return max_count + 1
+    if not isinstance(tree, (dict, list, tuple)):
+        return count
+    pending = [iter(tree.values()) if isinstance(tree, dict) else iter(tree)]  # Values of the containers being walked
+    while pending:
+        for value in pending[-1]:
+            count += 1
+            if count > max_count:
+                return max_count + 1
+            if isinstance(value, (dict, list, tuple)) and len(pending) < _MAX_TEXT_CHECK_DEPTH:
+                pending.append(iter(value.values()) if isinstance(value, dict) else iter(value))
+                break  # Walk the child first, then the rest of this container
+        else:
+            pending.pop()
+    return count
 
 
 def get_ill_formed_text_message(label: str, location: str) -> str:

@@ -262,6 +262,42 @@ def test_micropython_text_check_walks_whole_data_trees(port):
         assert port.text_validation.find_ill_formed_text(tree) == expected_location, tree
 
 
+def _node_count_cases():
+    """Return (data tree, max count, expected result of count_data_tree_nodes()) tuples, without cycles, which the
+    token format of the validation driver can't carry."""
+    shared = [1, "two"]  # 3 nodes
+    shared_chain = functools.reduce(lambda tree, _: [tree, tree], range(62), [])  # 2^63 - 1 nodes
+    return [
+        (12, 10, 1),
+        (None, 10, 1),
+        (b"x", 0, 1),  # Passing a bound of 0
+        ((), 10, 1),
+        ([1, 2, 3], 10, 4),
+        ({"a": 1, "b": [2, 3]}, 10, 5),  # The keys are not counted
+        ({"a": {"b": {}}, "c": (None, KEYCHAIN_UID)}, 10, 6),
+        ([shared, shared, {"x": shared}], 100, 11),  # A shared container counted each time it appears
+        (functools.reduce(lambda tree, _: [tree, tree], range(9), []), 10000, 1023),
+        (functools.reduce(lambda tree, _: [tree], range(299), []), 10000, 129),  # Opened down to 128 levels
+        ([0] * 100, 50, 51),  # Stops as soon as the count passes the bound
+        ([0] * 100, 100, 101),
+        ([0] * 100, 101, 101),
+        (shared_chain, 65536, 65537),
+        (shared_chain, 4096, 4097),
+    ]
+
+
+@pytest.mark.timeout(10)
+def test_micropython_node_count_of_data_trees(port):
+    for tree, max_count, expected_count in _node_count_cases():
+        assert port.text_validation.count_data_tree_nodes(tree, max_count) == expected_count, (tree, max_count)
+    cyclic_list = [None]
+    cyclic_list.append(cyclic_list)
+    cyclic_dict = {"a": 1}
+    cyclic_dict["self"] = cyclic_dict
+    for cyclic_tree in (cyclic_list, cyclic_dict):  # Each of the 128 levels opened holds 2 values
+        assert port.text_validation.count_data_tree_nodes(cyclic_tree, 10000) == 1 + 2 * 128
+
+
 # Sources of the ill-formed text refused by ValidatingFlightBox: bytes give a MicroPython-like str, and a str is one of
 # CPython's lone surrogates
 BAD_TEXT_SOURCES = ILL_FORMED_UTF8_SAMPLES[:12] + ("\ud800", "x\udfff")
@@ -371,6 +407,9 @@ def test_micropython_text_validation_is_the_same_under_each_interpreter(interpre
 
     for index, (tree, expected_location) in enumerate(_data_tree_cases()):
         add_case("data_tree_%d" % index, "find_ill_formed_text", dict(result=expected_location), tree=tree)
+    for index, (tree, max_count, expected_count) in enumerate(_node_count_cases()):
+        add_case("node_count_%d" % index, "count_data_tree_nodes", dict(result=expected_count), tree=tree,
+                 max_count=max_count)
 
     for bad_text_source in BAD_TEXT_SOURCES:
         bad_text = _get_bad_text(bad_text_source)

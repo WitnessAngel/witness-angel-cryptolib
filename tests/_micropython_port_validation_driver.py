@@ -260,6 +260,10 @@ def check_find_ill_formed_text(port, data):
     return dict(result=port.text_validation.find_ill_formed_text(data["tree"]))
 
 
+def check_count_data_tree_nodes(port, data):
+    return dict(result=port.text_validation.count_data_tree_nodes(data["tree"], data["max_count"]))
+
+
 def check_well_formed_utf8_sweep(port, data):
     """Verdicts of is_well_formed_utf8(), as "0" and "1" characters, on all sequences of 1 byte then of 2 bytes."""
     is_well_formed_utf8 = port.text_validation.is_well_formed_utf8
@@ -299,6 +303,7 @@ CHECKS = dict(
     is_well_formed_text=check_is_well_formed_text,
     data_tree=check_data_tree,
     find_ill_formed_text=check_find_ill_formed_text,
+    count_data_tree_nodes=check_count_data_tree_nodes,
     well_formed_utf8_sweep=check_well_formed_utf8_sweep,
     chr_sweep=check_chr_sweep,
     dump_to_json_bytes=check_dump_to_json_bytes,

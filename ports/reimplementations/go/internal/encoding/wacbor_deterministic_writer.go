@@ -8,6 +8,12 @@ package encoding
 // to wacryptolib's dump_to_cbor_bytes(): shortest heads, map keys ordered by their encoding (by length, then
 // bytewise), UUIDs as tag 37 around a 16-byte string.
 
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
 const (
 	majorUnsigned = 0
 	majorNegative = 1
@@ -89,10 +95,31 @@ func writeCBORNode(writer *bufferedSinkWriter, node *Value) {
 	}
 }
 
+// smallMapEntryCount is the largest map written without sorting its entries.
+const smallMapEntryCount = 16
+
+func writeCBORMapEntry(writer *bufferedSinkWriter, entry *MapEntry) {
+	writeCBORHead(writer, majorText, uint64(len(entry.Key)))
+	writer.writeString(entry.Key)
+	writeCBORNode(writer, entry.Value)
+}
+
 func writeCBORMap(writer *bufferedSinkWriter, entries []MapEntry) {
 	// Canonical order: by encoded key, that is by key length, then bytewise. Entries are kept sorted bytewise, so the
-	// keys of each length are written in their stored order, one pass per distinct key length (no allocation).
+	// keys of each length are written in their stored order. A small map, or one whose keys all have one length, is
+	// written with one pass per distinct key length (no allocation); a larger one after one sort of its entry indexes,
+	// so that the cost stays O(n log n) whatever the number of distinct key lengths.
 	writeCBORHead(writer, majorMap, uint64(len(entries)))
+	if len(entries) > smallMapEntryCount && !keysHaveOneLength(entries) {
+		writeCBORMapEntriesSorted(writer, entries)
+	} else {
+		writeCBORMapEntriesByLength(writer, entries)
+	}
+}
+
+// writeCBORMapEntriesByLength writes the entries in canonical order with two passes over them per distinct key
+// length, without allocating.
+func writeCBORMapEntriesByLength(writer *bufferedSinkWriter, entries []MapEntry) {
 	writtenCount := 0
 	previousLength := -1
 	for writtenCount < len(entries) {
@@ -105,14 +132,42 @@ func writeCBORMap(writer *bufferedSinkWriter, entries []MapEntry) {
 		if currentLength < 0 {
 			break
 		}
-		for _, entry := range entries {
-			if len(entry.Key) == currentLength {
-				writeCBORHead(writer, majorText, uint64(len(entry.Key)))
-				writer.writeString(entry.Key)
-				writeCBORNode(writer, entry.Value)
+		for index := range entries {
+			if len(entries[index].Key) == currentLength {
+				writeCBORMapEntry(writer, &entries[index])
 				writtenCount++
 			}
 		}
 		previousLength = currentLength
 	}
+}
+
+// writeCBORMapEntriesSorted writes the entries in canonical order after sorting their indexes by (key length, key
+// bytes) once.
+func writeCBORMapEntriesSorted(writer *bufferedSinkWriter, entries []MapEntry) {
+	order := make([]int, len(entries))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortFunc(order, func(indexA, indexB int) int {
+		keyA, keyB := entries[indexA].Key, entries[indexB].Key
+		if lengthOrder := cmp.Compare(len(keyA), len(keyB)); lengthOrder != 0 {
+			return lengthOrder
+		}
+		return strings.Compare(keyA, keyB)
+	})
+	for _, index := range order {
+		writeCBORMapEntry(writer, &entries[index])
+	}
+}
+
+// keysHaveOneLength tells whether all the keys of entries have the same length, their stored order being then the
+// canonical one.
+func keysHaveOneLength(entries []MapEntry) bool {
+	for index := 1; index < len(entries); index++ {
+		if len(entries[index].Key) != len(entries[0].Key) {
+			return false
+		}
+	}
+	return true
 }

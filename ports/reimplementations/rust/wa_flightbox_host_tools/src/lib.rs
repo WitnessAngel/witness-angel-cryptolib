@@ -371,7 +371,9 @@ fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {
 }
 
 /// An output basename without its trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any case
-/// (section 3.3 of the command-line specification); `None` when nothing is left to name a file.
+/// (section 3.3 of the command-line specification); `None` when nothing is left to name a file, and on Windows when
+/// the file name (what follows the last `/` or `\`) holds `:`, which would name an NTFS alternate data stream
+/// (`name:stream`) or a path relative to the current directory of a drive (`C:clip`).
 fn output_stem(basename: &str) -> Option<&str> {
     let mut stem = basename;
     for typed_suffix in [".crypt.json", ".crypt.cbor", ".crypt", FLIGHTBOX_FILE_SUFFIX] {
@@ -380,19 +382,27 @@ fn output_stem(basename: &str) -> Option<&str> {
             break;
         }
     }
-    (!stem.is_empty() && !stem.ends_with('/') && !stem.ends_with('\\')).then_some(stem)
+    if stem.is_empty() || stem.ends_with('/') || stem.ends_with('\\') {
+        return None;
+    }
+    if cfg!(windows) && stem.rsplit(['/', '\\']).next().is_some_and(|name| name.contains(':')) {
+        return None; // A colon in the directory part is left to the system
+    }
+    Some(stem)
 }
 
 /// The path of the cryptainer file of an output basename (encryptor specification, section 9): a trailing
 /// `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox`, in any case, is replaced by the lowercase suffix of the
-/// format. `None` when nothing is left to name the file, or when the format is not enabled.
+/// format. `None` when nothing is left to name the file, when its file name holds `:` on Windows, or when the format
+/// is not enabled.
 pub fn build_cryptainer_path(basename: &str, document_format: DocumentFormat) -> Option<String> {
     let suffix = document_format.cryptainer_suffix()?;
     Some(format!("{}{suffix}", output_stem(basename)?))
 }
 
 /// The path of the flightbox file of an output basename, named as a cryptainer file is (see
-/// [`build_cryptainer_path`]); `None` when nothing is left to name the file.
+/// [`build_cryptainer_path`]); `None` when nothing is left to name the file, or when its file name holds `:` on
+/// Windows.
 pub fn build_flightbox_file_path(basename: &str) -> Option<String> {
     Some(format!("{}{FLIGHTBOX_FILE_SUFFIX}", output_stem(basename)?))
 }
@@ -463,6 +473,37 @@ pub fn command_line_arguments() -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colons_in_output_file_names_are_refused_on_windows() {
+        // "name:stream" names an NTFS alternate data stream, "C:clip" a path relative to the current directory of a
+        // drive (CLI specification section 3.3, step 3); a colon is an ordinary character elsewhere
+        for basename in ["ab:c", "rec_20:43.flightbox", "name:stream:$DATA", "C:clip", "dir/ab:c"] {
+            let expected = (!cfg!(windows)).then(|| format!("{}.flightbox", basename.trim_end_matches(".flightbox")));
+            assert_eq!(build_flightbox_file_path(basename), expected, "{basename}");
+            if let Some(suffix) = DocumentFormat::ExtendedJson.cryptainer_suffix() {
+                let expected = (!cfg!(windows)).then(|| format!("{}{suffix}", basename.trim_end_matches(".flightbox")));
+                assert_eq!(
+                    build_cryptainer_path(basename, DocumentFormat::ExtendedJson),
+                    expected,
+                    "{basename}"
+                );
+            }
+        }
+        assert_eq!(
+            build_flightbox_file_path("di:r/clip").as_deref(),
+            Some("di:r/clip.flightbox")
+        );
+        if cfg!(windows) {
+            assert_eq!(build_flightbox_file_path("dir\\ab:c"), None);
+            for basename in ["C:\\records\\clip", "\\\\?\\C:\\records\\clip"] {
+                assert_eq!(
+                    build_flightbox_file_path(basename),
+                    Some(format!("{basename}.flightbox"))
+                );
+            }
+        }
+    }
 
     #[test]
     fn cryptainer_paths_follow_the_naming_of_the_specification() {

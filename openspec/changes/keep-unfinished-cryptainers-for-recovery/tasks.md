@@ -44,5 +44,5 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows, and `tox -e py313` in WSL
+- [x] 5.1 Run `tox -e py313` and `tox -e py311-fallback` on Windows, and `tox -e py313` in WSL. Done 2026-12-27 at `84d574d`. Windows: py313 2065 passed, 7 skipped; py311-fallback 1671 passed, 71 skipped, 330 deselected; the only failure, in both, is the known `test_micropython_vendored_copies_are_verbatim` (stale vendored `lib/hpke_x25519_seal.py`). WSL Ubuntu-24.04: py313 2066 passed, 6 skipped, the only failure being `test_micropython_vendoring_patches_are_applied`, whose `git apply` cannot read the worktree, created from Windows (exit 128).
 - [x] 5.2 Run the sensor tests, and check that recording tests are not slowed by the commits (default interval)

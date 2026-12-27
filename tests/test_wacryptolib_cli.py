@@ -563,7 +563,7 @@ def test_cli_encryption_and_decryption_with_default_cryptoconf(tmp_path):
         )
         print("TEST-STDERR2:", result.stderr)
         assert result.exit_code == 2
-        assert "basename must not contain path separators" in result.stderr
+        assert "basename must be a file name, without path separators" in result.stderr
 
         with open(cryptainer_storage.joinpath("stuff.dat.crypt.json"), "r") as input_file:
             data = input_file.read()
@@ -3299,6 +3299,39 @@ def test_cli_encrypt_creates_nfc_names(tmp_path):
         )
         assert result.exit_code == 0, result.stderr
         assert result.stdout_bytes == b"nfd named data"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Alternate data streams exist on Windows only")
+def test_cli_encrypt_refuses_colons_in_basenames_on_windows(tmp_path):
+    # On NTFS, "name:stream" opens the alternate data stream "stream" of the file "name", creating it if needed
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.txt").write_bytes(b"some data")
+        pathlib.Path(cryptainer_storage, "existing").write_bytes(b"previous")
+        for output_basename in ("ab:c", "existing:c", "rec_20:43.crypt.json"):
+            for file_format in ("json", "flightbox"):
+                result = runner.invoke(
+                    cli, base_args + ["encrypt", "data.txt", "-o", output_basename, "--format", file_format]
+                )
+                assert result.exit_code == 2, result.stderr
+                assert "basename must be a file name, without path separators (nor colons, on Windows)" in (
+                    result.stderr
+                )
+                assert _list_filenames(cryptainer_storage) == ["existing"]
+
+        # A stream of an input file can be encrypted, but its name can't be the output basename
+        with open("data.txt:stream", "wb") as stream:
+            stream.write(b"stream data")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.txt:stream"])
+        assert result.exit_code == 2, result.stderr
+        assert "use -o" in result.stderr
+        assert _list_filenames(cryptainer_storage) == ["existing"]
+        result = runner.invoke(cli, base_args + ["encrypt", "data.txt:stream", "-o", "clip"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        assert sorted(_list_filenames(cryptainer_storage)) == ["clip.crypt.json", "clip.crypt.json.payload", "existing"]
+        assert pathlib.Path(cryptainer_storage, "existing").read_bytes() == b"previous"
 
 
 def test_cli_output_files_get_nfc_names(tmp_path):

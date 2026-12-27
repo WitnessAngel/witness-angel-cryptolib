@@ -786,6 +786,10 @@ def test_is_file_basename(tmp_path, monkeypatch):
         for name in ["C:", "C:file", r"dir\file"]:
             assert not is_file_basename(name), name
 
+    # On Windows, "name:stream" would name an NTFS alternate data stream of the file "name"
+    for name in ["ab:c", "rec_20:43", "name:stream:$DATA"]:
+        assert is_file_basename(name) == (sys.platform != "win32"), name
+
     # Pure string check, whatever the files existing in the current directory
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Notes.JSON").write_bytes(b"")

@@ -538,6 +538,9 @@ def delete_authenticator(ctx, authenticator_dir):
         logger.info("Authenticator %s successfully deleted", authenticator_dir)
 
 
+_OUTPUT_BASENAME_ERROR = "Output basename must be a file name, without path separators (nor colons, on Windows)"
+
+
 @wacryptolib_cli.command("encrypt")
 @click.argument(
     "input_file",
@@ -644,7 +647,7 @@ def encrypt(
 
     if output_basename:
         if not is_file_basename(output_basename):
-            raise click.BadParameter("Output basename must not contain path separators")
+            raise click.BadParameter(_OUTPUT_BASENAME_ERROR)
         output_basename = get_nfc_file_name(output_basename)  # Before the handling of ASCII suffixes
         output_basename = normalize_recognized_extension(output_basename)  # E.g. "Clip.CRYPT" -> "Clip.crypt"
         split_output_basename = _split_typed_cryptainer_suffix(output_basename)
@@ -653,6 +656,11 @@ def encrypt(
 
     # The input name is typed too, so e.g. "Conf.JSON" gives the cryptainer "Conf.json.crypt.json"; the input file
     # itself is opened under its given path, whatever the normalization form of its name
+    if not output_basename and not is_file_basename(input_file.name):  # E.g. the stream "data.txt:stream" on Windows
+        raise click.UsageError(
+            "%s: '%s' can't name the cryptainer, use -o to give an output basename"
+            % (_OUTPUT_BASENAME_ERROR, input_file.name)
+        )
     output_basename = output_basename or normalize_recognized_extension(get_nfc_file_name(input_file.name))
     assert isinstance(output_basename, str), repr(output_basename)
 

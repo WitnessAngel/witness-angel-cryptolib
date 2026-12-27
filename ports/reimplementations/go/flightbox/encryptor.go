@@ -120,10 +120,11 @@ type Encryptor struct {
 // metadata are the cryptainer metadata, copied at creation: nil, or a map[string]any whose values are nil, bool,
 // signed or unsigned integers within the signed 64-bit range, string, []byte, UUID, []any or map[string]any, as
 // returned by [DecodeMetadataFromCBOR]. Another type at the top level gives ErrInvalidProfile; other types inside
-// give ErrUnsupportedType, and a map with one key starting with "$" (an Extended JSON keyword map) gives
-// ErrInvalidProfile, with their location; more than MaxMetadataNodeCount nodes give ErrOutOfMemory. A nil
-// map[string]any is no metadata (null), like nil; nested nil maps, slices and []byte values are empty containers
-// ({}, [] and an empty byte string).
+// give ErrUnsupportedType, and a map whose single key is an Extended JSON keyword ("$binary", "$uuid", "$date",
+// "$numberInt", "$numberLong", "$numberDouble", "$numberDecimal" or "$undefined"; other keys starting with "$" are
+// ordinary keys) gives ErrInvalidProfile, with their location; more than MaxMetadataNodeCount nodes give
+// ErrOutOfMemory. A nil map[string]any is no metadata (null), like nil; nested nil maps, slices and []byte values are
+// empty containers ({}, [] and an empty byte string).
 //
 // Errors, before any random draw: ErrInvalidArgument for a nil or zero profile or invalid options,
 // ErrUnsupportedFeature in FIPS 140-only mode (GODEBUG=fips140=only: the cryptainer ciphers are not FIPS-approved),

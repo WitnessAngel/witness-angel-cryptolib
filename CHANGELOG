@@ -660,6 +660,15 @@ Development
   `flightbox.EncryptToFiles` returns `ErrInvalidArgument` at `basename`; `is_file_basename()` returns `False`, so that
   `flightbox encrypt -o ab:c` is a usage error, now worded "Output basename must be a file name, without path
   separators (nor colons, on Windows)", and an input file whose name holds a colon (a stream) needs `-o`
+* The Go port writes large metadata maps and loads large device profiles in near-linear time (GO-4, GO-6, OpenSpec
+  change `fix-go-port-quadratic-costs-and-docs`): the canonical WA-CBOR writer sorts the entries of a map of more than
+  16 keys of several lengths once, instead of passing over all of them per distinct key length (500,000 keys plus
+  2,000 keys of distinct lengths: 23 ms instead of 977 ms), and the uniqueness check of the key entries of a profile
+  uses a Go map instead of comparing each entry with the previous ones (50,000 X25519 entries: 97 ms instead of
+  2 min 21 s), with the same bytes, errors and locations; the doc comment of `NewInlineEncryptor` names the 8
+  Extended JSON keywords that are refused as single keys of metadata maps, other keys starting with `$` being
+  accepted, and `dependency_allowlist.txt` says that `golang.org/x/text` is also used by the file helpers of package
+  `flightbox` (GO-5)
 
 
 

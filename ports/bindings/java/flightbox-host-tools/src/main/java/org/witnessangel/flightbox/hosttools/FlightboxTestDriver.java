@@ -346,10 +346,14 @@ public final class FlightboxTestDriver {
         }
     }
 
-    /** Steps 2 and 3: the chunks of the payload, or one empty chunk if there is none, then the document. */
+    /**
+     * Steps 2 and 3: the chunks of the payload, or one empty chunk if there is none, then the document. {@code
+     * chunkSizeArgument} holds an unsigned 64-bit value, compared as such: 0, or any value at least the payload length
+     * (2^63 to 2^64 - 1 included), gives a single chunk.
+     */
     private static byte[] encryptChunks(CryptainerEncryptor encryptor, byte[] payload, long chunkSizeArgument)
             throws FlightboxException, IOException {
-        int chunkSize = chunkSizeArgument != 0 && chunkSizeArgument <= payload.length
+        int chunkSize = chunkSizeArgument != 0 && Long.compareUnsigned(chunkSizeArgument, payload.length) <= 0
                 ? (int) chunkSizeArgument
                 : Math.max(payload.length, 1);
         int offset = 0;

@@ -15,10 +15,12 @@
 
 - [x] 3.1 CLI specification: remove the §7 rows "Read-only leftover temporary file", "Colons in output basenames" and "Java `--chunk-size` from 2^63 to 2^64 − 1 (bug)", set the "As of" date, and remove these points and the `--chunk-size` sentence from §8, item 1. Verified by review.
 - [x] 3.2 CHANGELOG, Development section: the three Java fixes. Verified by review.
-- [ ] 3.3 Mark JV-1 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md` (untracked, not committed), with the commits.
+- [x] 3.3 Mark JV-1 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md` (untracked, not committed), with the commits.
 
 ## 4. Verification
 
-- [ ] 4.1 Run tox `java_flightbox` on Windows and in WSL. Verified by no failure.
-- [ ] 4.2 Run the interop suite on Windows with the Java build (if 1.1 found it usable), with the C build for comparison. Verified by no failure, and by the Java cases running, not skipped. Record the counts, or why Java could not run.
-- [ ] 4.3 Run `openspec validate fix-java-host-tools-windows-names-and-chunk-size --strict`. Verified by it passing.
+- [x] 4.1 Run tox `java_flightbox` on Windows and in WSL. Verified by no failure.
+  - Note (2026-12-27): in WSL (Temurin JDK 25), `java_flightbox: OK` in 1168 s, its interop step 1356 passed and 298 skipped. On Windows (JBR 21 for Gradle, Temurin JDK 11 and 25 for the tests, C builds of the worktree in `WA_C_BUILD_ROOT`), the build script passed (Rust tests of the FFI crate, desktop libraries, every Gradle check, the host tools included), then the decryption step failed on one case foreign to this change: `test_swift_cli_messages_are_those_of_the_rust_cli[-p-profile.cbor-input-\xff.bin]` of `ports/bindings/tests`, which passes a non-UTF-8 argument to the Rust CLI and fails in Python with `UnicodeDecodeError` on Windows. With that case deselected, the remaining commands passed: 4 passed and 26 skipped per binding output directory (4 of them), and the golden cases with the interop suite 2710 passed, 348 skipped.
+- [x] 4.2 Run the interop suite on Windows with the Java build (if 1.1 found it usable), with the C build for comparison. Verified by no failure, and by the Java cases running, not skipped. Record the counts, or why Java could not run.
+  - Note: the interop step of 4.1 on Windows ran the Java host tools, the Rust host tools and the two C builds (mbedTLS, wolfCrypt) of the worktree together: 2710 passed, 348 skipped, no failure, no skip of `test_output_basename_naming_a_data_stream_is_refused` or `test_forced_flightbox_run_keeps_a_read_only_leftover_temporary_file` for Java.
+- [x] 4.3 Run `openspec validate fix-java-host-tools-windows-names-and-chunk-size --strict`. Verified by it passing.

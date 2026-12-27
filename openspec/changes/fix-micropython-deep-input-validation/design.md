@@ -63,3 +63,27 @@ the port.
   `NestingTooDeepError`, before any random draw.
 - [The iterative walks are slower than the recursive ones under MicroPython] → They are linear like before; the
   metadata trees are small. The existing suites measure the overall time.
+
+## Implementation notes
+
+- **`_copy_data_tree()` is shared with wacryptolib.** The port's `_flightbox.py` is a verbatim copy of
+  `src/wacryptolib/cryptainer/_flightbox.py` (`vendor_dependencies.py`, checked by
+  `test_micropython_vendored_copies_are_verbatim`), so the iterative copy was written there and copied. Without
+  recursion, a cyclic tree given to a bare `FlightBox` (or to wacryptolib's core with an unchecked cryptoconf) would
+  have been copied until the memory ran out, where the recursive copy failed: the copy therefore keeps the depth of
+  each container and raises beyond `_MAX_COPY_DEPTH = 1000` levels, with `RecursionError` under CPython (the class
+  the recursive copy raised) and `RuntimeError` under MicroPython, which has no `RecursionError`. Validated inputs
+  never come close. A wacryptolib test (`test_flightbox_core_copies_data_trees_without_recursion`) checks the
+  copy, its absence of aliasing, a 999-level tree and the cyclic case.
+- **Driver-side encoding.** `encode_data_tree()` of `tests/_micropython_port_interpreters.py`, which flattens the
+  cases for the driver, was recursive: it is iterative now, for the 2000-level case.
+- **Order of the depth-first walks.** The explicit stacks visit the same items in the same order as the recursions,
+  so errors and locations are unchanged; in `_check_metadata_tree()`, the Extended JSON keyword check of a
+  single-key dict still runs once its value has been checked.
+- **`next()` with a default is avoided** (an optional builtin feature of MicroPython ports): the walks resume their
+  iterators with `for ... else` loops instead.
+- **Before the change**, of the three new driver cases only "2000 levels of metadata lists" fails under CPython
+  (`RecursionError`); the other two are below CPython's recursion limit, and above the MicroPython limits measured by the proposal (not rerun on the old code under MicroPython). Shared sub-trees (a DAG)
+  are still walked once per path, as before: an input reusing a sub-tree at every level of 63 levels takes
+  exponential time, which this change does not address.
+

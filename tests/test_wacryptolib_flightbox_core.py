@@ -83,3 +83,34 @@ def test_flightbox_core_copies_tuples_of_the_cryptoconf():
     assert isinstance(payload_cipher_layer1["key_cipher_layers"], list)
     assert isinstance(payload_cipher_layer1["key_cipher_layers"][0]["key_cipher_layers"], list)
     assert payload_cipher_layer1["payload_ciphertext_signatures"] == []
+
+
+def test_flightbox_core_copies_data_trees_without_recursion():
+    from wacryptolib.cryptainer._flightbox import _MAX_COPY_DEPTH, _copy_data_tree
+
+    shared = {"x": [1, (2, b"3")]}
+    tree = {"a": shared, "b": [shared, shared], "c": "text"}
+    tree_copy = _copy_data_tree(tree)
+    assert tree_copy == {"a": {"x": [1, [2, b"3"]]}, "b": [{"x": [1, [2, b"3"]]}] * 2, "c": "text"}
+    assert list(tree_copy) == ["a", "b", "c"]
+    copies = [tree_copy["a"], *tree_copy["b"]]
+    assert len({id(item) for item in copies}) == 3  # No aliasing
+    assert all(item is not shared and item["x"] is not shared["x"] for item in copies)
+
+    deep_tree = []
+    for _ in range(_MAX_COPY_DEPTH - 1):  # Beyond the recursion limit of CPython
+        deep_tree = [deep_tree, {"k": None}]
+    deep_copy = _copy_data_tree(deep_tree)
+    depth = 1
+    while deep_copy:
+        assert deep_copy[1] == {"k": None}
+        deep_copy = deep_copy[0]
+        depth += 1
+    assert depth == _MAX_COPY_DEPTH
+
+    with pytest.raises(RecursionError, match="nested beyond 1000 levels, or cyclic"):
+        _copy_data_tree([deep_tree])
+    cyclic_dict = {"a": 1}
+    cyclic_dict["self"] = cyclic_dict
+    with pytest.raises(RecursionError):  # Not an endless copy
+        _copy_data_tree(cyclic_dict)

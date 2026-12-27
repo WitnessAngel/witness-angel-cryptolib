@@ -644,6 +644,14 @@ Development
   `.old-NNN` name skips names taken by symbolic links to nothing (GO-3), and a forced flightbox run refuses a
   read-only leftover `<flightbox file>~` with `Error: cannot replace <path>~ (read-only file)` on Windows (GO-2); the C
   tool no longer follows symbolic links to nothing when it creates files exclusively on Windows
+* The `ValidatingFlightBox` of the MicroPython port refuses inputs nested far beyond its limits (200 levels of key
+  cipher layers, 300 levels of metadata dicts, 2000 levels of metadata lists, cyclic metadata) with
+  `NestingTooDeepError`, instead of a bare `RuntimeError`/`RecursionError` raised by its recursive text check (MPY-20):
+  the text check, the metadata check and the copies of the inputs now walk them with explicit stacks, so that the
+  stack they use no longer grows with the depth of the metadata (OpenSpec change
+  `fix-micropython-deep-input-validation`); the shared `_copy_data_tree()` of wacryptolib's flightbox core is
+  iterative too, and fails on a tree nested beyond 1000 levels, or cyclic, with `RecursionError` (`RuntimeError` on
+  MicroPython), as the recursive copy did
 
 
 

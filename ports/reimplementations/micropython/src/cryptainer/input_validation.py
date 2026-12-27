@@ -219,20 +219,16 @@ def validate_cryptoconf(flightbox_utilities, cryptoconf):
         )
 
 
-def _check_metadata_tree(value, level):
+def _open_metadata_value(value, level, pending):
+    """Check a metadata value at this nesting level: a leaf entirely, a dict or list by its level, its iterator being
+    pushed on `pending` for its items to be checked next."""
     if isinstance(value, dict) or type(value) is list:
         if level > MAX_METADATA_NESTING:
             raise NestingTooDeepError("Cryptainer metadata is nested beyond %d levels" % MAX_METADATA_NESTING)
         if type(value) is list:
-            for item in value:
-                _check_metadata_tree(item, level + 1)
-            return
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise InvalidInputError("Keys of cryptainer metadata must be strings, not %s" % type(key).__name__)
-            _check_metadata_tree(item, level + 1)
-        if len(value) == 1 and key in _EXTENDED_JSON_KEYWORDS:  # Would be read back as a typed value
-            raise InvalidInputError("Extended JSON keyword %r is forbidden as single key of a metadata dict" % key)
+            pending.append((None, iter(value)))
+        else:
+            pending.append((value, iter(value.items())))
     elif value is None or isinstance(value, (str, bytes, bool, UUID)):
         pass
     elif isinstance(value, int):
@@ -240,6 +236,33 @@ def _check_metadata_tree(value, level):
             raise UnsupportedFeatureError("Integers of cryptainer metadata must fit in 64 signed bits")
     else:  # Floats, tuples, bytearrays, sets... which the JSON encoder of MicroPython might output as invalid JSON
         raise UnsupportedFeatureError("Unsupported type %s in cryptainer metadata" % type(value).__name__)
+
+
+def _check_metadata_tree(tree, level):
+    """Check a metadata tree depth first, with an explicit stack (whose size is bounded by the nesting limit) rather
+    than recursion, so that the stack of a board doesn't grow with the depth of the metadata."""
+    pending = []  # (the dict or None for a list, iterator over its items) of the containers being checked
+    _open_metadata_value(tree, level, pending)
+    while pending:
+        container, items = pending[-1]
+        child_level = level + len(pending)
+        for item in items:
+            if container is not None:
+                key, item = item
+                if not isinstance(key, str):
+                    raise InvalidInputError("Keys of cryptainer metadata must be strings, not %s" % type(key).__name__)
+            pending_count = len(pending)
+            _open_metadata_value(item, child_level, pending)
+            if len(pending) > pending_count:
+                break  # Check the child first, then the rest of this container
+        else:
+            pending.pop()
+            if container is not None and len(container) == 1:
+                for key in container:
+                    if key in _EXTENDED_JSON_KEYWORDS:  # Would be read back as a typed value
+                        raise InvalidInputError(
+                            "Extended JSON keyword %r is forbidden as single key of a metadata dict" % key
+                        )
 
 
 def validate_cryptainer_metadata(cryptainer_metadata):

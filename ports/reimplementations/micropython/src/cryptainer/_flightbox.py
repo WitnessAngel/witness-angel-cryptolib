@@ -32,16 +32,43 @@ class CRYPTAINER_STATES:
     FINISHED = "FINISHED"
 
 
+# Nesting depth beyond which _copy_data_tree() gives up, far above what validated inputs reach, so that a cyclic tree
+# given to the bare FlightBox fails instead of filling the memory
+_MAX_COPY_DEPTH = 1000
+
+try:
+    _DataTreeTooDeepError = RecursionError  # As the recursive copy of earlier versions raised under CPython
+except NameError:  # MicroPython raises a RuntimeError when its recursion limit is exceeded
+    _DataTreeTooDeepError = RuntimeError
+
+
 def _copy_data_tree(data_tree):
     """Deep-copy the dicts and lists of a data tree WITHOUT preserving aliasing (unlike copy.deepcopy()), so that a
     sub-tree reused at several places of a cryptoconf gets its own copy in the cryptainer, where encryption results
     (e.g. the "key_ciphertext" of symmetric key cipher layers) are stored. Tuples are copied as lists, else the dicts
-    they hold would be shared with the cryptoconf, on platforms whose validation lets them through."""
-    if isinstance(data_tree, dict):
-        return {key: _copy_data_tree(value) for key, value in data_tree.items()}
-    if isinstance(data_tree, (list, tuple)):
-        return [_copy_data_tree(item) for item in data_tree]
-    return data_tree  # Leaves (str, bytes, int, UUID...) are immutable
+    they hold would be shared with the cryptoconf, on platforms whose validation lets them through.
+
+    The copy uses an explicit stack, not recursion, so that the stack of a board doesn't grow with the depth of the
+    tree; each container is created before its items are copied into it."""
+    if not isinstance(data_tree, (dict, list, tuple)):
+        return data_tree  # Leaves (str, bytes, int, UUID...) are immutable
+    tree_copy = {} if isinstance(data_tree, dict) else []
+    pending = [(data_tree, tree_copy, 1)]  # Containers to copy, their empty copies, and their depths
+    while pending:
+        source, target, depth = pending.pop()
+        if depth > _MAX_COPY_DEPTH:
+            raise _DataTreeTooDeepError("Data tree nested beyond %d levels, or cyclic" % _MAX_COPY_DEPTH)
+        is_dict = isinstance(source, dict)
+        for key, value in source.items() if is_dict else enumerate(source):
+            if isinstance(value, (dict, list, tuple)):
+                child = {} if isinstance(value, dict) else []
+                pending.append((value, child, depth + 1))
+                value = child
+            if is_dict:
+                target[key] = value
+            else:
+                target.append(value)
+    return tree_copy
 
 
 class FlightboxUtilitiesBase:

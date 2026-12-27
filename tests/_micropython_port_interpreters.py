@@ -57,36 +57,39 @@ def encode_text(text):
     return raw if raw is not None else text.encode("utf-8", "surrogatepass")
 
 
-def encode_data_tree(tree, tokens=None):
+def encode_data_tree(tree):
     """Flatten a data tree into a JSON-serializable list of (tag, payload) tokens, in prefix order: containers have
     their item count as payload (dicts their key-value pair count), followed by their items (keys and values
-    alternating)."""
-    tokens = [] if tokens is None else tokens
-    if tree is None:
-        tokens += ["none", 0]
-    elif isinstance(tree, bool):
-        tokens += ["bool", tree]
-    elif isinstance(tree, int):
-        tokens += ["int", str(tree)]  # Of any size
-    elif isinstance(tree, float):
-        tokens += ["float", repr(tree)]  # E.g. "inf"
-    elif isinstance(tree, str):
-        tokens += ["str", encode_text(tree).hex()]
-    elif type(tree) in (bytes, bytearray):
-        tokens += [type(tree).__name__, tree.hex()]
-    elif isinstance(tree, uuid.UUID):
-        tokens += ["uuid", tree.hex]
-    elif type(tree) in (list, tuple, set):
-        tokens += [type(tree).__name__, len(tree)]
-        for item in tree:
-            encode_data_tree(item, tokens)
-    elif type(tree) is dict:
-        tokens += ["dict", len(tree)]
-        for key, value in tree.items():
-            encode_data_tree(key, tokens)
-            encode_data_tree(value, tokens)
-    else:
-        raise TypeError("Can't encode %r" % (tree,))
+    alternating). Iterative, for trees deeper than the recursion limit."""
+    tokens = []
+    pending_items = [tree]
+    while pending_items:
+        item = pending_items.pop()
+        if item is None:
+            tokens += ["none", 0]
+        elif isinstance(item, bool):
+            tokens += ["bool", item]
+        elif isinstance(item, int):
+            tokens += ["int", str(item)]  # Of any size
+        elif isinstance(item, float):
+            tokens += ["float", repr(item)]  # E.g. "inf"
+        elif isinstance(item, str):
+            tokens += ["str", encode_text(item).hex()]
+        elif type(item) in (bytes, bytearray):
+            tokens += [type(item).__name__, item.hex()]
+        elif isinstance(item, uuid.UUID):
+            tokens += ["uuid", item.hex]
+        elif type(item) in (list, tuple, set):
+            tokens += [type(item).__name__, len(item)]
+            pending_items.extend(reversed(list(item)))
+        elif type(item) is dict:
+            tokens += ["dict", len(item)]
+            children = []
+            for key, value in item.items():
+                children += [key, value]
+            pending_items.extend(reversed(children))
+        else:
+            raise TypeError("Can't encode %r" % (item,))
     return tokens
 
 

@@ -1385,7 +1385,10 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   depths (key cipher layers up to 8 levels, metadata up to 63), the metadata, and the availability and the
   constraints of every public key; errors are subclasses of `FlightboxError` (`InvalidInputError`,
   `UnsupportedFeatureError`, `NestingTooDeepError`, `MissingPublicKeyError`, `KeyConstraintError`,
-  `RandomnessError`), itself a `RuntimeError` for compatibility with earlier versions of the port;
+  `RandomnessError`), itself a `RuntimeError` for compatibility with earlier versions of the port; inputs nested
+  beyond these limits, whatever their depth (cyclic metadata included), are refused with `NestingTooDeepError`, never
+  with a recursion error, and the validation and the copies of the inputs walk the metadata with explicit stacks, so
+  that the stack they use doesn't grow with its depth (small board stacks accept metadata of the maximum depth);
 - the metadata given to `generate_cryptainer_base_and_secrets()` is final (§6.5): integrators MUST NOT
   change the `cryptainer_metadata` of the cryptainer afterwards;
 - every text string of the cryptoconf and of the metadata (keys and values, at any depth) checked to be a

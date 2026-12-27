@@ -9,6 +9,7 @@ subclass whose encode() returns the raw bytes, like MicroPython's. The same chec
 CPython and by a MicroPython interpreter if any (see _micropython_port_interpreters.py), with real MicroPython str."""
 
 import base64
+import functools
 import importlib
 import logging
 import sys
@@ -251,6 +252,8 @@ def _data_tree_cases():
         ({"a": {"b": {bad: None}}}, "['a']['b'] (a key)"),
         ({"a": [1, {"b": ("x", [bad])}]}, "['a'][1]['b'][1][0]"),
         ([{"ok": "fine"}, {"x": "\udfff"}], "[1]['x']"),
+        # 100 levels of containers, walked without recursion (MPY-20), still giving the full location
+        (functools.reduce(lambda tree, _: {"k": [1, tree]}, range(50), bad), "['k'][1]" * 50),
     ]
 
 

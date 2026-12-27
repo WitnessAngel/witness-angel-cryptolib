@@ -531,6 +531,22 @@ def test_micropython_flightbox_rejects_bad_inputs_before_any_random_draw(
         flightbox.generate_cryptainer_base_and_secrets(_cryptoconf(), cryptainer_metadata={"valid": [None]})
 
 
+@pytest.mark.timeout(10)
+def test_micropython_flightbox_refuses_cyclic_metadata_before_any_random_draw(port, trustee_keys):
+    """Cyclic trees can't go through the token format of the validation driver, hence this CPython-only test: the
+    walks of the inputs end, and the metadata is refused as too deep (MPY-20)."""
+    _keystore_pool, public_key_parameters = trustee_keys
+    flightbox = _build_flightbox(port, _keystore_data(public_key_parameters), forbid_random_draws=True)
+    cyclic_dict = {"a": 1}
+    cyclic_dict["self"] = cyclic_dict
+    cyclic_list = [None]
+    cyclic_list.append(cyclic_list)
+    for cryptainer_metadata in (cyclic_dict, {"list": cyclic_list}):
+        with pytest.raises(port.FlightboxError) as exc_info:
+            flightbox.generate_cryptainer_base_and_secrets(_cryptoconf(), cryptainer_metadata=cryptainer_metadata)
+        assert type(exc_info.value) is port.NestingTooDeepError
+
+
 def _invalid_public_keys(public_key_parameters):
     """Return (key algo, public key parameters) tuples, each of them invalid."""
     n, e, x25519 = public_key_parameters["n"], public_key_parameters["e"], public_key_parameters["x25519"]
@@ -628,6 +644,20 @@ def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(in
             "accepted_%s_at_max_nesting" % name, "flightbox", dict(error="RandomDrawAttempted"),
             keystore_data=_keystore_data(public_key_parameters), cryptoconf=cryptoconf,
             kwargs=dict(cryptainer_metadata=cryptainer_metadata),
+        ))
+
+    # Far beyond the nesting limits, where recursive walks of the inputs exceeded the recursion limit of MicroPython
+    # (from about 110 levels of key cipher layers and 200 levels of metadata dicts) or of CPython (MPY-20)
+    for name, cryptoconf, cryptainer_metadata in [
+        ("key_layers_200_levels", _cryptoconf(_nested_key_cipher_layers(200)), None),
+        ("metadata_300_levels", _cryptoconf(), _nested_dicts(300)),
+        ("metadata_lists_2000_levels", _cryptoconf(), {"sub": functools.reduce(lambda tree, _: [tree], range(2000), [])}),
+    ]:
+        cases.append(make_case(
+            "too_deep_" + name, "flightbox",
+            dict(rejected, error="NestingTooDeepError", then_valid="RandomDrawAttempted"),
+            keystore_data=_keystore_data(public_key_parameters), cryptoconf=cryptoconf,
+            kwargs=dict(cryptainer_metadata=cryptainer_metadata), then_valid=then_valid,
         ))
 
     for index, (key_algo, invalid_parameters) in enumerate(_invalid_public_keys(public_key_parameters)):

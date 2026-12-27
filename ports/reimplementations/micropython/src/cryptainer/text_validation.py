@@ -62,28 +62,54 @@ def is_well_formed_text(text: str) -> bool:
     return is_well_formed_utf8(data)
 
 
+# Levels of dicts, lists and tuples walked by find_ill_formed_text(), above every depth that the validation accepts (63
+# levels of metadata, a few levels per key cipher nesting level of a cryptoconf): deeper parts, and cyclic trees, are
+# left to the depth checks, which refuse them
+_MAX_TEXT_CHECK_DEPTH = 128
+
+
+def _open_container(container, location):
+    """Return the location of an ill-formed key of this container, if any, else None and an iterator over its
+    (key or index, value) pairs."""
+    if isinstance(container, dict):
+        for key in container:
+            if isinstance(key, str) and not is_well_formed_text(key):
+                return location + " (a key)", None  # The key itself is not shown, it may be unprintable
+        return None, iter(container.items())
+    return None, iter(enumerate(container))
+
+
 def find_ill_formed_text(tree):
-    """Look for a str which is not a sequence of Unicode scalar values in a data tree, dict keys included, at any
-    depth of its dicts, lists and tuples.
+    """Look for a str which is not a sequence of Unicode scalar values in a data tree, dict keys included, in its
+    dicts, lists and tuples down to _MAX_TEXT_CHECK_DEPTH levels, depth first, the keys of a dict before its values.
+    The walk uses an explicit stack, not recursion, so that deep trees can't exhaust the stack of a board.
 
     :return: None if there is none, else the location of the first one found, relative to the tree: e.g. "" for
         the tree itself, '["a"][2]' for a value, '["a"] (a key)' for a key of the dict at '["a"]'
     """
     if isinstance(tree, str):
         return None if is_well_formed_text(tree) else ""
-    if isinstance(tree, dict):
-        for key in tree:
-            if isinstance(key, str) and not is_well_formed_text(key):
-                return " (a key)"  # The key itself is not shown, it may be unprintable
-        items = tree.items()
-    elif isinstance(tree, (list, tuple)):
-        items = enumerate(tree)
-    else:  # Bytes, numbers, UUIDs... hold no text
+    if not isinstance(tree, (dict, list, tuple)):  # Bytes, numbers, UUIDs... hold no text
         return None
-    for key, value in items:
-        location = find_ill_formed_text(value)
-        if location is not None:
-            return "[%r]%s" % (key, location)
+    bad_location, items = _open_container(tree, "")
+    if bad_location is not None:
+        return bad_location
+    pending = [(items, "")]  # Iterators of the containers being walked, with their locations
+    while pending:
+        items, location = pending[-1]
+        for key, value in items:
+            if isinstance(value, str):
+                if not is_well_formed_text(value):
+                    return "%s[%r]" % (location, key)
+            elif isinstance(value, (dict, list, tuple)) and len(pending) < _MAX_TEXT_CHECK_DEPTH:
+                child_location = "%s[%r]" % (location, key)
+                bad_location, child_items = _open_container(value, child_location)
+                if bad_location is not None:
+                    return bad_location
+                pending.append((child_items, child_location))
+                break  # Walk the child first, then the rest of this container
+        else:
+            pending.pop()
     return None
 
 

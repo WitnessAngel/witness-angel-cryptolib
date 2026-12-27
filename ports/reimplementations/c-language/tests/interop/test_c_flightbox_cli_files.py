@@ -95,6 +95,15 @@ def _get_output_names(basename, document_format):
     return cryptainer_name, cryptainer_name + ".payload"
 
 
+def _skip_unless_c_file_handling(c_build, subject):
+    """Skip the test unless the CLI of this build follows the C file handling of section 3.6 of the CLI specification
+    for `subject`: C, Go and native Rust builds do (section 7 of the CLI specification)."""
+    if c_build.target_architecture != "native":
+        pytest.skip("WASI has no permission bits, nor read-only attribute (section 5 of the CLI specification)")
+    if c_build.implementation not in ("c", "go", "rust"):
+        pytest.skip("The %s CLI differs from the C CLI on %s" % (c_build.implementation, subject))
+
+
 def _encrypt(c_build, document_format, work_dir, *extra_arguments, input_name=INPUT_FILENAME):
     return c_build.run_cli(
         input_name, "-p", PROFILE_FILENAME, "--format", document_format, "-o", "out", *extra_arguments, cwd=work_dir
@@ -217,9 +226,10 @@ def test_forced_run_without_free_temporary_name_tells_leftovers_can_be_deleted(c
 @pytest.mark.parametrize("locked_output", ["cryptainer", "payload"])
 @pytest.mark.parametrize("lock", ["open", "read-only"])
 def test_forced_run_keeps_previous_outputs_locked_on_windows(c_build, document_format, tmp_path, locked_output, lock):
-    if (locked_output, lock) == ("payload", "read-only") and not c_build.is_c_implementation:
-        # The Rust CLI moves it aside and replaces it, then warns that it cannot delete it
-        pytest.skip("Only the C CLI refuses to replace a read-only payload file")
+    is_read_only_checked = c_build.target_architecture == "native" and c_build.implementation in ("c", "go", "rust")
+    if (locked_output, lock) == ("payload", "read-only"):
+        # The Java CLI moves it aside and replaces it, then warns that it cannot delete it (section 7)
+        _skip_unless_c_file_handling(c_build, "read-only payload files")
     cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
         c_build, document_format, tmp_path
     )
@@ -232,6 +242,8 @@ def test_forced_run_keeps_previous_outputs_locked_on_windows(c_build, document_f
         process = _encrypt(c_build, document_format, tmp_path, "--force")
         os.chmod(locked_path, stat.S_IREAD | stat.S_IWRITE)
     assert process.returncode == 1 and b"cannot replace " + locked_path.name.encode() in process.stderr, process.stderr
+    if lock == "read-only" and is_read_only_checked:  # Refused before anything is moved
+        assert b"cannot replace %s (read-only file)" % locked_path.name.encode() in process.stderr, process.stderr
     assert (tmp_path / cryptainer_name).read_bytes() == old_cryptainer
     assert (tmp_path / payload_name).read_bytes() == old_payload
     assert _list_files(tmp_path) == files_before
@@ -247,8 +259,7 @@ def test_forced_run_keeps_previous_outputs_locked_on_windows(c_build, document_f
 @pytest.mark.parametrize("permissions", [0o600, 0o640, 0o664])
 def test_forced_run_keeps_permissions_of_replaced_outputs(c_build, document_format, tmp_path, permissions):
     """A private output does not become readable by others when replaced, whatever the umask."""
-    if not c_build.is_c_implementation:
-        pytest.skip("Only the C CLI gives the permissions of a replaced output to its replacement")
+    _skip_unless_c_file_handling(c_build, "the permissions of replaced outputs")
     cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
         c_build, document_format, tmp_path
     )
@@ -275,8 +286,7 @@ def test_forced_run_keeps_permissions_of_replaced_outputs(c_build, document_form
 def test_forced_run_replaces_symlinked_outputs_by_regular_files(c_build, document_format, tmp_path):
     """A symbolic link at an output path is replaced, not written through, and its target's permissions are not
     copied: a link to a world-writable file gives a regular file with the default permissions."""
-    if c_build.implementation not in ("c", "go"):
-        pytest.skip("Only the C and Go CLIs give the permissions of a replaced output to its replacement")
+    _skip_unless_c_file_handling(c_build, "the permissions of replaced outputs")
     cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
         c_build, document_format, tmp_path
     )
@@ -299,6 +309,28 @@ def test_forced_run_replaces_symlinked_outputs_by_regular_files(c_build, documen
         assert (targets_dir / name).read_bytes() == old_bytes  # The link's target is left as it was
         assert stat.S_IMODE(os.stat(targets_dir / name).st_mode) == 0o666
     assert _list_files(tmp_path) == sorted(files_before + ["targets"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
+def test_new_outputs_have_default_permissions(c_build, document_format, tmp_path):
+    """Outputs that replace nothing are created with 0644, narrowed by the umask: under the umask 000, they are 0644
+    (under the usual 022, 0666 and 0644 would give the same files)."""
+    _skip_unless_c_file_handling(c_build, "the default permissions of outputs")
+    _prepare(tmp_path)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    previous_umask = os.umask(0)
+    try:
+        process = _encrypt(c_build, document_format, tmp_path)
+        assert process.returncode == 0, process.stderr
+        assert stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode) == 0o644
+        assert stat.S_IMODE(os.stat(tmp_path / payload_name).st_mode) == 0o644
+        os.remove(tmp_path / payload_name)
+        process = _encrypt(c_build, document_format, tmp_path, "--force")
+        assert process.returncode == 0, process.stderr
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(os.stat(tmp_path / payload_name).st_mode) == 0o644
+    assert stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode) == 0o644
 
 
 def test_bundle_refuses_or_deletes_previous_payload_file(c_build, document_format, tmp_path):

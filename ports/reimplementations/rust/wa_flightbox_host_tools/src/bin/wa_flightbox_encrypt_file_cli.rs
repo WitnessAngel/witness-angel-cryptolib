@@ -11,7 +11,10 @@
 //! new versions are complete and written to the storage device, and together: when one of them cannot be replaced,
 //! the other one is put back. A cryptainer file and the payload file named after it go together: `--bundle` refuses
 //! an existing payload file too, and removes it with `--force`. Output files that are one of the input files are
-//! always refused.
+//! always refused. As in section 3.6 of `docs/flightbox_specifications/flightbox_cli_specification.md`, outputs
+//! have the permissions `0644` narrowed by the umask on POSIX systems, and replaced outputs keep exactly the
+//! permission bits of the regular files they replace; on Windows, with `--force`, a read-only output (the
+//! cryptainer file then the payload file, or the flightbox file) is refused before anything is moved.
 //!
 //! With `--format flightbox`, the output is a flightbox file (`docs/specifications/flightbox_file_format.md`),
 //! which the library writes as it encrypts, into `<flightbox file>~`: created by the first write of the library,
@@ -23,7 +26,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::process::ExitCode;
 
@@ -33,9 +36,10 @@ use wa_flightbox::{
 };
 use wa_flightbox_host_tools::{
     FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_flightbox_file_path, build_payload_path,
-    build_temporary_file_path, command_line_arguments, enabled_document_format_names, file_exists, files_are_same,
-    get_path_with_nfc_name, move_file_aside, open_output_file, open_temporary_output_file, parse_document_format,
-    read_file, replace_file, sync_directory_of_file,
+    build_temporary_file_path, command_line_arguments, create_new_output_file, enabled_document_format_names,
+    file_exists, file_is_read_only, files_are_same, get_path_with_nfc_name, move_file_aside, open_output_file,
+    open_temporary_output_file, parse_document_format, permissions_of_replaced_file, read_file, replace_file,
+    sync_directory_of_file,
 };
 
 const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -217,7 +221,9 @@ fn print_status_error(context: &str, error: &Error, location: Option<&str>) {
 
 /// An output file. Without `--force` it is created exclusively at its final path; with `--force` it is written to
 /// a new temporary file next to it, renamed over the final path only once complete (see `commit_outputs`), so that
-/// a failure never loses the existing file.
+/// a failure never loses the existing file. On POSIX systems, it has the permissions `0644` narrowed by the umask,
+/// except that the temporary file of an output replacing a regular file has exactly that file's permission bits from
+/// its creation on (a symbolic link at the final path is not followed, but replaced).
 struct CliOutput {
     final_path: String,
     /// With `--force` only
@@ -422,6 +428,16 @@ fn commit_outputs(
     mut payload_output: Option<&mut CliOutput>,
     payload_path: &str,
 ) -> bool {
+    // Section 3.6, step 3, on Windows: the cryptainer file first, then the payload file (also the one that
+    // `--bundle` deletes), before anything is moved
+    if arguments.is_forced {
+        for path in [cryptainer_output.final_path.as_str(), payload_path] {
+            if file_is_read_only(path) {
+                eprintln!("Error: cannot replace {path} (read-only file)");
+                return false;
+            }
+        }
+    }
     let mut backup_path = None;
     if arguments.is_forced && file_exists(payload_path) {
         let Ok(path) = move_file_aside(payload_path) else {
@@ -699,28 +715,14 @@ impl FlightboxFileOutput {
         if self.is_forced && path_is_taken(&self.temporary_path) {
             std::fs::remove_file(&self.temporary_path)?;
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
         let replaced_permissions = if self.is_forced {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::symlink_metadata(&self.final_path)
-                .ok()
-                .filter(std::fs::Metadata::is_file)
-                .map(|metadata| metadata.permissions().mode() & 0o777)
+            permissions_of_replaced_file(&self.final_path)
         } else {
             None
         };
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, replaced_permissions.unwrap_or(0o644));
-        let file = options.open(&self.temporary_path)?;
-        self.is_created = true;
         // Exactly these bits, which the umask may have narrowed, before anything is written
-        #[cfg(unix)]
-        if let Some(permissions) = replaced_permissions {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(permissions))?;
-        }
+        let file = create_new_output_file(&self.temporary_path, replaced_permissions)?;
+        self.is_created = true;
         self.writer = Some(BufWriter::new(file));
         Ok(())
     }
@@ -744,13 +746,10 @@ impl FlightboxFileOutput {
     fn rename(&mut self) -> bool {
         let (temporary_path, final_path) = (self.temporary_path.as_str(), self.final_path.as_str());
         if self.is_forced {
-            // Section 3.6, step 3, for a replaced regular file (step 2 was applied by the creation)
-            #[cfg(windows)]
-            if let Ok(metadata) = std::fs::symlink_metadata(final_path) {
-                if metadata.is_file() && metadata.permissions().readonly() {
-                    eprintln!("Error: cannot replace {final_path} (read-only file)");
-                    return false;
-                }
+            // Section 3.6, step 3, on Windows (step 2 was applied by the creation)
+            if file_is_read_only(final_path) {
+                eprintln!("Error: cannot replace {final_path} (read-only file)");
+                return false;
             }
             if replace_file(temporary_path, final_path).is_err() {
                 eprintln!("Error: cannot replace {final_path}");
@@ -1027,6 +1026,30 @@ mod tests {
         assert_eq!(list_files(&directory), ["out.crypt.json", "out.crypt.json.payload"]);
         assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
         assert_eq!(read(&directory, "out.crypt.json.payload"), b"previous payload");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Section 3.6, step 3: a read-only previous payload file is refused before anything is moved aside.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_previous_payload_file_is_refused_before_anything_moves() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("read_only_payload");
+        std::fs::write(&payload_path, b"previous payload").unwrap();
+        let set_read_only = |is_read_only: bool| {
+            let mut permissions = std::fs::metadata(&payload_path).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(is_read_only);
+            std::fs::set_permissions(&payload_path, permissions).unwrap();
+        };
+        set_read_only(true);
+        let mut payload_output = write_forced_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_forced_output(&cryptainer_path, b"new cryptainer");
+        assert!(!commit_with_failures(&mut cryptainer_output, &mut payload_output, &[]));
+        // No out.crypt.json.payload.old-000, and the temporary files are deleted by the discarding
+        assert_eq!(list_files(&directory), ["out.crypt.json", "out.crypt.json.payload"]);
+        assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
+        assert_eq!(read(&directory, "out.crypt.json.payload"), b"previous payload");
+        set_read_only(false);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

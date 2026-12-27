@@ -395,10 +395,9 @@ Same input, same cryptainers, same validation rules and error names. What differ
 - The host tools take their arguments as UTF-8 strings: an argument that is not valid UTF-8 is a usage error
   (exit status 2), also on Windows for an unpaired surrogate, which Go gives in WTF-8. The Rust tool does the
   same; the C tool exits with status 1 ("cannot read the command line").
-- With `--force`, the encrypt-file tool refuses a read-only cryptainer or payload file on Windows, as the C tool
-  does; the Rust tool replaces a read-only payload file and warns that it cannot delete the previous one. The C
-  and Go tools keep the permission bits of replaced outputs and synchronize the directory on POSIX systems; the
-  Rust tool does neither. The Go and Rust tools create the payload file once the encryptor exists; the C tool
+- With `--force`, the encrypt-file tool refuses a read-only cryptainer or payload file on Windows, as the C and
+  Rust tools do. The three tools keep the permission bits of replaced outputs and synchronize the directory on
+  POSIX systems. The Go and Rust tools create the payload file once the encryptor exists; the C tool
   creates it just before.
 
 ## Building and testing

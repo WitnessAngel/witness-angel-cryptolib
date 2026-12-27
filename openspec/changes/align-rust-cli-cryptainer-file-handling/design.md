@@ -106,3 +106,14 @@ Item 1 of section 8 keeps Java and Swift for the read-only check and the permiss
 ## Migration Plan
 
 None: this is a host tool for development and tests, with no persisted state. Users who relied on outputs being group-writable under a umask of `002` see `0644` files (see Risks).
+
+## Implementation notes
+
+- The Go README listed the Rust tool as replacing read-only payload files and keeping no permission bits: its
+  "Differences" bullet now says that the C, Go and Rust tools behave alike on these points (not in the tasks, found by
+  the search of task 5.2 extended to the other port READMEs).
+- The interop test of the default permissions runs the CLI under the umask 000, as task 4.3 says: under the usual
+  umask 022, `0666` and `0644` give the same files, so the test would not fail on the code before the change. For the
+  same reason, the interop symbolic link test passes on the old Rust build in WSL; the cargo test of 2.3 fails there.
+- The permission and read-only tests of the suite share one skip helper, `_skip_unless_c_file_handling()`, which
+  skips the WASI builds with the reason of section 5 and the Java and Swift builds with that of section 7.

@@ -136,7 +136,82 @@ fn lexically_normalized(path: &str) -> Option<std::path::PathBuf> {
     Some(normalized)
 }
 
+/// The permissions of the outputs of the tools on POSIX systems, narrowed by the umask, unless they replace a
+/// regular file (section 3.6, step 2, of `docs/flightbox_specifications/flightbox_cli_specification.md`), as
+/// `WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS` of the C tools.
+pub const DEFAULT_OUTPUT_PERMISSIONS: u32 = 0o644;
+
+/// The permission bits (`0o777` at most) of the regular file at `path`, which an output replacing it gets: `None`
+/// for a missing path, a directory or any other kind of file, and for a symbolic link, which is not followed (its
+/// target is not what is replaced), like `lstat()` in the C tools. Always `None` off Unix (on Windows and WASI, no
+/// permission bits are kept).
+pub fn permissions_of_replaced_file(path: &str) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Create an output file exclusively (nothing may exist at `path`, not even a dangling symbolic link). On Unix, it
+/// has the permissions [`DEFAULT_OUTPUT_PERMISSIONS`] narrowed by the umask, or, with `replaced_permissions` (from
+/// [`permissions_of_replaced_file`]), exactly these bits, set before anything is written, whatever the umask, so
+/// that a private file is never readable by others; if they cannot be set, the file is deleted and the error is
+/// returned (as after a failed `fchmod()` in the C tools). Elsewhere, `replaced_permissions` is ignored.
+pub fn create_new_output_file(path: &str, replaced_permissions: Option<u32>) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, replaced_permissions.unwrap_or(DEFAULT_OUTPUT_PERMISSIONS));
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    if let Some(permissions) = replaced_permissions {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(permissions)) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = replaced_permissions;
+    Ok(file)
+}
+
+/// Whether the file at `path` has the read-only attribute of Windows and is not a directory, a symbolic link being
+/// that link itself, like `wa_tool_file_is_read_only()` of the C tools: such a file cannot be replaced by a
+/// renaming, which the tools check before moving anything (section 3.6, step 3, of the command-line
+/// specification). Always `false` elsewhere, where replacing a file only depends on the permissions of its
+/// directory (and WASI has no such attribute).
+pub fn file_is_read_only(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+            let attributes = metadata.file_attributes();
+            attributes & FILE_ATTRIBUTE_READONLY != 0 && attributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Create an output file: only if nothing exists at this path, unless `force` is set (the file is then truncated).
+/// A new file has the permissions [`DEFAULT_OUTPUT_PERMISSIONS`] narrowed by the umask on Unix; a truncated one
+/// keeps its own.
 pub fn open_output_file(path: &str, force: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true);
@@ -145,14 +220,17 @@ pub fn open_output_file(path: &str, force: bool) -> std::io::Result<File> {
     } else {
         options.create_new(true);
     }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, DEFAULT_OUTPUT_PERMISSIONS);
     options.open(path)
 }
 
-/// Create a new file next to `final_path`, named after it with `label` and a number: the file and its path.
-fn open_new_sibling_file(final_path: &str, label: &str) -> Option<(File, String)> {
+/// Create a new file next to `final_path`, named after it with `label` and a number, with
+/// [`create_new_output_file`] and these permissions: the file and its path.
+fn open_new_sibling_file(final_path: &str, label: &str, permissions: Option<u32>) -> Option<(File, String)> {
     for attempt in 0..1000u32 {
         let sibling_path = format!("{final_path}.{label}-{attempt:03}");
-        match open_output_file(&sibling_path, false) {
+        match create_new_output_file(&sibling_path, permissions) {
             Ok(file) => return Some((file, sibling_path)),
             // Not a name clash: the directory is not writable
             Err(_) if !file_exists(&sibling_path) => return None,
@@ -162,9 +240,11 @@ fn open_new_sibling_file(final_path: &str, label: &str) -> Option<(File, String)
     None
 }
 
-/// Create a new file next to `final_path`, to be renamed over it once complete: the file and its path.
+/// Create a new file next to `final_path`, to be renamed over it once complete: the file and its path. On Unix, it
+/// has exactly the permission bits of the regular file at `final_path` from its creation on, or the default ones
+/// (see [`permissions_of_replaced_file`] and [`create_new_output_file`]).
 pub fn open_temporary_output_file(final_path: &str) -> Option<(File, String)> {
-    open_new_sibling_file(final_path, "tmp")
+    open_new_sibling_file(final_path, "tmp", permissions_of_replaced_file(final_path))
 }
 
 /// Move a complete file to its final path, replacing what is there. The renaming is made durable by
@@ -201,8 +281,8 @@ pub fn sync_directory_of_file(path: &str) -> std::io::Result<()> {
 /// Move the file at `path` to a new name next to it (`path.old-NNN`), leaving nothing at `path`: the new path, to
 /// be given to [`replace_file`] to put the file back.
 pub fn move_file_aside(path: &str) -> std::io::Result<String> {
-    // The name is reserved by an empty file, which the renaming replaces
-    let Some((reserving_file, backup_path)) = open_new_sibling_file(path, "old") else {
+    // The name is reserved by an empty file, which the renaming replaces (the moved file keeps its own permissions)
+    let Some((reserving_file, backup_path)) = open_new_sibling_file(path, "old", None) else {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     };
     drop(reserving_file);
@@ -517,6 +597,89 @@ mod tests {
         assert!(move_file_aside(&format!("{path}.missing")).is_err());
         assert!(!file_exists(&format!("{path}.missing.old-000")));
         drop(_second_file);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &str) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outputs_get_the_permissions_of_the_regular_files_they_replace() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("wa_flightbox_host_tools_modes_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path_in = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+
+        let private_path = path_in("private.bin");
+        std::fs::write(&private_path, b"private").unwrap();
+        std::fs::set_permissions(&private_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(permissions_of_replaced_file(&private_path), Some(0o600));
+        let target_path = path_in("target.bin");
+        std::fs::write(&target_path, b"target").unwrap();
+        std::fs::set_permissions(&target_path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let link_path = path_in("link.bin");
+        std::os::unix::fs::symlink(&target_path, &link_path).unwrap();
+        // Neither a link, a directory nor a missing path gives permissions
+        assert_eq!(permissions_of_replaced_file(&link_path), None);
+        assert_eq!(permissions_of_replaced_file(directory.to_str().unwrap()), None);
+        assert_eq!(permissions_of_replaced_file(&path_in("missing.bin")), None);
+
+        // Exact bits, from the creation on, whatever the umask
+        let group_path = path_in("group.bin");
+        drop(create_new_output_file(&group_path, Some(0o664)).unwrap());
+        assert_eq!(mode_of(&group_path), 0o664);
+        assert!(create_new_output_file(&group_path, Some(0o664)).is_err());
+        assert!(create_new_output_file(&link_path, None).is_err());
+
+        // The temporary file of a private file is private as soon as it exists, that of a link has the default bits
+        let (_file, temporary_path) = open_temporary_output_file(&private_path).unwrap();
+        assert_eq!(mode_of(&temporary_path), 0o600);
+        let (_file, link_temporary_path) = open_temporary_output_file(&link_path).unwrap();
+        assert_eq!(mode_of(&link_temporary_path) & !DEFAULT_OUTPUT_PERMISSIONS, 0);
+        assert_eq!(mode_of(&target_path), 0o666);
+
+        // A file moved aside keeps its bits
+        let backup_path = move_file_aside(&private_path).unwrap();
+        assert_eq!(mode_of(&backup_path), 0o600);
+        replace_file(&backup_path, &private_path).unwrap();
+        assert_eq!(mode_of(&private_path), 0o600);
+        // New outputs have the default bits, narrowed by the umask
+        let new_path = path_in("new.bin");
+        drop(open_output_file(&new_path, false).unwrap());
+        assert_eq!(mode_of(&new_path) & !DEFAULT_OUTPUT_PERMISSIONS, 0);
+        assert!(!file_is_read_only(&private_path));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_only_files_are_recognised() {
+        let directory = std::env::temp_dir().join(format!("wa_flightbox_host_tools_read_only_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let set_read_only = |path: &std::path::Path, is_read_only: bool| {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(is_read_only);
+            std::fs::set_permissions(path, permissions).unwrap();
+        };
+        let path = directory.join("locked.bin");
+        std::fs::write(&path, b"locked").unwrap();
+        assert!(!file_is_read_only(path.to_str().unwrap()));
+        set_read_only(&path, true);
+        assert!(file_is_read_only(path.to_str().unwrap()));
+        let subdirectory = directory.join("locked_directory");
+        std::fs::create_dir(&subdirectory).unwrap();
+        set_read_only(&subdirectory, true);
+        assert!(!file_is_read_only(subdirectory.to_str().unwrap()));
+        assert!(!file_is_read_only(directory.join("missing.bin").to_str().unwrap()));
+        assert_eq!(permissions_of_replaced_file(path.to_str().unwrap()), None);
+        set_read_only(&path, false);
+        set_read_only(&subdirectory, false);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

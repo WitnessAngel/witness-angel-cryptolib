@@ -678,7 +678,7 @@ response. The current directory is that of the driver process. A client MUST run
   - a preopen whose directory does not exist (`-o /nonexistent/x`) makes Node.js fail before the tool starts (exit 1,
     with a JavaScript stack trace, not an `Error:` line);
   - the paths printed on Windows are the rewritten ones;
-  - there are no permission bits;
+  - there are no permission bits, nor read-only attribute;
   - outputs being inputs are compared lexically, the current directory being `/` for the tool: links are never
     detected, two spellings of one file are missed, and two different files can be taken as the same (a relative `x`
     and an absolute `/x`), which is why the interop suite skips that test for such builds;
@@ -753,7 +753,7 @@ How the suite uses the tools, which ports MUST support:
 
 ## 7. Differences between ports (informative)
 
-As of 2026-12-22. "C" is the reference; a port not named on a row behaves like C.
+As of 2026-12-26. "C" is the reference; a port not named on a row behaves like C.
 
 | Topic | Differences |
 |---|---|
@@ -764,8 +764,8 @@ As of 2026-12-22. "C" is the reference; a port not named on a row behaves like C
 | Formats of the build | Go, Java and Swift always have both formats: the usage always says `(default: json)` and the format check never fails |
 | Usage text | Rust, Java and Swift word the `--bundle` and `--force` lines differently |
 | Payload output creation | C creates it before the encryptor (section 3.4, step 8); Rust, Go, Java and Swift after |
-| Read-only check before the commit (Windows) | For the cryptainer formats, Rust and Java have none (Rust and Java have it for flightbox files). A read-only payload file is moved aside and replaced; Rust then deletes its `.old-NNN` copy (the standard library deletes read-only files; exit 0, no warning), Java warns that it cannot (exit 0, the copy left behind). A read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The suite tests the read-only payload case for C only, and its comment on the non-C behaviour is out of date for Rust |
-| Permissions kept on replacement, `0644` default | For the cryptainer formats, Rust, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files (Rust, Java and Swift behave like C for flightbox files); Go behaves like C. The suite tests this for C only |
+| Read-only check before the commit (Windows) | For the cryptainer formats, Java has none (it has one for flightbox files): a read-only payload file is moved aside and replaced, then Java warns that it cannot delete its `.old-NNN` copy (exit 0, the copy left behind); a read-only cryptainer file makes the last rename fail: `Error: cannot replace <path>` without ` (read-only file)`, rollback, exit 1. The `wasm32-wasip1` build of Rust has no check, WASI having no read-only attribute (section 5). Go and native Rust builds behave like C. The suite tests the read-only payload case for C, Go and Rust |
+| Permissions kept on replacement, `0644` default | For the cryptainer formats, Java and Swift create files with `0666` narrowed by the umask, and do not keep the permissions of replaced files (they behave like C for flightbox files). Go and native Rust builds behave like C. The suite tests this for C, Go and Rust |
 | Directory flush after the commit | For the cryptainer formats, Java and Swift have none (both flush it for flightbox files) |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
@@ -788,9 +788,9 @@ As of 2026-12-22. "C" is the reference; a port not named on a row behaves like C
 
 Decisions to take before this draft becomes normative:
 
-1. **Divergences of section 7.** Bring Rust, Java and Swift to the C file handling (read-only check, permissions,
-   directory flush, write-through renames, and for Rust on Windows a same-file check that does not open the files), or
-   relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
+1. **Divergences of section 7.** Bring Java and Swift to the C file handling (read-only check, permissions,
+   directory flush, write-through renames), and Rust for the write-through renames and, on Windows, a same-file check
+   that does not open the files, or relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,
    Swift), and apply it to both tools of every port.

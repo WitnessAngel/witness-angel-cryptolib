@@ -627,6 +627,12 @@ Development
   warnings, with an unchanged exit code, and the device profile exporter prints them as `Warning:` lines on stderr
   (`export_device_profile(on_warning=...)`), still writing the profile; `encrypt` doesn't compute them, although
   `cryptoconf validate` reports the shards of its default cryptoconf, which use the same local key
+* The Rust `wa_flightbox_encrypt_file_cli`, for every format, keeps the permission bits of the outputs it replaces
+  with `--force` from the creation of their temporary files on (a symbolic link being replaced, not followed),
+  creates new outputs with `0644` narrowed by the umask instead of `0666`, and on Windows refuses a read-only
+  cryptainer or payload file (also the one that `--bundle` deletes) with `Error: cannot replace <path> (read-only
+  file)` before moving anything, as the C and Go tools do (OpenSpec change `align-rust-cli-cryptainer-file-handling`);
+  the interoperability suite now checks these points for the C, Go and native Rust builds
 
 
 

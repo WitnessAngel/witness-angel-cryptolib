@@ -5,10 +5,12 @@
 //! Output file handling of `wa_flightbox_encrypt_file_cli`, run as a process: with `--force`, a failure at any
 //! point keeps the existing cryptainer and payload files together; an inline cryptainer never sits next to the
 //! payload file of a previous offloaded one; no output file is created for rejected metadata; output names are in
-//! Unicode NFC, and arguments that are not valid Unicode are refused.
+//! Unicode NFC, and arguments that are not valid Unicode are refused. On POSIX systems, outputs have the permissions
+//! `0644` narrowed by the umask, or exactly those of the regular file they replace; on Windows, read-only outputs
+//! are refused before anything is moved (section 3.6 of the command-line specification).
 //!
 //! A replacement failure is provoked with a directory at the path of the cryptainer file, which no file can be
-//! renamed over, and on Windows with a read-only cryptainer file too.
+//! renamed over, and on Windows with a read-only cryptainer or payload file too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -73,6 +75,40 @@ impl WorkDirectory {
             .current_dir(&self.path)
             .output()
             .unwrap()
+    }
+
+    /// [`Self::encrypt`] under this umask, set by a shell which then runs the CLI (this crate has no unsafe code).
+    #[cfg(unix)]
+    fn encrypt_under_umask(&self, umask: &str, format_name: &str, extra_arguments: &[&str]) -> Output {
+        Command::new("sh")
+            .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\"")])
+            .arg(env!("CARGO_BIN_EXE_wa_flightbox_encrypt_file_cli"))
+            .args([
+                INPUT_FILENAME,
+                "-p",
+                PROFILE_FILENAME,
+                "--format",
+                format_name,
+                "-o",
+                "out",
+            ])
+            .args(extra_arguments)
+            .current_dir(&self.path)
+            .output()
+            .unwrap()
+    }
+
+    /// The permission bits of the file at this name, a symbolic link being that link itself.
+    #[cfg(unix)]
+    fn mode(&self, name: &str) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(self.file(name)).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(&self, name: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(self.file(name), std::fs::Permissions::from_mode(mode)).unwrap();
     }
 }
 
@@ -205,13 +241,130 @@ fn forced_run_over_a_read_only_cryptainer_keeps_the_existing_pair() {
             let stderr = stderr_of(&output);
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert!(
-                stderr.contains(&format!("Error: cannot replace {cryptainer_name}")),
+                stderr.contains(&format!("Error: cannot replace {cryptainer_name} (read-only file)")),
                 "{stderr}"
             );
             assert_eq!(directory.read(&cryptainer_name), old_cryptainer);
             assert_eq!(directory.read(&payload_name), old_payload, "{extra_arguments:?}");
             assert_eq!(directory.list(), files_before);
         }
+    }
+}
+
+/// Section 3.6, step 3: a read-only payload file, also the one that `--bundle` deletes, is refused before anything
+/// is moved aside, and replaced once writable again.
+#[cfg(windows)]
+#[test]
+fn forced_run_over_a_read_only_payload_file_keeps_the_existing_pair() {
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("forced_failure_read_only_payload", format_name);
+        let (cryptainer_name, payload_name) = output_names(format_name);
+        directory.write(INPUT_FILENAME, &SECOND_RECORDING.repeat(300));
+        for extra_arguments in [&["--force"][..], &["--force", "--bundle"]] {
+            assert!(directory.encrypt(format_name, INPUT_FILENAME, &[]).status.success());
+            let old_cryptainer = directory.read(&cryptainer_name);
+            let old_payload = directory.read(&payload_name);
+            let files_before = directory.list();
+            set_read_only(&directory.file(&payload_name), true).unwrap();
+
+            let output = directory.encrypt(format_name, INPUT_FILENAME, extra_arguments);
+            let stderr = stderr_of(&output);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains(&format!("Error: cannot replace {payload_name} (read-only file)")),
+                "{extra_arguments:?}: {stderr}"
+            );
+            assert_eq!(directory.read(&cryptainer_name), old_cryptainer);
+            assert_eq!(directory.read(&payload_name), old_payload);
+            // No .tmp-NNN nor .old-NNN file left
+            assert_eq!(directory.list(), files_before, "{extra_arguments:?}");
+
+            // Writable again: replaced, leaving no other file
+            set_read_only(&directory.file(&payload_name), false).unwrap();
+            let output = directory.encrypt(format_name, INPUT_FILENAME, extra_arguments);
+            assert!(output.status.success(), "{}", stderr_of(&output));
+            assert_ne!(directory.read(&cryptainer_name), old_cryptainer);
+            let expected_names = if extra_arguments.contains(&"--bundle") {
+                sorted(&[INPUT_FILENAME, PROFILE_FILENAME, &cryptainer_name])
+            } else {
+                sorted(&[INPUT_FILENAME, PROFILE_FILENAME, &cryptainer_name, &payload_name])
+            };
+            assert_eq!(directory.list(), expected_names);
+            std::fs::remove_file(directory.file(&cryptainer_name)).unwrap();
+            let _ = std::fs::remove_file(directory.file(&payload_name));
+        }
+    }
+}
+
+/// Section 3.6, step 2: replaced outputs keep exactly the permission bits of the regular files they replace,
+/// whatever the umask, and other outputs have `0644` narrowed by the umask.
+#[cfg(unix)]
+#[test]
+fn forced_runs_keep_the_permissions_of_the_replaced_outputs() {
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("replaced_permissions", format_name);
+        let (cryptainer_name, payload_name) = output_names(format_name);
+        assert!(directory.encrypt(format_name, INPUT_FILENAME, &[]).status.success());
+        for (mode, umask) in [(0o600, "022"), (0o664, "077")] {
+            directory.set_mode(&cryptainer_name, mode);
+            directory.set_mode(&payload_name, mode);
+            let output = directory.encrypt_under_umask(umask, format_name, &["--force"]);
+            assert!(output.status.success(), "{}", stderr_of(&output));
+            assert_eq!(directory.mode(&cryptainer_name), mode, "{format_name} {mode:o}");
+            assert_eq!(directory.mode(&payload_name), mode, "{format_name} {mode:o}");
+        }
+
+        // A payload file that replaces nothing has the default bits, narrowed by the umask
+        std::fs::remove_file(directory.file(&payload_name)).unwrap();
+        let output = directory.encrypt_under_umask("027", format_name, &["--force"]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert_eq!(directory.mode(&payload_name), 0o640);
+        assert_eq!(directory.mode(&cryptainer_name), 0o664);
+    }
+}
+
+/// Section 3.6, step 2: a symbolic link at an output path is not followed, but replaced by a regular file with the
+/// default permissions (under the umask `000`, so that `0666` would be seen).
+#[cfg(unix)]
+#[test]
+fn forced_runs_replace_symbolic_links_by_regular_files() {
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("replaced_links", format_name);
+        let (cryptainer_name, payload_name) = output_names(format_name);
+        for name in [&cryptainer_name, &payload_name] {
+            let target_name = format!("{name}.target");
+            directory.write(&target_name, b"target");
+            directory.set_mode(&target_name, 0o666);
+            std::os::unix::fs::symlink(&target_name, directory.file(name)).unwrap();
+        }
+        let output = directory.encrypt_under_umask("000", format_name, &["--force"]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        for name in [&cryptainer_name, &payload_name] {
+            let target_name = format!("{name}.target");
+            assert!(std::fs::symlink_metadata(directory.file(name)).unwrap().is_file());
+            assert_eq!(directory.mode(name), 0o644);
+            assert_eq!(directory.read(&target_name), b"target");
+            assert_eq!(directory.mode(&target_name), 0o666);
+        }
+    }
+}
+
+/// Outputs that replace nothing are `0644` under the umask `000`, with and without `--force`.
+#[cfg(unix)]
+#[test]
+fn new_outputs_have_the_default_permissions() {
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("default_permissions", format_name);
+        let (cryptainer_name, payload_name) = output_names(format_name);
+        let output = directory.encrypt_under_umask("000", format_name, &[]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert_eq!(directory.mode(&cryptainer_name), 0o644);
+        assert_eq!(directory.mode(&payload_name), 0o644);
+        std::fs::remove_file(directory.file(&payload_name)).unwrap();
+        let output = directory.encrypt_under_umask("000", format_name, &["--force"]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert_eq!(directory.mode(&payload_name), 0o644);
+        assert_eq!(directory.mode(&cryptainer_name), 0o644);
     }
 }
 

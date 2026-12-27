@@ -459,8 +459,6 @@ def test_forced_flightbox_run_keeps_a_read_only_leftover_temporary_file(c_build,
     _skip_unless_cbor(c_build)
     if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust"):
         pytest.skip("The %s CLI does not check the read-only attribute (section 7)" % c_build.name)
-    if c_build.implementation == "rust":
-        pytest.skip("The %s CLI: not implemented yet" % c_build.implementation)
     _prepare(tmp_path)
     flightbox_name = "out" + FLIGHTBOX_SUFFIX
     temporary_path = tmp_path / (flightbox_name + TEMPORARY_SUFFIX)

@@ -198,6 +198,38 @@ fn leftover_recording_is_refused_without_force_and_replaced_with_it() {
     );
 }
 
+/// Section 3.6, "Flightbox files" (GO-2): with `--force`, a leftover temporary file with the read-only attribute
+/// is refused before it is deleted, and kept, with a single error line.
+#[cfg(windows)]
+#[test]
+fn read_only_leftover_recording_is_kept_with_force() {
+    if !has_cbor() {
+        return;
+    }
+    let directory = WorkDirectory::new("read_only_leftover");
+    directory.write(TEMPORARY_FILENAME, b"unfinished recording");
+    let set_read_only = |is_read_only: bool| {
+        let path = directory.file(TEMPORARY_FILENAME);
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(is_read_only);
+        std::fs::set_permissions(&path, permissions).unwrap();
+    };
+    set_read_only(true);
+    let output = directory.encrypt(&["--force"]);
+    set_read_only(false);
+    assert_failure(
+        &output,
+        &format!("Error: cannot replace {TEMPORARY_FILENAME} (read-only file)"),
+    );
+    assert_eq!(stderr_of(&output).lines().count(), 1, "{}", stderr_of(&output));
+    assert_eq!(directory.read(TEMPORARY_FILENAME), b"unfinished recording");
+    assert_eq!(
+        directory.list(),
+        sorted(&[INPUT_FILENAME, PROFILE_FILENAME, TEMPORARY_FILENAME])
+    );
+}
+
 #[test]
 fn existing_flightbox_file_is_refused_without_force_and_replaced_with_it() {
     if !has_cbor() {

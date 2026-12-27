@@ -7,21 +7,24 @@
 //! tool of the same name. The payload ciphertext is offloaded into `<cryptainer file>.payload` unless `--bundle`
 //! is given; the payload file is written first and the cryptainer last, so that a cryptainer never refers to a
 //! missing payload, and the files created are deleted on failure; none is created before the profile, the metadata
-//! and the options are validated. With `--force`, existing output files are only replaced (by renaming) once their
-//! new versions are complete and written to the storage device, and together: when one of them cannot be replaced,
-//! the other one is put back. A cryptainer file and the payload file named after it go together: `--bundle` refuses
+//! and the options are validated. Both are written to `<output>.tmp-NNN` files, written to the storage device and
+//! renamed to their final paths once complete, so that an interrupted run never leaves a partial file there (no
+//! signal handler is installed). Without `--force`, the renaming never replaces a file
+//! ([`rename_without_replacing`]), and an output appearing during the run is refused and kept. With `--force`,
+//! existing output files are only replaced once their new versions are complete, and together: when one of them
+//! cannot be replaced, the other one is put back. A cryptainer file and the payload file named after it go together: `--bundle` refuses
 //! an existing payload file too, and removes it with `--force`. Output files that are one of the input files are
 //! always refused. As in section 3.6 of `docs/flightbox_specifications/flightbox_cli_specification.md`, outputs
 //! have the permissions `0644` narrowed by the umask on POSIX systems, and replaced outputs keep exactly the
 //! permission bits of the regular files they replace; on Windows, with `--force`, a read-only output (the
-//! cryptainer file then the payload file, or the flightbox file) is refused before anything is moved.
+//! cryptainer file then the payload file, or the flightbox file, or a leftover temporary flightbox file) is refused
+//! before anything is moved or deleted.
 //!
 //! With `--format flightbox`, the output is a flightbox file (`docs/specifications/flightbox_file_format.md`),
 //! which the library writes as it encrypts, into `<flightbox file>~`: created by the first write of the library,
 //! flushed to the storage device at each commit it asks for, and renamed to the flightbox file once finished
 //! (section 3 of `docs/flightbox_specifications/flightbox_cli_specification.md`). Without `--force`, the renaming
-//! never replaces a file: this crate has no unsafe code, so it is a hard link followed by the deletion of the
-//! temporary name, or, where hard links fail, a check that nothing exists followed by a renaming.
+//! never replaces a file ([`rename_without_replacing`]).
 
 #![forbid(unsafe_code)]
 
@@ -37,9 +40,9 @@ use wa_flightbox::{
 use wa_flightbox_host_tools::{
     FileSink, HostPlatformHooks, ToolBackend, build_cryptainer_path, build_flightbox_file_path, build_payload_path,
     build_temporary_file_path, command_line_arguments, create_new_output_file, enabled_document_format_names,
-    file_exists, file_is_read_only, files_are_same, get_path_with_nfc_name, move_file_aside, open_output_file,
-    open_temporary_output_file, parse_document_format, permissions_of_replaced_file, read_file, replace_file,
-    sync_directory_of_file,
+    file_exists, file_is_read_only, files_are_same, get_path_with_nfc_name, move_file_aside,
+    open_temporary_output_file, parse_document_format, permissions_of_replaced_file, read_file,
+    rename_without_replacing, replace_file, sync_directory_of_file,
 };
 
 const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -226,7 +229,7 @@ fn print_status_error(context: &str, error: &Error, location: Option<&str>) {
 /// its creation on (a symbolic link at the final path is not followed, but replaced).
 struct CliOutput {
     final_path: String,
-    /// With `--force` only
+    /// Until renamed to the final path
     temporary_path: Option<String>,
     sink: Option<FileSink>,
     /// The file at the write path was created by this run, and is deleted on failure
@@ -248,29 +251,15 @@ impl CliOutput {
     }
 
     fn open(&mut self, is_forced: bool) -> bool {
-        let file = if is_forced {
-            open_temporary_output_file(&self.final_path).map(|(file, temporary_path)| {
-                self.temporary_path = Some(temporary_path);
-                file
-            })
-        } else {
-            open_output_file(&self.final_path, false).ok()
-        };
-        let Some(file) = file else {
-            let reason = if is_forced {
-                " (temporary file)"
-            } else {
-                " (existing file?)"
-            };
-            eprintln!("Error: cannot create {}{reason}", self.final_path);
-            if is_forced {
-                eprintln!(
-                    "  the {}.tmp-NNN files left by interrupted runs can be deleted",
-                    self.final_path
-                );
-            }
+        let Some((file, temporary_path)) = open_temporary_output_file(&self.final_path, is_forced) else {
+            eprintln!("Error: cannot create {} (temporary file)", self.final_path);
+            eprintln!(
+                "  the {}.tmp-NNN files left by interrupted runs can be deleted",
+                self.final_path
+            );
             return false;
         };
+        self.temporary_path = Some(temporary_path);
         self.sink = Some(FileSink::new(file));
         self.is_created = true;
         true
@@ -280,11 +269,27 @@ impl CliOutput {
         self.sink.take().is_none_or(|sink| sink.close().is_ok())
     }
 
-    /// Keep a complete output: move its temporary file to its final path (already there without `--force`).
-    fn commit(&mut self) -> bool {
+    /// Keep a complete output: move its temporary file to its final path, replacing what is there with `--force`,
+    /// never replacing a file without it (section 3.6, step 4, of the command-line specification).
+    fn commit(&mut self, is_forced: bool) -> bool {
         if let Some(temporary_path) = self.temporary_path.take() {
-            if replace_file_of_commit(&temporary_path, &self.final_path).is_err() {
-                eprintln!("Error: cannot replace {}", self.final_path);
+            let result = if is_forced {
+                replace_file_of_commit(&temporary_path, &self.final_path).map_err(|_| {
+                    eprintln!("Error: cannot replace {}", self.final_path);
+                })
+            } else {
+                rename_without_replacing_of_commit(&temporary_path, &self.final_path).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        eprintln!(
+                            "Error: {} already exists (use --force to overwrite it)",
+                            self.final_path
+                        );
+                    } else {
+                        eprintln!("Error: cannot rename {temporary_path} to {}", self.final_path);
+                    }
+                })
+            };
+            if result.is_err() {
                 self.temporary_path = Some(temporary_path);
                 return false;
             }
@@ -387,6 +392,13 @@ fn replace_file_of_commit(source_path: &str, destination_path: &str) -> std::io:
     replace_file(source_path, destination_path)
 }
 
+/// `rename_without_replacing`, for the commit of the outputs without `--force`, which the unit tests make fail.
+fn rename_without_replacing_of_commit(source_path: &str, destination_path: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::fail_if_injected(&["rename", source_path, destination_path])?;
+    rename_without_replacing(source_path, destination_path)
+}
+
 /// `std::fs::remove_file`, for the commit of the outputs, which the unit tests make fail.
 fn remove_file_of_commit(path: &str) -> std::io::Result<()> {
     #[cfg(test)]
@@ -416,11 +428,12 @@ fn open_input(arguments: &CliArguments) -> Option<(Box<dyn Read>, Vec<u8>)> {
     Some((input, chunk))
 }
 
-/// Move the complete outputs to their final paths, the payload file first and the cryptainer last. With `--force`,
-/// what is at the path of the payload file belongs to the cryptainer being replaced, even when the new one is
-/// inline: it is moved aside first, put back if an output cannot be moved, and deleted once both are. So a failure
-/// leaves the existing files as they were; if they cannot be put back, nothing is deleted and the paths of the
-/// previous and new files are reported. A directory which cannot be synchronized afterwards is reported too, the
+/// Move the complete outputs to their final paths, the payload file first and the cryptainer last, without replacing
+/// a file unless `--force` is given. With `--force`, what is at the path of the payload file belongs to the
+/// cryptainer being replaced, even when the new one is inline: it is moved aside first, put back if an output cannot
+/// be moved, and deleted once both are. So a failure leaves the existing files as they were; without `--force`, a
+/// payload file renamed before its cryptainer could not be is deleted. If they cannot be put back, nothing is
+/// deleted and the paths of the previous and new files are reported. A directory which cannot be synchronized afterwards is reported too, the
 /// outputs being kept. Whether it succeeded.
 fn commit_outputs(
     arguments: &CliArguments,
@@ -449,10 +462,10 @@ fn commit_outputs(
     let mut is_payload_committed = false;
     let mut is_committed = true;
     if let Some(payload_output) = payload_output.as_deref_mut() {
-        is_payload_committed = payload_output.commit();
+        is_payload_committed = payload_output.commit(arguments.is_forced);
         is_committed = is_payload_committed;
     }
-    is_committed = is_committed && cryptainer_output.commit();
+    is_committed = is_committed && cryptainer_output.commit(arguments.is_forced);
 
     if is_committed {
         if let Some(backup_path) = backup_path {
@@ -470,10 +483,7 @@ fn commit_outputs(
         }
         return true;
     }
-    if !arguments.is_forced {
-        return false; // Nothing was replaced, and the files created are deleted
-    }
-    // Back to the existing files: the previous payload file, or none
+    // Back to the existing files: the previous payload file, or none (always without --force)
     let is_restored = match &backup_path {
         Some(backup_path) => replace_file_of_commit(backup_path, payload_path).is_ok(),
         None => !is_payload_committed || remove_file_of_commit(payload_path).is_ok(),
@@ -693,6 +703,9 @@ struct FlightboxFileOutput {
     writer: Option<BufWriter<File>>,
     /// The temporary file was created by this run, and is deleted on failure
     is_created: bool,
+    /// A read-only leftover temporary file was refused, which the error printed already says; shared, to be read
+    /// while the encryptor holds the output
+    is_refused: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl FlightboxFileOutput {
@@ -703,16 +716,23 @@ impl FlightboxFileOutput {
             is_forced,
             writer: None,
             is_created: false,
+            is_refused: std::rc::Rc::default(),
         }
     }
 
     /// Create the temporary file, exclusively: with `--force`, a leftover one is deleted first (a symbolic link
-    /// itself, not its target). On POSIX systems, it has the permissions `0644` narrowed by the umask, except that,
+    /// itself, not its target), unless it is read-only (Windows: section 3.6, step 3, of the command-line
+    /// specification), which is reported and kept, `is_refused` telling it. On POSIX systems, it has the permissions `0644` narrowed by the umask, except that,
     /// with `--force`, it gets exactly the permission bits of the regular file it replaces from its creation on, so
     /// that a private recording is never readable by others (section 3.6, step 2, of the command-line
     /// specification); a symbolic link at the final path is not followed.
     fn create(&mut self) -> std::io::Result<()> {
         if self.is_forced && path_is_taken(&self.temporary_path) {
+            if file_is_read_only(&self.temporary_path) {
+                eprintln!("Error: cannot replace {} (read-only file)", self.temporary_path);
+                self.is_refused.set(true);
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
             std::fs::remove_file(&self.temporary_path)?;
         }
         let replaced_permissions = if self.is_forced {
@@ -756,25 +776,15 @@ impl FlightboxFileOutput {
                 return false;
             }
         } else {
-            match std::fs::hard_link(temporary_path, final_path) {
-                Ok(()) => {
-                    if std::fs::remove_file(temporary_path).is_err() {
-                        // Back to the state before the renaming, the temporary file being deleted afterwards
-                        let _ = std::fs::remove_file(final_path);
-                        eprintln!("Error: cannot rename {temporary_path} to {final_path}");
-                        return false;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists || path_is_taken(final_path) => {
+            match rename_without_replacing(temporary_path, final_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     eprintln!("Error: {final_path} already exists (use --force to overwrite it)");
                     return false;
                 }
-                // No hard links here: check, then rename
                 Err(_) => {
-                    if std::fs::rename(temporary_path, final_path).is_err() {
-                        eprintln!("Error: cannot rename {temporary_path} to {final_path}");
-                        return false;
-                    }
+                    eprintln!("Error: cannot rename {temporary_path} to {final_path}");
+                    return false;
                 }
             }
         }
@@ -826,6 +836,7 @@ fn run_flightbox_file(arguments: &CliArguments, output: &mut FlightboxFileOutput
         document_format: DocumentFormat::Cbor,
         ..EncryptorOptions::default()
     };
+    let is_output_refused = std::rc::Rc::clone(&output.is_refused);
     let created_encryptor = CryptainerEncryptor::<ToolBackend, _>::create_flightbox_file(
         &device_profile,
         metadata.as_ref(),
@@ -833,6 +844,10 @@ fn run_flightbox_file(arguments: &CliArguments, output: &mut FlightboxFileOutput
         &mut hooks,
         &mut *output,
     );
+    // A read-only leftover temporary file, refused at the first write of the library, is reported already
+    if created_encryptor.is_err() && is_output_refused.get() {
+        return false;
+    }
     if encrypt_payload(
         created_encryptor,
         || true,
@@ -929,7 +944,8 @@ mod tests {
     use std::path::Path;
 
     thread_local! {
-        /// The file operations which fail: "replace SOURCE DESTINATION" or "remove FILE", by file names
+        /// The file operations which fail: "replace SOURCE DESTINATION", "rename SOURCE DESTINATION" (without
+        /// --force) or "remove FILE", by file names
         static FAILING_OPERATIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
@@ -967,12 +983,31 @@ mod tests {
         output
     }
 
+    /// A complete output of a run without `--force`, in its temporary file.
+    fn write_new_output(final_path: &str, content: &[u8]) -> CliOutput {
+        let mut output = CliOutput::new(final_path.to_owned());
+        assert!(output.open(false));
+        output.sink.as_mut().unwrap().write(content).unwrap();
+        assert!(output.close());
+        output
+    }
+
     /// Commit both outputs of a forced run with some failing file operations, then discard them as `main` does
     /// after a failure: whether the commit succeeded.
     fn commit_with_failures(
         cryptainer_output: &mut CliOutput,
         payload_output: &mut CliOutput,
         failing_operations: &[&str],
+    ) -> bool {
+        commit_with_failures_in_mode(cryptainer_output, payload_output, failing_operations, true)
+    }
+
+    /// The same, with or without `--force`.
+    fn commit_with_failures_in_mode(
+        cryptainer_output: &mut CliOutput,
+        payload_output: &mut CliOutput,
+        failing_operations: &[&str],
+        is_forced: bool,
     ) -> bool {
         let arguments = CliArguments {
             input_path: "input.bin".to_owned(),
@@ -982,7 +1017,7 @@ mod tests {
             document_format: DocumentFormat::BuildDefault,
             is_flightbox_file: false,
             is_bundle: false,
-            is_forced: true,
+            is_forced,
             chunk_size: DEFAULT_CHUNK_SIZE,
         };
         let payload_path = payload_output.final_path.clone();
@@ -1026,6 +1061,74 @@ mod tests {
         assert_eq!(list_files(&directory), ["out.crypt.json", "out.crypt.json.payload"]);
         assert_eq!(read(&directory, "out.crypt.json"), b"previous cryptainer");
         assert_eq!(read(&directory, "out.crypt.json.payload"), b"previous payload");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Without `--force`, a cryptainer that cannot be renamed leaves no file: the payload file renamed before it is
+    /// deleted, and the temporary cryptainer file by the discarding.
+    #[test]
+    fn a_failed_commit_without_force_leaves_no_file() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("unforced_rollback");
+        std::fs::remove_file(&cryptainer_path).unwrap();
+        let mut payload_output = write_new_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_new_output(&cryptainer_path, b"new cryptainer");
+        assert_eq!(
+            list_files(&directory),
+            ["out.crypt.json.payload.tmp-000", "out.crypt.json.tmp-000"]
+        );
+        assert!(!commit_with_failures_in_mode(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &["rename out.crypt.json.tmp-000 out.crypt.json"],
+            false,
+        ));
+        assert_eq!(list_files(&directory), Vec::<String>::new());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Without `--force`, when the renamed payload file cannot be deleted either, nothing is deleted, and the files
+    /// are named.
+    #[test]
+    fn a_failed_commit_without_force_that_cannot_delete_the_payload_file_deletes_nothing() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("unforced_undeleted");
+        std::fs::remove_file(&cryptainer_path).unwrap();
+        let mut payload_output = write_new_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_new_output(&cryptainer_path, b"new cryptainer");
+        assert!(!commit_with_failures_in_mode(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &[
+                "rename out.crypt.json.tmp-000 out.crypt.json",
+                "remove out.crypt.json.payload"
+            ],
+            false,
+        ));
+        assert_eq!(
+            list_files(&directory),
+            ["out.crypt.json.payload", "out.crypt.json.tmp-000"]
+        );
+        assert_eq!(read(&directory, "out.crypt.json.payload"), b"new payload");
+        assert_eq!(read(&directory, "out.crypt.json.tmp-000"), b"new cryptainer");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Without `--force`, a cryptainer file that appeared during the run is kept: "already exists", and the payload
+    /// file renamed before it is deleted.
+    #[test]
+    fn a_commit_without_force_keeps_a_file_that_appeared() {
+        let (directory, cryptainer_path, payload_path) = prepare_directory("unforced_appeared");
+        std::fs::remove_file(&cryptainer_path).unwrap();
+        let mut payload_output = write_new_output(&payload_path, b"new payload");
+        let mut cryptainer_output = write_new_output(&cryptainer_path, b"new cryptainer");
+        std::fs::write(&cryptainer_path, b"other").unwrap();
+        assert!(!commit_with_failures_in_mode(
+            &mut cryptainer_output,
+            &mut payload_output,
+            &[],
+            false
+        ));
+        assert_eq!(list_files(&directory), ["out.crypt.json"]);
+        assert_eq!(read(&directory, "out.crypt.json"), b"other");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

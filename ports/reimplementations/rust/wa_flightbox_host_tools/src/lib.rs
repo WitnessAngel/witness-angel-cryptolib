@@ -225,26 +225,35 @@ pub fn open_output_file(path: &str, force: bool) -> std::io::Result<File> {
     options.open(path)
 }
 
-/// Create a new file next to `final_path`, named after it with `label` and a number, with
-/// [`create_new_output_file`] and these permissions: the file and its path.
+/// Create a new file next to `final_path`, named after it with `label` and the first number whose creation does
+/// not fail because the name exists, whatever it names (a symbolic link to nothing included, which is left as it
+/// is), with [`create_new_output_file`] and these permissions: the file and its path. Any other error of the
+/// creation stops the search (a directory which is not writable).
 fn open_new_sibling_file(final_path: &str, label: &str, permissions: Option<u32>) -> Option<(File, String)> {
     for attempt in 0..1000u32 {
         let sibling_path = format!("{final_path}.{label}-{attempt:03}");
         match create_new_output_file(&sibling_path, permissions) {
             Ok(file) => return Some((file, sibling_path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             // Not a name clash: the directory is not writable
-            Err(_) if !file_exists(&sibling_path) => return None,
-            Err(_) => {}
+            Err(_) => return None,
         }
     }
     None
 }
 
-/// Create a new file next to `final_path`, to be renamed over it once complete: the file and its path. On Unix, it
-/// has exactly the permission bits of the regular file at `final_path` from its creation on, or the default ones
-/// (see [`permissions_of_replaced_file`] and [`create_new_output_file`]).
-pub fn open_temporary_output_file(final_path: &str) -> Option<(File, String)> {
-    open_new_sibling_file(final_path, "tmp", permissions_of_replaced_file(final_path))
+/// Create a new file next to `final_path`, named `<final_path>.tmp-NNN`, to be renamed to it once complete: the
+/// file and its path. On Unix, it has the default permissions (see [`create_new_output_file`]), except that with
+/// `is_forced`, it has exactly the permission bits of the regular file at `final_path` from its creation on (see
+/// [`permissions_of_replaced_file`]). Without `is_forced`, nothing is replaced: a file appearing at `final_path` is
+/// refused by [`rename_without_replacing`].
+pub fn open_temporary_output_file(final_path: &str, is_forced: bool) -> Option<(File, String)> {
+    let permissions = if is_forced {
+        permissions_of_replaced_file(final_path)
+    } else {
+        None
+    };
+    open_new_sibling_file(final_path, "tmp", permissions)
 }
 
 /// Move a complete file to its final path, replacing what is there. The renaming is made durable by
@@ -255,10 +264,38 @@ pub fn replace_file(source_path: &str, destination_path: &str) -> std::io::Resul
     std::fs::rename(source_path, destination_path)
 }
 
+/// Move a complete file to its final path, never replacing what is there, a symbolic link to nothing included:
+/// [`std::io::ErrorKind::AlreadyExists`] then, both paths being left as they are (section 3.6, step 4, of the
+/// command-line specification). This crate has no unsafe code, so it is a hard link followed by the deletion of the
+/// source; where hard links fail for another reason (a file system without them), a check that nothing exists at
+/// the destination followed by a renaming, which leaves a race. Any other error is returned as it is, the source
+/// being left in place.
+pub fn rename_without_replacing(source_path: &str, destination_path: &str) -> std::io::Result<()> {
+    match std::fs::hard_link(source_path, destination_path) {
+        Ok(()) => {
+            if let Err(error) = std::fs::remove_file(source_path) {
+                // Back to the state before the renaming
+                let _ = std::fs::remove_file(destination_path);
+                return Err(error);
+            }
+            Ok(())
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                || std::fs::symlink_metadata(destination_path).is_ok() =>
+        {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+        // No hard links here: checked above, then renamed
+        Err(_) => std::fs::rename(source_path, destination_path),
+    }
+}
+
 /// Have the operating system write the directory holding `path` to its storage device, so that the creations,
 /// renamings and deletions of files made in it before survive a power loss (the files themselves are synchronized
-/// by [`FileSink::close`]). On Unix, a file system which cannot synchronize a directory (`EINVAL`) has nothing to
-/// do. Elsewhere, nothing is done: there is no directory to synchronize on Windows (see [`replace_file`]).
+/// by [`FileSink::close`]). On Unix, a directory which cannot be opened for lack of permission (`EACCES`, `EPERM`,
+/// such as a `0300` drop box), or whose file system cannot synchronize directories (`EINVAL`), has nothing to do.
+/// Elsewhere, nothing is done: there is no directory to synchronize on Windows (see [`replace_file`]).
 pub fn sync_directory_of_file(path: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -266,7 +303,13 @@ pub fn sync_directory_of_file(path: &str) -> std::io::Result<()> {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
-        match File::open(directory_path)?.sync_all() {
+        let directory = match File::open(directory_path) {
+            Ok(directory) => directory,
+            // A directory which cannot be read cannot be synchronized by this process either
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        match directory.sync_all() {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
             result => result,
         }
@@ -570,9 +613,9 @@ mod tests {
         assert!(open_output_file(&path, false).is_err());
         assert_eq!(read_file(&path).unwrap(), b"first");
 
-        let (file, temporary_path) = open_temporary_output_file(&path).unwrap();
+        let (file, temporary_path) = open_temporary_output_file(&path, true).unwrap();
         assert_eq!(temporary_path, format!("{path}.tmp-000"));
-        let (_second_file, second_temporary_path) = open_temporary_output_file(&path).unwrap();
+        let (_second_file, second_temporary_path) = open_temporary_output_file(&path, false).unwrap();
         assert_eq!(second_temporary_path, format!("{path}.tmp-001"));
         let mut sink = FileSink::new(file);
         sink.write(b"second").unwrap();
@@ -637,9 +680,12 @@ mod tests {
         assert!(create_new_output_file(&link_path, None).is_err());
 
         // The temporary file of a private file is private as soon as it exists, that of a link has the default bits
-        let (_file, temporary_path) = open_temporary_output_file(&private_path).unwrap();
+        let (_file, temporary_path) = open_temporary_output_file(&private_path, true).unwrap();
         assert_eq!(mode_of(&temporary_path), 0o600);
-        let (_file, link_temporary_path) = open_temporary_output_file(&link_path).unwrap();
+        // Without --force, nothing is replaced: the default bits
+        let (_file, unforced_temporary_path) = open_temporary_output_file(&private_path, false).unwrap();
+        assert_eq!(mode_of(&unforced_temporary_path) & !DEFAULT_OUTPUT_PERMISSIONS, 0);
+        let (_file, link_temporary_path) = open_temporary_output_file(&link_path, true).unwrap();
         assert_eq!(mode_of(&link_temporary_path) & !DEFAULT_OUTPUT_PERMISSIONS, 0);
         assert_eq!(mode_of(&target_path), 0o666);
 
@@ -681,6 +727,103 @@ mod tests {
         set_read_only(&path, false);
         set_read_only(&subdirectory, false);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A new directory for a test: its path.
+    fn new_test_directory(name: &str) -> String {
+        let directory = std::env::temp_dir().join(format!("wa_flightbox_host_tools_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory.to_str().unwrap().to_owned()
+    }
+
+    /// A symbolic link to nothing at `path`, or `false` where links cannot be created (Windows without the privilege).
+    fn create_dangling_link(target_path: &str, path: &str) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target_path, path).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target_path, path).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target_path, path);
+            false
+        }
+    }
+
+    /// Section 3.6, step 1 (GO-3): a sibling name taken by a symbolic link to nothing is skipped, the link being left
+    /// as it is and its target not created.
+    #[test]
+    fn sibling_names_taken_by_dangling_links_are_skipped() {
+        let directory = new_test_directory("dangling_siblings");
+        let path = format!("{directory}/out.crypt.cbor");
+        let target_path = format!("{directory}/missing");
+        if !create_dangling_link(&target_path, &format!("{path}.tmp-000")) {
+            std::fs::remove_dir_all(&directory).unwrap();
+            return; // Symbolic links cannot be created here
+        }
+        for is_forced in [false, true] {
+            let (file, temporary_path) = open_temporary_output_file(&path, is_forced).unwrap();
+            assert_eq!(temporary_path, format!("{path}.tmp-001"));
+            drop(file);
+            std::fs::remove_file(&temporary_path).unwrap();
+            assert!(
+                std::fs::symlink_metadata(format!("{path}.tmp-000"))
+                    .unwrap()
+                    .is_symlink()
+            );
+            assert!(std::fs::symlink_metadata(&target_path).is_err());
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Section 3.6, step 4: an existing destination, a symbolic link to nothing included, is refused with
+    /// `AlreadyExists` and left as it is, like the source; a free one is renamed to.
+    #[test]
+    fn renamings_without_replacement_refuse_existing_destinations() {
+        let directory = new_test_directory("rename_without_replacing");
+        let source_path = format!("{directory}/out.crypt.json.tmp-000");
+        let destination_path = format!("{directory}/out.crypt.json");
+        std::fs::write(&source_path, b"new").unwrap();
+        std::fs::write(&destination_path, b"other").unwrap();
+        let error = rename_without_replacing(&source_path, &destination_path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(read_file(&source_path).unwrap(), b"new");
+        assert_eq!(read_file(&destination_path).unwrap(), b"other");
+
+        std::fs::remove_file(&destination_path).unwrap();
+        let target_path = format!("{directory}/missing");
+        if create_dangling_link(&target_path, &destination_path) {
+            let error = rename_without_replacing(&source_path, &destination_path).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(std::fs::symlink_metadata(&destination_path).unwrap().is_symlink());
+            assert!(std::fs::symlink_metadata(&target_path).is_err());
+            assert_eq!(read_file(&source_path).unwrap(), b"new");
+            std::fs::remove_file(&destination_path).unwrap();
+        }
+
+        rename_without_replacing(&source_path, &destination_path).unwrap();
+        assert_eq!(read_file(&destination_path).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&source_path).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// Section 3.6, step 7: a directory which cannot be opened for lack of permission (a `0300` drop box) has
+    /// nothing to synchronize. Running as root, which opens it anyway, proves nothing: the test then stops.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_opened_has_nothing_to_synchronize() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = new_test_directory("drop_box");
+        let box_path = format!("{directory}/box");
+        std::fs::create_dir(&box_path).unwrap();
+        std::fs::set_permissions(&box_path, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let can_be_opened = File::open(&box_path).is_ok();
+        let result = sync_directory_of_file(&format!("{box_path}/file"));
+        std::fs::set_permissions(&box_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        if !can_be_opened {
+            result.unwrap();
+        }
     }
 
     #[cfg(unix)]

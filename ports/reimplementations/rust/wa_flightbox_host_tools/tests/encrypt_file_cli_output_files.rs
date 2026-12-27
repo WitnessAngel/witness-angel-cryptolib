@@ -495,6 +495,40 @@ fn empty_input_gives_both_output_files() {
     }
 }
 
+/// Without `--force` too, the outputs are written to `.tmp-NNN` files renamed at the end: a run leaves none, and a
+/// leftover one of an interrupted run is left alone, the next number being used.
+#[test]
+fn runs_without_force_leave_no_temporary_file_and_keep_leftovers() {
+    for format_name in enabled_document_format_names() {
+        let directory = WorkDirectory::new("unforced_temporary_files", format_name);
+        let (cryptainer_name, payload_name) = output_names(format_name);
+        let output = directory.encrypt(format_name, INPUT_FILENAME, &[]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert_eq!(
+            directory.list(),
+            sorted(&[INPUT_FILENAME, PROFILE_FILENAME, &cryptainer_name, &payload_name])
+        );
+
+        std::fs::remove_file(directory.file(&cryptainer_name)).unwrap();
+        std::fs::remove_file(directory.file(&payload_name)).unwrap();
+        let leftover_name = format!("{cryptainer_name}.tmp-000");
+        directory.write(&leftover_name, b"leftover");
+        let output = directory.encrypt(format_name, INPUT_FILENAME, &[]);
+        assert!(output.status.success(), "{}", stderr_of(&output));
+        assert_eq!(directory.read(&leftover_name), b"leftover");
+        assert_eq!(
+            directory.list(),
+            sorted(&[
+                INPUT_FILENAME,
+                PROFILE_FILENAME,
+                &cryptainer_name,
+                &payload_name,
+                &leftover_name
+            ])
+        );
+    }
+}
+
 /// Whether the file system of a directory keeps a decomposed (NFD) name as given, unlike HFS+ which decomposes
 /// names further and some network file systems which compose them.
 fn keeps_nfd_names(directory: &WorkDirectory, nfd_name: &str) -> bool {

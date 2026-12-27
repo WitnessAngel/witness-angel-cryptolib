@@ -1,0 +1,43 @@
+## 1. Sibling names taken by directories (RS-PAR-2)
+
+- [ ] 1.1 Add the unit tests of design D3 for RS-PAR-2 to `ports/reimplementations/rust/wa_flightbox_host_tools/src/lib.rs`, run on every system:
+  - an empty directory at `<path>.tmp-000` makes `open_temporary_output_file()` return `<path>.tmp-001`;
+  - an empty directory at `<path>.old-000` makes `move_file_aside()` return `<path>.old-001`;
+  - both directories are unchanged and empty afterwards.
+
+  Verified by `cargo test -p wa_flightbox_host_tools --features test-driver` failing on Windows today and passing in WSL.
+- [ ] 1.2 Add the interop case of design D3 to `ports/reimplementations/c-language/tests/interop/test_c_flightbox_cli_files.py`: empty directories at the first `.tmp-NNN` names of both outputs and at the first `.old-NNN` name of the payload file, `--format cbor --force`, every build. If `fix-c-port-windows-sibling-names-and-suffix-spec` has added the case already, remove its Windows skip for the Rust builds instead. Keep the Go build skipped on Windows, with a reason naming `___REVIEW_PARITY_RUST.md` RS-PAR-2. Verified by the case failing for the native Rust build on Windows before task 1.3, and passing for the `wasm32-wasip1` build.
+- [ ] 1.3 Design D2: in `open_new_sibling_file()` (`lib.rs`), on Windows, when the creation fails with `ErrorKind::PermissionDenied` and `std::fs::symlink_metadata()` of the name succeeds, go on to the next number; else stop as today. Update the doc comments of `open_new_sibling_file()` and `create_new_output_file()` to name the directory case. Verified by tasks 1.1 and 1.2 passing on Windows and in WSL, and by the existing "No free temporary name" and unwritable directory tests still passing.
+
+## 2. Replacing renames on Windows (RS-PAR-1)
+
+- [ ] 2.1 Add the unit tests of design D3 for RS-PAR-1 to `lib.rs`, under `#[cfg(windows)]`. A test thread holds the destination open with `OpenOptionsExt::share_mode` without `FILE_SHARE_DELETE`:
+  - held for the whole call, `replace_file()` fails with `PermissionDenied` after at least 2 s, and both files are unchanged;
+  - released after 300 ms, `replace_file()` succeeds, and the destination holds the source's bytes.
+
+  Verified by the second test failing today.
+- [ ] 2.2 Add the stress test of design D3 to `test_c_flightbox_cli_files.py`, on Windows only: 100 rounds per enabled format of "write outputs, read them, replace them with `--force`", every native build, asserting exit 0 and no leftover `.tmp-NNN` or `.old-NNN` file. Verified by it failing for the native Rust build before task 2.3 (record the failure count), and passing for the C and Go builds.
+- [ ] 2.3 Design D1: in `replace_file()` (`lib.rs`), on Windows only, retry `std::fs::rename` after `ErrorKind::PermissionDenied` every 10 ms until 3 s have passed since the first attempt, then return the last error. Rewrite its doc comment: no write-through, the bounded retry, and why. Verified by tasks 2.1 and 2.2 passing on Windows, by `test_forced_run_keeps_previous_outputs_locked_on_windows` and the read-only tests still passing, and by the unit tests of the commit and rollback (fault injection in `wa_flightbox_encrypt_file_cli.rs`) still passing.
+
+## 3. Documentation (RS-PAR-1 to RS-PAR-5)
+
+- [ ] 3.1 `docs/flightbox_specifications/flightbox_cli_specification.md`:
+  - §7, "Renames on Windows": add that Rust retries a replacing rename refused with access denied for up to 3 s.
+  - §7, "Error locations": add that Rust and Go print the whole location, without truncation.
+  - §5, WASI notes: add that the `wasm32-wasip1` tool on Windows does not refuse a colon in the output basename. `-o ab:c` encrypts the input, then fails at the commit with `Error: cannot rename ...` or `Error: cannot replace ...` and exit 1, and can leave an empty file `ab`.
+  - §7, "Colons in output basenames": add a sentence for the `wasm32-wasip1` Rust build that points to §5.
+
+  Verified by review against the report's measurements.
+- [ ] 3.2 `ports/reimplementations/rust/README.md`, "Differences from the C library": add one bullet for the host tools, pointing to CLI specification §7. It covers renames without write-through and with a bounded retry on Windows, link then unlink, the same-file check through `same_file` on Windows (lexical under WASI), whole error locations, and no colon check under WASI. Verified by review.
+- [ ] 3.3 CHANGELOG, Development section. On Windows, the Rust host tools:
+  - skip a `.tmp-NNN` or `.old-NNN` name taken by a directory (CLI specification §3.6, step 1);
+  - retry a replacing rename refused for a short time, instead of failing a `--force` run.
+
+  Verified by review.
+- [ ] 3.4 Mark RS-PAR-1 to RS-PAR-5 as fixed (RS-PAR-3 for its documentation part) in `___REVIEW_PARITY_RUST.md` (untracked, not committed), with the commits. Verified by review.
+
+## 4. Verification
+
+- [ ] 4.1 Run `cargo test` and `cargo clippy --all-targets -- -D warnings` for `wa_flightbox_host_tools` (with `--features test-driver`) on Windows. Run `build_and_test_all_backends.sh` (tox `rust_flightbox`) in WSL. Verified by no failure.
+- [ ] 4.2 Run the interop suite on Windows with `WA_FLIGHTBOX_C_BUILD_DIR` set to the native Rust build, then together with the `wasm32-wasip1` launchers (tox `typescript_flightbox` or the launchers' directory). Verified by no failure, and by the forced subset passing ten times in a row (`-k forced -p no:randomly`). Before this change: 583 passed, 223 skipped, 1 intermittent failure.
+- [ ] 4.3 Run `openspec validate fix-rust-port-windows-renames-and-sibling-names --strict`. Verified by it passing.

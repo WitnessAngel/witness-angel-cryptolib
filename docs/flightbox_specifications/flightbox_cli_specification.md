@@ -808,8 +808,6 @@ As of 2026-12-27. "C" is the reference; a port not named on a row behaves like C
 | Directory flush after the commit | For the cryptainer formats, Java and Swift have none (both flush it for flightbox files) |
 | Outputs without `--force` (section 3.6) | Java and Swift write the cryptainer formats at their final paths, so an interrupted run can leave a partial file there, and an output that appears during the run gives `Error: cannot create <path> (existing file?)` |
 | Directory that cannot be opened (section 3.6, step 7) | Java and Swift fail with `Error: cannot synchronize the directory of <path>` and exit 1, for flightbox files, the only outputs whose directory they flush |
-| Read-only leftover temporary file (section 3.6, "Flightbox files", Windows) | Java deletes it with `--force` without checking the read-only attribute |
-| Colons in output basenames (section 3.3, step 3, Windows) | Java has no check of its own. `Paths.get` refuses a colon that is not that of a leading drive (`Illegal char <:>`), so `-o ab:c` makes the creation of the first output fail with `Error: cannot create <path>` and exit 1, without creating a file or a stream; but the drive-relative `-o C:clip` is accepted, the outputs going to the current directory of drive `C:`. Found by reading the tool and probing `Paths.get` with JDK 11 and 25, the Java tool not being built for the suite on this host; the suite skips Java and Swift for these cases |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
 | Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>`; Java uses `Files.createLink()` then a deletion on every system, Windows included; Swift uses `renamex_np()` on Apple systems, and `link()` then `unlink()` on Linux |
@@ -821,7 +819,6 @@ As of 2026-12-27. "C" is the reference; a port not named on a row behaves like C
 | Swift test driver | restricted to `build-info`; any other argument list gives the usage on stderr and exit 2, without an `Error:` line, so the parity tests, the flightbox file tests based on `--output-flightbox`, and the rejection tests skip the Swift build; its `wa_flightbox_encrypt_file_cli` is checked against the Rust one by the Swift build script. It prints compact JSON with sorted keys (`{"backend":…,"document_formats":…,"implementation":"swift","status":…,"subcommands":…}`), not the C layout |
 | `encrypt-cryptainer` output | Rust, Go and Java print `status`, `location`, `random_call_count`, without the allocator figures. Java reads the count from its encryptor once created (the creation makes every draw), so it prints 0 when the creation fails, where a failure of the crypto backend after a draw would give the draws made in the other ports; no valid profile gives such a failure |
 | Large numbers in the driver | C saturates values above 2^64 − 1; Rust, Go and Java refuse them |
-| Java `--chunk-size` from 2^63 to 2^64 − 1 (bug) | the Java driver parses it as an unsigned value but compares and casts it as a signed one: 2^64 − 1 throws (exit 1, stack trace), 2^63 sends zero-byte chunks forever (until the suite's timeout), 2^63 + 5 gives 5-byte chunks instead of one chunk. Go compares it unsigned |
 | Driver output on a late failure | C prints field by field, so a failure can leave a partial object (exit 1); the others print the object whole |
 | Crashes | Rust: a panic exits with 101 in debug builds (those the suite uses); release builds abort (`panic = "abort"`: SIGABRT, 134, on POSIX, `0xC0000409` on Windows), and a failed allocation aborts in every build. WASI builds are release builds, so a panic is a trap: exit 1 with a JavaScript stack trace. Go: panics and allocation failures (a 1 GiB chunk) exit with 2. Java: an uncaught exception or error (a missing native library, an out-of-memory error outside the guarded allocations) prints `Exception in thread "main"` and a stack trace, exit 1; in batch mode, this goes into the response. Swift: a runtime trap (such as a failed allocation while reading a file) ends the process on a signal (SIGILL or SIGTRAP, depending on the processor), without an `Error:` line |
 
@@ -833,10 +830,9 @@ Decisions to take before this draft becomes normative:
 
 1. **Divergences of section 7.** Bring Java and Swift to the C file handling (read-only check, permissions,
    directory flush, write-through renames, temporary files without `--force`, a directory that cannot be opened having
-   nothing to flush, and for Java the read-only check of a leftover flightbox temporary file and the colon check of
-   section 3.3), and Rust for the write-through renames and, on Windows, a same-file check
-   that does not open the files, or relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
-   before the encryption in every port (section 3.4).
+   nothing to flush), and Rust for the write-through renames and, on Windows, a same-file check that does not open the
+   files, or relax sections 3.5 to 3.7 into SHOULD for these points. Possibly move the read-only check before the
+   encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,
    Swift), and apply it to both tools of every port.
 3. **Error line layout.** The change `unify-flightbox-encryptor-apis` (design D6) moves library error messages to

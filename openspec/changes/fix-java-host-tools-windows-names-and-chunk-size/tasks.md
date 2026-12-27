@@ -13,7 +13,7 @@
 
 ## 3. Documentation
 
-- [ ] 3.1 CLI specification: remove the §7 rows "Read-only leftover temporary file", "Colons in output basenames" and "Java `--chunk-size` from 2^63 to 2^64 − 1 (bug)", set the "As of" date, and remove these points and the `--chunk-size` sentence from §8, item 1. Verified by review.
+- [x] 3.1 CLI specification: remove the §7 rows "Read-only leftover temporary file", "Colons in output basenames" and "Java `--chunk-size` from 2^63 to 2^64 − 1 (bug)", set the "As of" date, and remove these points and the `--chunk-size` sentence from §8, item 1. Verified by review.
 - [ ] 3.2 CHANGELOG, Development section: the three Java fixes. Verified by review.
 - [ ] 3.3 Mark JV-1 as fixed in `___CODE_REVIEW_REMAINING_FINDINGS.md` (untracked, not committed), with the commits.
 

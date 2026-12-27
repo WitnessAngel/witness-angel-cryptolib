@@ -264,7 +264,13 @@ The output names follow those of `flightbox encrypt` (OpenSpec capability `crypt
 2. After this conversion, a trailing `.crypt.json`, `.crypt.cbor`, `.crypt` or `.flightbox`, in any letter case, is
    removed, once, whatever the format. Only ASCII letters are folded.
 3. If nothing is left, or what is left ends with `/` or `\`, the tool fails with `Error: invalid output basename`
-   (exit 1).
+   (exit 1). On Windows, it fails the same way when the file name of what is left (what follows its last `/` or `\`)
+   holds `:`, wherever it is: on NTFS, `name:stream` opens the alternate data stream `stream` of the file `name`,
+   creating that file empty if needed, and directory listings, storages and most copies ignore streams; `C:clip`
+   names a file in the current directory of drive `C:`. So `-o ab:c`, `-o rec_20:43`, `-o C:clip` and an
+   `INPUT_FILE` named `data.bin:stream` without `-o` are refused, while `-o C:\records\clip` and
+   `-o \\?\C:\records\clip` are accepted, a colon in the directory part being left to the system. On other systems,
+   `:` is an ordinary character of file names.
 4. The **cryptainer file** is what is left followed by the lowercase suffix of the format: `.crypt.json`,
    `.crypt.cbor`, or `.flightbox` for the flightbox file.
 5. The **payload file** is the cryptainer file followed by `.payload`. It is written unless `--bundle` is given, but
@@ -803,6 +809,7 @@ As of 2026-12-27. "C" is the reference; a port not named on a row behaves like C
 | Outputs without `--force` (section 3.6) | Java and Swift write the cryptainer formats at their final paths, so an interrupted run can leave a partial file there, and an output that appears during the run gives `Error: cannot create <path> (existing file?)` |
 | Directory that cannot be opened (section 3.6, step 7) | Java and Swift fail with `Error: cannot synchronize the directory of <path>` and exit 1, for flightbox files, the only outputs whose directory they flush |
 | Read-only leftover temporary file (section 3.6, "Flightbox files", Windows) | Java deletes it with `--force` without checking the read-only attribute |
+| Colons in output basenames (section 3.3, step 3, Windows) | Java has no check of its own. `Paths.get` refuses a colon that is not that of a leading drive (`Illegal char <:>`), so `-o ab:c` makes the creation of the first output fail with `Error: cannot create <path>` and exit 1, without creating a file or a stream; but the drive-relative `-o C:clip` is accepted, the outputs going to the current directory of drive `C:`. Found by reading the tool and probing `Paths.get` with JDK 11 and 25, the Java tool not being built for the suite on this host; the suite skips Java and Swift for these cases |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
 | Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
 | Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>`; Java uses `Files.createLink()` then a deletion on every system, Windows included; Swift uses `renamex_np()` on Apple systems, and `link()` then `unlink()` on Linux |
@@ -826,7 +833,8 @@ Decisions to take before this draft becomes normative:
 
 1. **Divergences of section 7.** Bring Java and Swift to the C file handling (read-only check, permissions,
    directory flush, write-through renames, temporary files without `--force`, a directory that cannot be opened having
-   nothing to flush, and for Java the read-only check of a leftover flightbox temporary file), and Rust for the write-through renames and, on Windows, a same-file check
+   nothing to flush, and for Java the read-only check of a leftover flightbox temporary file and the colon check of
+   section 3.3), and Rust for the write-through renames and, on Windows, a same-file check
    that does not open the files, or relax sections 3.5 to 3.7 into SHOULD for these points. Fix the Java `--chunk-size` bug whatever is decided. Possibly move the read-only check
    before the encryption in every port (section 3.4).
 2. **Unconvertible arguments.** Choose between exit 1 (C, on Windows) and a usage error with exit 2 (Rust, Go,

@@ -652,6 +652,14 @@ Development
   `fix-micropython-deep-input-validation`); the shared `_copy_data_tree()` of wacryptolib's flightbox core is
   iterative too, and fails on a tree nested beyond 1000 levels, or cyclic, with `RecursionError` (`RuntimeError` on
   MicroPython), as the recursive copy did
+* On Windows, an output basename whose file name holds a colon is refused, since `name:stream` would write into an
+  NTFS alternate data stream of the file `name`, which listings and storages ignore, and `C:name` into the current
+  directory of a drive (GO-1, OpenSpec change `refuse-colons-in-windows-output-names`): the C, Rust and Go
+  `wa_flightbox_encrypt_file_cli` fail with `Error: invalid output basename` (exit 1) before reading their input, for
+  a `-o` value or a name taken from `INPUT_FILE` (a colon in the directory part is left to the system); Go's
+  `flightbox.EncryptToFiles` returns `ErrInvalidArgument` at `basename`; `is_file_basename()` returns `False`, so that
+  `flightbox encrypt -o ab:c` is a usage error, now worded "Output basename must be a file name, without path
+  separators (nor colons, on Windows)", and an input file whose name holds a colon (a stream) needs `-o`
 
 
 

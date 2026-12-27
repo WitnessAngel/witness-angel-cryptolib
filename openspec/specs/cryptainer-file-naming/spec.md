@@ -113,7 +113,10 @@ When a cryptainer is about to be written as `<basename>` followed by the suffix 
 - **THEN** a warning naming `video.mp4.crypt.cbor` is logged, `video.mp4.flightbox` is written, and both existing files are left untouched
 
 ### Requirement: Flightbox file renamed at finalization
-A flightbox file being written by an encryption stream SHALL be renamed from its temporary name to its final name at finalization, once complete. An existing file of the final name SHALL only be replaced by this rename, and SHALL be left untouched when the stream fails before it.
+A flightbox file being written by an encryption stream SHALL be renamed from its temporary name to its final name at
+finalization, once complete. An existing file of the final name SHALL only be replaced when overwriting was requested
+(see the `cryptainer-overwrite-protection` capability), and then only by this rename; it SHALL be left untouched when
+the stream fails before it, and in every case when overwriting was not requested.
 
 #### Scenario: Recording in progress
 - **WHEN** an encryption stream to `x.flightbox` has started but not been finalized
@@ -124,8 +127,15 @@ A flightbox file being written by an encryption stream SHALL be renamed from its
 - **THEN** the directory holds `x.flightbox` and no `x.flightbox~`, and no `.payload` file was created
 
 #### Scenario: Existing file kept until finalization
-- **WHEN** an encryption stream to `x.flightbox` is started while a finished `x.flightbox` exists, then fails before finalization
+- **WHEN** an encryption stream to `x.flightbox` is started, requesting overwriting, while a finished `x.flightbox`
+  exists, then fails before finalization
 - **THEN** the existing `x.flightbox` still holds its former bytes
+
+#### Scenario: Existing file refused without overwriting
+- **WHEN** an encryption stream to `x.flightbox` is created, without requesting overwriting, while a finished
+  `x.flightbox` exists
+- **THEN** the creation fails with a `FileExistsError` naming `x.flightbox`, no `x.flightbox~` is created, and the
+  existing `x.flightbox` still holds its former bytes
 
 ### Requirement: Flightbox storage writes single files
 A cryptainer storage set to the flightbox format SHALL write every cryptainer as one flightbox file, whatever its setting for inline or offloaded payloads. It SHALL stream the payload into the file when the cryptoconf allows streaming, and write the file in one call otherwise.

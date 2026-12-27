@@ -123,7 +123,54 @@ func findKeyEntry(keyEntries []keyEntry, trustee *encoding.Value, keychainUID co
 	return -1
 }
 
-// decodeKeyEntries decodes every entry and checks their uniqueness, then their key constraints.
+// leafIdentity is a leaf of a trustee as leavesAreEqual compares it, as a comparable value: absent (the zero value),
+// a UUID or a text. A leaf of another kind, never equal to anything for leavesAreEqual, is identified by its address
+// (validated trustees have none).
+type leafIdentity struct {
+	present bool
+	kind    encoding.Kind
+	uuid    common.UUID
+	text    string
+	other   *encoding.Value
+}
+
+func identityOfLeaf(leaf *encoding.Value) leafIdentity {
+	switch {
+	case leaf == nil:
+		return leafIdentity{}
+	case leaf.Kind == encoding.KindUUID:
+		return leafIdentity{present: true, kind: encoding.KindUUID, uuid: leaf.UUID}
+	case leaf.Kind == encoding.KindText:
+		return leafIdentity{present: true, kind: encoding.KindText, text: leaf.Text}
+	}
+	return leafIdentity{present: true, kind: leaf.Kind, other: leaf}
+}
+
+// keyEntryIdentity is what findKeyEntry compares, as a comparable value: the cipher, the keychain uid, and the
+// trustee identity of trusteeIdentitiesAreEqual (its type, then its keystore uid for authenticators or its URL for
+// JSON-RPC APIs, nothing more for the other types; the keystore owner is a label, not part of it).
+type keyEntryIdentity struct {
+	cipherAlgo  primitives.AsymmetricCipherAlgo
+	keychainUID common.UUID
+	trusteeType leafIdentity
+	trusteeID   leafIdentity
+}
+
+func identityOfKeyEntry(entry *keyEntry) keyEntryIdentity {
+	trusteeType := entry.trustee.Get("trustee_type")
+	identity := keyEntryIdentity{cipherAlgo: entry.cipherAlgo, keychainUID: entry.keychainUID,
+		trusteeType: identityOfLeaf(trusteeType)}
+	if textIs(trusteeType, "authenticator") {
+		identity.trusteeID = identityOfLeaf(entry.trustee.Get("keystore_uid"))
+	} else if textIs(trusteeType, "jsonrpc_api") {
+		identity.trusteeID = identityOfLeaf(entry.trustee.Get("jsonrpc_url"))
+	}
+	return identity
+}
+
+// decodeKeyEntries decodes every entry and checks their uniqueness, then their key constraints. The uniqueness is
+// checked in order, through a Go map of the identities that findKeyEntry compares, so that loading costs O(n) and the
+// first duplicate is reported at its index.
 func (profile *DeviceProfile) decodeKeyEntries(location *errorLocationPath) common.ErrorKind {
 	previousLength := location.pushKey("trustee_public_keys")
 	keyEntryMaps := profile.document.Get("trustee_public_keys")
@@ -131,15 +178,18 @@ func (profile *DeviceProfile) decodeKeyEntries(location *errorLocationPath) comm
 		return common.ErrInvalidProfile
 	}
 	keyEntries := make([]keyEntry, 0, len(keyEntryMaps.Items))
+	identities := make(map[keyEntryIdentity]struct{}, len(keyEntryMaps.Items))
 	for entryIndex, keyEntryMap := range keyEntryMaps.Items {
 		entryPreviousLength := location.pushIndex(entryIndex)
 		entry, kind := decodeKeyEntry(keyEntryMap, location)
 		if kind != ok {
 			return kind
 		}
-		if findKeyEntry(keyEntries, entry.trustee, entry.keychainUID, entry.cipherAlgo) >= 0 {
+		identity := identityOfKeyEntry(&entry)
+		if _, found := identities[identity]; found {
 			return common.ErrInvalidProfile // Duplicate (trustee identity, keychain uid, key algo)
 		}
+		identities[identity] = struct{}{}
 		keyEntries = append(keyEntries, entry)
 		location.pop(entryPreviousLength)
 	}

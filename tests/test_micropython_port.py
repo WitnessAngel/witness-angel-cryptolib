@@ -286,13 +286,19 @@ def _metadata_of_node_count(node_count, shared=True):
     return {"items": [[None] * 255] * shared_list_count + [None] * none_count}
 
 
-def _cryptoconf_of_node_count(node_count):
+def _cryptoconf_of_node_count(node_count, shared=True):
     """Return a valid cryptoconf of `node_count` nodes (at least 12): a payload cipher layer (7 nodes with the
-    cryptoconf) with as many ECIES_X25519 key cipher layers as needed, of 5 nodes, or of 6 with a keystore owner."""
+    cryptoconf) with as many ECIES_X25519 key cipher layers as needed, of 5 nodes, or of 6 with a keystore owner.
+    If `shared`, all the layers of each kind are one dict, so that the cryptoconf fits in the default heap of
+    MicroPython's unix port with the validation driver."""
     owned_layer_count = (node_count - 7) % 5
     layer_count = (node_count - 7 - 6 * owned_layer_count) // 5
     owned_layer = dict(key_cipher_algo="ECIES_X25519", key_cipher_trustee=_trustee(keystore_owner="owner"))
-    return _cryptoconf([_asymmetric_layer() for _ in range(layer_count)] + [owned_layer] * owned_layer_count)
+    if shared:
+        layers = [_asymmetric_layer()] * layer_count
+    else:
+        layers = [_asymmetric_layer() for _ in range(layer_count)]
+    return _cryptoconf(layers + [owned_layer] * owned_layer_count)
 
 
 def _finish_and_decrypt_cryptainer(cryptainer, secrets, keystore_pool):
@@ -636,7 +642,7 @@ def _input_size_cases():
 
 @pytest.mark.timeout(60)
 def test_micropython_flightbox_bounds_the_expanded_size_of_its_inputs(port, trustee_keys):
-    """The cases of _input_size_cases(), and metadata without shared containers at the bound, end quickly, the
+    """The cases of _input_size_cases(), and inputs without shared containers at the bounds, end quickly, the
     inputs beyond the bounds being refused before any random draw (MPY-21)."""
     _keystore_pool, public_key_parameters = trustee_keys
     flightbox = _build_flightbox(port, _keystore_data(public_key_parameters), forbid_random_draws=True)
@@ -648,6 +654,13 @@ def test_micropython_flightbox_bounds_the_expanded_size_of_its_inputs(port, trus
         cryptainer_metadata = _metadata_of_node_count(node_count, shared=False)
         cases.append(("plain_metadata_of_%d_nodes" % node_count, expected_error, expected_message, _cryptoconf(),
                       dict(cryptainer_metadata=cryptainer_metadata)))
+    for node_count, expected_error, expected_message in [
+        (MAX_CRYPTOCONF_NODE_COUNT, "RandomDrawAttempted", None),
+        (MAX_CRYPTOCONF_NODE_COUNT + 1, "InvalidInputError", "Cryptoconf has more than"),
+    ]:
+        cryptoconf = _cryptoconf_of_node_count(node_count, shared=False)
+        assert _count_expanded_nodes(cryptoconf) == node_count
+        cases.append(("plain_cryptoconf_of_%d_nodes" % node_count, expected_error, expected_message, cryptoconf, {}))
 
     for name, expected_error, expected_message, cryptoconf, kwargs in cases:
         cryptoconf_tokens = encode_data_tree(cryptoconf)  # Not ==, which would walk each path of a DAG
@@ -760,7 +773,9 @@ def test_micropython_validation_driver_rebuilds_shared_containers(interpreter, t
     assert not mismatches, "\n".join(mismatches)
 
 
-@pytest.mark.timeout(300)  # The DAG cases of _input_size_cases() never ended before MPY-21 was fixed
+# Its DAG cases of _input_size_cases() never ended before MPY-21 was fixed; all its cases take about 2 minutes under
+# MicroPython's unix port
+@pytest.mark.timeout(500)
 @pytest.mark.parametrize("interpreter", INTERPRETERS)
 def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(interpreter, port, trustee_keys,
                                                                                tmp_path):

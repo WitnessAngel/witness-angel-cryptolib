@@ -8,7 +8,7 @@
 ## 2. Implementation
 
 - [x] 2.1 D1: add `isReadOnlyRegularFile(Path)`, use it in `renameOver()` and before the deletion of a leftover temporary file in `FlightboxFileCliOutput`, refusing with `Error: cannot replace <flightbox file>~ (read-only file)`. Verified by 1.1 and 1.2 on Windows.
-- [ ] 2.2 D2: refuse a colon in the last component in `HostTools.buildCryptainerPath()` and `buildFlightboxFilePath()` on Windows. Verified by 1.1 and 1.2.
+- [x] 2.2 D2: refuse a colon in the last component in `HostTools.buildCryptainerPath()` and `buildFlightboxFilePath()` on Windows. Verified by 1.1 and 1.2.
 - [ ] 2.3 D3: compare the chunk size with `Long.compareUnsigned` in `FlightboxTestDriver.encryptChunks()`. Verified by 1.2.
 
 ## 3. Documentation

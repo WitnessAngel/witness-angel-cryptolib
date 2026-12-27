@@ -113,7 +113,7 @@ final class HostTools {
      * The path of the cryptainer file of an output basename (encryptor specification, section 9, and section 3.3 of
      * the command-line specification): a trailing {@code .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or {@code
      * .flightbox}, in any ASCII letter case, is replaced by the suffix of the format. Null when nothing is left to name
-     * the file.
+     * the file, or on Windows when its file name holds a colon.
      */
     static @Nullable String buildCryptainerPath(String basename, DocumentFormat format) {
         String stem = buildStem(basename);
@@ -122,7 +122,7 @@ final class HostTools {
 
     /**
      * The path of the flightbox file of an output basename: its suffix replaced as by {@link #buildCryptainerPath}, by
-     * {@code .flightbox}. Null when nothing is left to name the file.
+     * {@code .flightbox}. Null when nothing is left to name the file, or on Windows when its file name holds a colon.
      */
     static @Nullable String buildFlightboxFilePath(String basename) {
         String stem = buildStem(basename);
@@ -134,6 +134,12 @@ final class HostTools {
         return flightboxFilePath + CryptainerEncryptor.TEMPORARY_FILE_SUFFIX;
     }
 
+    /**
+     * An output basename without its typed suffix (section 3.3 of the command-line specification); null when nothing is
+     * left to name a file, and on Windows when the file name (what follows the last {@code /} or {@code \}) holds
+     * {@code :}, which would name an NTFS alternate data stream ({@code name:stream}) or a path relative to the
+     * current directory of a drive ({@code C:clip}).
+     */
     private static @Nullable String buildStem(String basename) {
         String stem = basename;
         for (String typedSuffix : TYPED_SUFFIXES) {
@@ -145,6 +151,10 @@ final class HostTools {
         }
         if (stem.isEmpty() || stem.endsWith("/") || stem.endsWith("\\")) {
             return null;
+        }
+        if (File.separatorChar == '\\'
+                && stem.indexOf(':', Math.max(stem.lastIndexOf('/'), stem.lastIndexOf('\\')) + 1) >= 0) {
+            return null; // A colon in the directory part is left to the system
         }
         return stem;
     }

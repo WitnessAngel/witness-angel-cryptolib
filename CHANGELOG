@@ -677,6 +677,17 @@ Development
   Extended JSON keywords that are refused as single keys of metadata maps, other keys starting with `$` being
   accepted, and `dependency_allowlist.txt` says that `golang.org/x/text` is also used by the file helpers of package
   `flightbox` (GO-5)
+* The Java host tools (`ports/bindings/java/flightbox-host-tools/`) catch up with the C, Rust and Go tools on three
+  points (JV-1, OpenSpec change `fix-java-host-tools-windows-names-and-chunk-size`): on Windows,
+  `wa_flightbox_encrypt_file_cli --force --format flightbox` refuses a read-only leftover `<flightbox file>~` with
+  `Error: cannot replace <path>~ (read-only file)` and keeps it, instead of failing with a generic
+  `WA_STATUS_SINK_WRITE_FAILURE` line when `Files.delete` failed on it; on Windows, an output basename whose file name
+  holds a colon (`-o ab:c`, the drive-relative `-o C:clip`, or such an input file name) is refused with
+  `Error: invalid output basename` before the input is read, instead of `Error: cannot create <path>` for `ab:c` and
+  outputs written into the current directory of drive `C:` for `C:clip`; and `wa_flightbox_test_driver` compares
+  `--chunk-size` with the payload length as an unsigned value, so that 2^63 to 2^64 - 1 give one chunk, where 2^64 - 1
+  threw, 2^63 looped forever on empty chunks and 2^63 + 5 gave 5-byte chunks; the interoperability suite now runs
+  its colon and read-only leftover cases for the Java tools too
 
 
 

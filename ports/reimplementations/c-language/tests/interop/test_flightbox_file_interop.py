@@ -457,7 +457,7 @@ def test_forced_flightbox_run_keeps_a_read_only_leftover_temporary_file(c_build,
     """With --force, a leftover temporary file with the read-only attribute (an unfinished recording someone
     protected) is refused before it is deleted, and kept (section 3.6, "Flightbox files")."""
     _skip_unless_cbor(c_build)
-    if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust"):
+    if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust", "java"):
         pytest.skip("The %s CLI does not check the read-only attribute (section 7)" % c_build.name)
     _prepare(tmp_path)
     flightbox_name = "out" + FLIGHTBOX_SUFFIX

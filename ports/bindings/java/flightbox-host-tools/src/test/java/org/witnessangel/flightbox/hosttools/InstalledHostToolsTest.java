@@ -258,6 +258,56 @@ public class InstalledHostToolsTest {
         return both;
     }
 
+    /**
+     * A run of a tool given nothing on its standard input, killed with its children (the JVM started by the {@code
+     * .bat} script) when it lasts more than {@code seconds}: a failure, not a hanging test.
+     */
+    private Run runWithTimeout(long seconds, String tool, File workingDirectory, String... arguments)
+            throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add(new File(binDirectory, IS_WINDOWS ? tool + ".bat" : tool).getAbsolutePath());
+        command.addAll(Arrays.asList(arguments));
+        ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory);
+        builder.environment().put("JAVA_HOME", javaHome);
+        builder.environment().remove("JAVA_OPTS");
+        File stdoutFile = temporaryFolder.newFile();
+        File stderrFile = temporaryFolder.newFile();
+        builder.redirectOutput(stdoutFile);
+        builder.redirectError(stderrFile);
+        Process process = builder.start();
+        process.getOutputStream().close();
+        if (!process.waitFor(seconds, TimeUnit.SECONDS)) {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            process.waitFor();
+            throw new AssertionError(tool + " " + String.join(" ", arguments) + ": still running after " + seconds + " s");
+        }
+        return new Run(process.exitValue(), Files.readAllBytes(stdoutFile.toPath()), Files.readAllBytes(stderrFile.toPath()));
+    }
+
+    /**
+     * {@code --chunk-size} is an unsigned 64-bit value, any value at least the payload length giving a single chunk,
+     * as {@code 0} does: from 2^63 to 2^64 - 1 too, which a signed comparison took for negative values.
+     */
+    @Test
+    public void theDriverTakesChunkSizesOf2To63AndMoreAsASingleChunk() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        writeDriverInputs(directory);
+        List<byte[]> outputs = new ArrayList<>();
+        for (String chunkSize : new String[] {"0", "9223372036854775808", "9223372036854775813", "18446744073709551615"}) {
+            Run encrypted = runWithTimeout(
+                    120, "wa_flightbox_test_driver", directory, "encrypt-cryptainer", "--profile", "profile.cbor",
+                    "--input", "payload.bin", "--output-cryptainer", chunkSize + ".crypt.cbor", "--output-payload",
+                    chunkSize + ".crypt.cbor.payload", "--format", "cbor", "--chunk-size", chunkSize, "--seed", "3");
+            assertEquals(chunkSize, OFFLOADED_RANDOM_CALL_COUNT, randomCallCountOfSuccess(encrypted));
+            outputs.add(Files.readAllBytes(directory.toPath().resolve(chunkSize + ".crypt.cbor")));
+            outputs.add(Files.readAllBytes(directory.toPath().resolve(chunkSize + ".crypt.cbor.payload")));
+        }
+        for (int index = 2; index < outputs.size(); index++) {
+            assertArrayEquals(String.valueOf(index), outputs.get(index % 2), outputs.get(index));
+        }
+    }
+
     @Test
     public void theCliWritesOffloadedCryptainersAndReplacesThemOnlyWhenForced() throws Exception {
         File directory = temporaryFolder.newFolder();
@@ -347,6 +397,59 @@ public class InstalledHostToolsTest {
                     permissions,
                     PosixFilePermissions.toString(Files.getPosixFilePermissions(finalFile, LinkOption.NOFOLLOW_LINKS)));
             assertEquals(Arrays.asList("out.flightbox", "profile.cbor"), listFiles(directory));
+        }
+    }
+
+    /**
+     * With {@code --format flightbox --force}, a leftover temporary file with the read-only attribute (an unfinished
+     * recording someone protected) is refused before anything is written, and kept (section 3.6 of the CLI
+     * specification, "Flightbox files"). Windows only.
+     */
+    @Test
+    public void theCliKeepsAReadOnlyLeftoverTemporaryFile() throws Exception {
+        Assume.assumeTrue(IS_WINDOWS);
+        File directory = temporaryFolder.newFolder();
+        Files.write(directory.toPath().resolve("profile.cbor"), validProfile);
+        Files.write(directory.toPath().resolve("input.bin"), "recording ".getBytes(StandardCharsets.UTF_8));
+        Path leftover = directory.toPath().resolve("out.flightbox~");
+        Files.write(leftover, "unfinished recording".getBytes(StandardCharsets.UTF_8));
+        Files.setAttribute(leftover, "dos:readonly", true);
+        Run run;
+        try {
+            run = run("wa_flightbox_encrypt_file_cli", directory, "input.bin", "-p", "profile.cbor", "--format",
+                    "flightbox", "-o", "out", "--force");
+        } finally {
+            Files.setAttribute(leftover, "dos:readonly", false);
+        }
+        assertEquals(run.toString(), 1, run.exitCode);
+        assertEquals(run.toString(), "Error: cannot replace out.flightbox~ (read-only file)\n",
+                run.stderr.replace("\r\n", "\n"));
+        assertEquals(run.toString(), "", run.stdout);
+        assertEquals("unfinished recording", new String(Files.readAllBytes(leftover), StandardCharsets.UTF_8));
+        assertEquals(Arrays.asList("input.bin", "out.flightbox~", "profile.cbor"), listFiles(directory));
+    }
+
+    /**
+     * On Windows, an output basename whose file name holds a colon, an NTFS alternate data stream ({@code ab:c}) or a
+     * path relative to the current directory of a drive ({@code C:clip}), is refused before anything is read or
+     * created (section 3.3, step 3, of the CLI specification).
+     */
+    @Test
+    public void theCliRefusesColonsInTheFileNameOfTheOutputBasename() throws Exception {
+        Assume.assumeTrue(IS_WINDOWS);
+        File directory = temporaryFolder.newFolder();
+        Files.write(directory.toPath().resolve("profile.cbor"), validProfile);
+        Files.write(directory.toPath().resolve("input.bin"), "recording ".getBytes(StandardCharsets.UTF_8));
+        String driveRelative = directory.toPath().toAbsolutePath().getRoot().toString().substring(0, 2) + "clip";
+        for (String basename : new String[] {"ab:c", "ab:c.crypt", driveRelative}) {
+            for (String format : new String[] {"json", "cbor", "flightbox"}) {
+                Run run = run("wa_flightbox_encrypt_file_cli", directory, "input.bin", "-p", "profile.cbor",
+                        "--format", format, "-o", basename);
+                assertEquals(basename + " " + run, 1, run.exitCode);
+                assertEquals(basename + " " + run, "Error: invalid output basename\n", run.stderr.replace("\r\n", "\n"));
+                assertEquals(basename + " " + run, "", run.stdout);
+                assertEquals(Arrays.asList("input.bin", "profile.cbor"), listFiles(directory));
+            }
         }
     }
 

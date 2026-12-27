@@ -5,6 +5,7 @@
 package org.witnessangel.flightbox.hosttools;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 import java.io.File;
@@ -90,6 +91,40 @@ public class HostToolsTest {
             assertNull(basename, HostTools.buildFlightboxFilePath(basename));
         }
         assertEquals("clip.flightbox~", HostTools.buildTemporaryFilePath("clip.flightbox"));
+    }
+
+    /**
+     * On Windows, a colon in the file name of an output basename would name an NTFS alternate data stream ({@code
+     * ab:c}) or a path relative to the current directory of a drive ({@code C:clip}): both are refused (section 3.3,
+     * step 3, of the CLI specification), a colon in the directory part being left to the system. Elsewhere a colon is
+     * part of the name.
+     */
+    @Test
+    public void colonsInTheFileNameAreRefusedOnWindowsOnly() {
+        boolean isWindows = File.separatorChar == '\\';
+        for (String basename : new String[] {"ab:c", "dir\\ab:c", "dir/ab:c", "C:clip", "C:clip.crypt", "ab:c.FLIGHTBOX"}) {
+            for (DocumentFormat format : DocumentFormat.values()) {
+                String cryptainerPath = HostTools.buildCryptainerPath(basename, format);
+                if (isWindows) {
+                    assertNull(basename, cryptainerPath);
+                } else {
+                    assertNotNull(basename, cryptainerPath);
+                }
+            }
+            String flightboxFilePath = HostTools.buildFlightboxFilePath(basename);
+            if (isWindows) {
+                assertNull(basename, flightboxFilePath);
+            } else {
+                assertNotNull(basename, flightboxFilePath);
+            }
+        }
+        if (!isWindows) {
+            assertEquals("ab:c.crypt.cbor", HostTools.buildCryptainerPath("ab:c.crypt", DocumentFormat.CBOR));
+            assertEquals("ab:c.flightbox", HostTools.buildFlightboxFilePath("ab:c"));
+        }
+        assertEquals("C:\\dir\\clip.flightbox", HostTools.buildFlightboxFilePath("C:\\dir\\clip"));
+        assertEquals("C:/dir/clip.crypt.cbor", HostTools.buildCryptainerPath("C:/dir/clip.Crypt", DocumentFormat.CBOR));
+        assertEquals("d:ir/clip.flightbox", HostTools.buildFlightboxFilePath("d:ir/clip"));
     }
 
     @Test

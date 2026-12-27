@@ -575,7 +575,7 @@ def test_write_only_output_directory(c_build, document_format, tmp_path, is_forc
 
 
 def _skip_unless_windows_basename_check(c_build, is_flightbox, document_format):
-    if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust"):
+    if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust", "java"):
         pytest.skip("The %s CLI does not check the colons of output basenames (section 7)" % c_build.name)
     if is_flightbox and document_format != "cbor":
         pytest.skip("The flightbox format is run once per build, with its cbor cases")

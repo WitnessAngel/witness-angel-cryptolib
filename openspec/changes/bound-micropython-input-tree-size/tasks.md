@@ -22,5 +22,9 @@
 
 ## 4. Verification
 
-- [ ] 4.1 Run `tox -e micropython_flightbox` on Windows, and in WSL with `WA_MICROPYTHON` set to the 1.22.2 unix port and `WA_REQUIRE_MICROPYTHON=1`. Verified by the new cases passing under both interpreters, the only failure allowed being the known local CRLF one of `test_micropython_vendored_copies_are_verbatim`.
-- [ ] 4.2 Run `openspec validate bound-micropython-input-tree-size --strict`. Verified by it passing.
+- [x] 4.1 Run `tox -e micropython_flightbox` on Windows, and in WSL with `WA_MICROPYTHON` set to the 1.22.2 unix port and `WA_REQUIRE_MICROPYTHON=1`. Verified by the new cases passing under both interpreters, the only failure allowed being the known local CRLF one of `test_micropython_vendored_copies_are_verbatim`.
+  Note (2026-12-27): on Windows, 142 passed and 4 skipped (the MicroPython variants, no MicroPython on Windows); in WSL
+  with the MicroPython 1.22.2 unix port and `WA_REQUIRE_MICROPYTHON=1`, 145 passed and 1 failed: `test_micropython_vendoring_patches_are_applied`,
+  whose `git apply` fails since WSL's git can't read a worktree whose `.git` file holds a Windows path, foreign to this change.
+  The CRLF failure of `test_micropython_vendored_copies_are_verbatim` did not occur in this worktree.
+- [x] 4.2 Run `openspec validate bound-micropython-input-tree-size --strict`. Verified by it passing.

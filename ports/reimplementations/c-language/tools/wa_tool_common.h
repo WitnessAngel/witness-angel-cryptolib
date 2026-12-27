@@ -47,10 +47,12 @@ int wa_tool_files_are_same(const char *path_a, const char *path_b);
 /* Open for binary writing: exclusive creation (failing if the file exists), or truncation with `force` */
 FILE *wa_tool_open_output_file(const char *path, int force);
 
-/* Exclusive creation of a new file next to `final_path`, named "<final_path>.tmp-NNN"; its malloc()'d name goes
- * to `*temporary_path_out`. On POSIX systems it has the permission bits of `final_path`, when that is an existing
- * regular file, which it is meant to replace. NULL on failure. */
-FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out);
+/* Exclusive creation of a new file next to `final_path`, named "<final_path>.tmp-NNN" with the first number whose
+ * name is free (an existing entry of any kind, a symbolic link to nothing included, being skipped and left as it
+ * is); its malloc()'d name goes to `*temporary_path_out`. On POSIX systems it has the permissions 0644 narrowed by
+ * the umask, or with `is_forced`, exactly the permission bits of `final_path` when that is an existing regular file,
+ * which it is meant to replace (a symbolic link is not followed). NULL on failure. */
+FILE *wa_tool_open_temporary_output_file(const char *final_path, int is_forced, char **temporary_path_out);
 
 /* Exclusive creation of the temporary file of a flightbox file, `temporary_path` (the flightbox file `final_path`
  * followed by WA_TEMPORARY_FILE_SUFFIX). With `force`, a leftover file at `temporary_path` is deleted first (a
@@ -83,7 +85,9 @@ int wa_tool_remove_file(const char *path);
 int wa_tool_sync_file(FILE *file);
 
 /* Make the creations, renamings and deletions done in the directory of `path` durable (POSIX systems; nothing to
- * do on Windows, where renamings are written through); 0 or -1 */
+ * do on Windows, where renamings are written through); 0 or -1. A directory which cannot be opened for lack of
+ * permission (EACCES, EPERM, such as a 0300 drop box), or whose file system cannot synchronize directories (EINVAL),
+ * has nothing to synchronize: 0. */
 int wa_tool_sync_directory_of_file(const char *path);
 
 /* A sink writing to an open FILE (context: the FILE) */

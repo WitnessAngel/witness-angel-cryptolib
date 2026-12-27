@@ -17,20 +17,29 @@ command-line specification), for the builds having WA-CBOR:
 4. each file cut at every item boundary before its tail, saved as `<name>.flightbox~`, reads as STARTED, with no
    finding and a prefix of the ciphertext;
 5. `wa_flightbox_encrypt_file_cli --format flightbox`: output names, a leftover temporary file refused without
-   `--force` and replaced with it, an existing flightbox file refused without `--force`, replaced with it and kept by
-   a failed run, no temporary file left by a failure, `--bundle` without effect, and the refusal of builds without
-   WA-CBOR.
+   `--force` and replaced with it (unless read-only, on Windows), an existing flightbox file refused without
+   `--force`, replaced with it and kept by a failed run, no temporary file left by a failure, only the temporary file
+   left by an interrupted run, a directory that cannot be read, `--bundle` without effect, and the refusal of builds
+   without WA-CBOR.
 
 The commit points of the writers cannot be seen from outside their process: each port checks them in its own tests.
 """
 
 import os
+import stat
 from collections import namedtuple
 
 import pytest
 
-from c_flightbox_interop_support import get_c_builds
-from test_c_flightbox_cli_files import INPUT_FILENAME, PROFILE_FILENAME, _list_files, _prepare
+from c_flightbox_interop_support import get_c_builds, stop_process
+from test_c_flightbox_cli_files import (
+    INPUT_FILENAME,
+    PROFILE_FILENAME,
+    _list_files,
+    _prepare,
+    _skip_unless_drop_box_handling,
+    _wait_for_any_path,
+)
 from test_c_flightbox_cryptainer_interop import (
     METADATA_SAMPLES,
     PROFILE_NAMES,
@@ -405,6 +414,108 @@ def test_flightbox_failure_leaves_no_temporary_file(c_build, tmp_path):
     assert process.returncode == 1 and "cannot read the input file" in stderr, stderr
     assert flightbox_path.read_bytes() == old_bytes
     assert _list_files(tmp_path) == files_before
+
+
+def test_interrupted_flightbox_file_leaves_only_the_temporary_file(c_build, tmp_path):
+    """A run killed while it encrypts (waiting for more of its input on stdin) leaves the temporary file, an unfinished
+    recording, and no flightbox file."""
+    _skip_unless_cbor(c_build)
+    work_dir, log_dir = tmp_path / "work", tmp_path / "logs"
+    work_dir.mkdir()
+    log_dir.mkdir()
+    _prepare(work_dir)
+    flightbox_name = "out" + FLIGHTBOX_SUFFIX
+    temporary_path = work_dir / (flightbox_name + TEMPORARY_SUFFIX)
+    files_before = _list_files(work_dir)
+    process = c_build.start_cli(
+        "-",
+        "-p",
+        PROFILE_FILENAME,
+        "--format",
+        "flightbox",
+        "-o",
+        "out",
+        "--chunk-size",
+        "4096",
+        cwd=work_dir,
+        stdout_path=log_dir / "stdout.txt",
+        stderr_path=log_dir / "stderr.txt",
+    )
+    try:
+        process.stdin.write(b"first chunk of a recording " * 400)
+        process.stdin.flush()
+        is_started = _wait_for_any_path(process, [temporary_path])
+    finally:
+        stop_process(process)
+    assert is_started, (log_dir / "stderr.txt").read_bytes()
+    assert not os.path.lexists(work_dir / flightbox_name)
+    assert _list_files(work_dir) == sorted(files_before + [temporary_path.name])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="The read-only attribute is a Windows one")
+def test_forced_flightbox_run_keeps_a_read_only_leftover_temporary_file(c_build, tmp_path):
+    """With --force, a leftover temporary file with the read-only attribute (an unfinished recording someone
+    protected) is refused before it is deleted, and kept (section 3.6, "Flightbox files")."""
+    _skip_unless_cbor(c_build)
+    if c_build.target_architecture != "native" or c_build.implementation not in ("c", "go", "rust"):
+        pytest.skip("The %s CLI does not check the read-only attribute (section 7)" % c_build.name)
+    if c_build.implementation in ("rust", "go"):
+        pytest.skip("The %s CLI: not implemented yet" % c_build.implementation)
+    _prepare(tmp_path)
+    flightbox_name = "out" + FLIGHTBOX_SUFFIX
+    temporary_path = tmp_path / (flightbox_name + TEMPORARY_SUFFIX)
+    temporary_path.write_bytes(b"unfinished recording")
+    os.chmod(temporary_path, stat.S_IREAD)
+    files_before = _list_files(tmp_path)
+    try:
+        process = _encrypt_flightbox(c_build, tmp_path, "-o", "out", "--force")
+    finally:
+        os.chmod(temporary_path, stat.S_IREAD | stat.S_IWRITE)
+    stderr = process.stderr.decode(errors="replace").replace("\r\n", "\n")  # The C tool's stderr is in text mode
+    assert process.returncode == 1, stderr
+    assert stderr == "Error: cannot replace %s (read-only file)\n" % temporary_path.name, stderr
+    assert not process.stdout
+    assert temporary_path.read_bytes() == b"unfinished recording"
+    assert _list_files(tmp_path) == files_before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
+@pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
+def test_flightbox_file_in_a_write_only_directory(c_build, tmp_path, is_forced):
+    """A flightbox file in a directory that can be written but not read (0300, a drop box) is created, the directory
+    having nothing to flush since it cannot be opened (section 3.6, step 7); it decrypts once the directory can be
+    read."""
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
+
+    if os.geteuid() == 0:
+        pytest.skip("root can read any directory")
+    _skip_unless_cbor(c_build)
+    _skip_unless_drop_box_handling(c_build)
+    payload = _generate_payload(20011)
+    (tmp_path / PROFILE_FILENAME).write_bytes(get_profile(BUILD_PROFILE_NAME)[3])
+    (tmp_path / INPUT_FILENAME).write_bytes(payload)
+    box_dir = tmp_path / "box"
+    box_dir.mkdir()
+    extra_arguments = ()
+    if is_forced:
+        assert _encrypt_flightbox(c_build, tmp_path, "-o", "box/out").returncode == 0
+        payload = _generate_payload(30011)
+        (tmp_path / INPUT_FILENAME).write_bytes(payload)
+        extra_arguments = ("--force",)
+    os.chmod(box_dir, 0o300)
+    try:
+        process = _encrypt_flightbox(c_build, tmp_path, "-o", "box/out", *extra_arguments)
+    finally:
+        os.chmod(box_dir, 0o700)
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode().splitlines() == ["box/out" + FLIGHTBOX_SUFFIX]
+    assert _list_files(box_dir) == ["out" + FLIGHTBOX_SUFFIX]
+    flightbox_path = box_dir / ("out" + FLIGHTBOX_SUFFIX)
+    _check_flightbox_file(flightbox_path)
+    cryptainer = load_cryptainer_from_filesystem(flightbox_path)
+    decrypted_payload, error_types = decrypt_with_wacryptolib(cryptainer, BUILD_PROFILE_NAME, tmp_path / "keys")
+    assert decrypted_payload == payload, error_types
+    assert not error_types
 
 
 def test_flightbox_file_of_the_cli_decrypts(c_build, tmp_path):

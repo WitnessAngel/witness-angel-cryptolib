@@ -263,8 +263,10 @@ int wa_tool_files_are_same(const char *path_a, const char *path_b)
  * them) */
 static FILE *wa_tool_open_output_file_with_permissions(const char *path, int force, unsigned int permissions);
 
-/* Exclusive creation of a new file next to `path`, named "<path>.<3-letter kind>-NNN"; its malloc()'d name goes to
- * `*sibling_path_out`. NULL on failure. */
+/* Exclusive creation of a new file next to `path`, named "<path>.<3-letter kind>-NNN", the first number whose
+ * creation does not fail because the name exists, whatever it names (a symbolic link to nothing included, which is
+ * left as it is); its malloc()'d name goes to `*sibling_path_out`. NULL on failure, any other error of the creation
+ * stopping the search (a directory which is not writable). */
 static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, unsigned int permissions,
                                            char **sibling_path_out)
 {
@@ -278,12 +280,13 @@ static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, u
     for (attempt = 0; attempt < 1000u; ++attempt) {
         FILE *file;
         (void)snprintf(sibling_path, sibling_path_size, "%s.%.3s-%03u", path, kind, attempt);
+        errno = 0;
         file = wa_tool_open_output_file_with_permissions(sibling_path, 0, permissions);
         if (file != NULL) {
             *sibling_path_out = sibling_path;
             return file;
         }
-        if (!wa_tool_file_exists(sibling_path)) {
+        if (errno != EEXIST) {
             break; /* Not a name clash: the directory is not writable */
         }
     }
@@ -318,13 +321,15 @@ static FILE *wa_tool_apply_permissions_of_replaced_file(FILE *file, const char *
 }
 #endif
 
-FILE *wa_tool_open_temporary_output_file(const char *final_path, char **temporary_path_out)
+FILE *wa_tool_open_temporary_output_file(const char *final_path, int is_forced, char **temporary_path_out)
 {
 #if defined(_WIN32)
+    (void)is_forced;
     return wa_tool_open_new_sibling_file(final_path, "tmp", WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS, temporary_path_out);
 #else
     unsigned int permissions = WA_TOOL_DEFAULT_OUTPUT_PERMISSIONS;
-    int is_replacing = wa_tool_get_permissions_of_replaced_file(final_path, &permissions);
+    /* Without --force, nothing is replaced: a file appearing at `final_path` is refused by the renaming */
+    int is_replacing = is_forced && wa_tool_get_permissions_of_replaced_file(final_path, &permissions);
     FILE *file = wa_tool_open_new_sibling_file(final_path, "tmp", permissions, temporary_path_out);
     if (file != NULL && is_replacing) {
         file = wa_tool_apply_permissions_of_replaced_file(file, *temporary_path_out, permissions);
@@ -499,6 +504,7 @@ int wa_tool_sync_directory_of_file(const char *path)
     size_t length = separator == NULL || separator == path ? 1u : (size_t)(separator - path);
     char *directory_path = (char *)malloc(length + 1u);
     int file_descriptor;
+    int open_error;
     int result;
     if (directory_path == NULL) {
         return -1;
@@ -506,9 +512,12 @@ int wa_tool_sync_directory_of_file(const char *path)
     memcpy(directory_path, separator == NULL ? "." : path, length);
     directory_path[length] = '\0';
     file_descriptor = open(directory_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    open_error = errno;
     free(directory_path);
     if (file_descriptor < 0) {
-        return -1;
+        /* EACCES, EPERM: a directory which cannot be read (a 0300 drop box), so cannot be synchronized by this
+         * process either, having nothing to synchronize like EINVAL below */
+        return open_error == EACCES || open_error == EPERM ? 0 : -1;
     }
     /* EINVAL: a file system whose directories cannot be synchronized, having nothing to synchronize */
     result = fsync(file_descriptor) == 0 || errno == EINVAL ? 0 : -1;
@@ -529,10 +538,32 @@ static FILE *wa_tool_open_output_file_with_permissions(const char *path, int for
     int file_descriptor = -1;
     FILE *file;
     (void)permissions;
-    if (wide_path != NULL) {
-        file_descriptor = _wopen(wide_path, _O_WRONLY | _O_CREAT | _O_BINARY | (force ? _O_TRUNC : _O_EXCL),
-                                 _S_IREAD | _S_IWRITE);
+    if (wide_path != NULL && force) {
+        int open_error;
+        file_descriptor = _wopen(wide_path, _O_WRONLY | _O_CREAT | _O_BINARY | _O_TRUNC, _S_IREAD | _S_IWRITE);
+        open_error = errno;
         free(wide_path);
+        errno = open_error;
+    } else if (wide_path != NULL) {
+        /* An exclusive creation must not follow a symbolic link to nothing, which _wopen(_O_EXCL) does on Windows,
+         * creating the target of the link: with FILE_FLAG_OPEN_REPARSE_POINT, a link at `path` is an existing name,
+         * as with O_EXCL on POSIX systems. The sharing modes are those of _wopen(). */
+        HANDLE handle = CreateFileW(wide_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
+                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        free(wide_path);
+        if (handle != INVALID_HANDLE_VALUE) {
+            file_descriptor = _open_osfhandle((intptr_t)handle, _O_WRONLY | _O_BINARY);
+            if (file_descriptor < 0) {
+                (void)CloseHandle(handle);
+                errno = ENOMEM;
+            }
+        } else {
+            /* EEXIST for an existing name, which wa_tool_open_new_sibling_file() reads */
+            errno = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ? EEXIST
+                    : error == ERROR_ACCESS_DENIED                               ? EACCES
+                                                                                 : ENOENT;
+        }
     }
     if (file_descriptor < 0) {
         return NULL;

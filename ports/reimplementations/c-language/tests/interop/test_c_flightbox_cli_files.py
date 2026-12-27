@@ -10,18 +10,22 @@ the spelling of their path), files of any name are reachable, output names are i
 once, and chunk sizes are strict decimal numbers.
 
 Encryption failures after the outputs are created are provoked with a directory as input file, which opens but
-cannot be read on POSIX systems.
+cannot be read on POSIX systems. Outputs are written to temporary files, renamed at the end, with or without --force:
+an interrupted run (killed while it waits for its input on stdin) leaves no partial output, and an output appearing
+during a run is kept.
 """
 
 import importlib.util
 import os
+import re
 import stat
 import sys
+import time
 import unicodedata
 
 import pytest
 
-from c_flightbox_interop_support import C_UNIT_TESTS_DIR
+from c_flightbox_interop_support import C_UNIT_TESTS_DIR, TOOL_TIMEOUT, stop_process
 
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
 PROFILE_FILENAME = "profile.cbor"
@@ -102,6 +106,61 @@ def _skip_unless_c_file_handling(c_build, subject):
         pytest.skip("WASI has no permission bits, nor read-only attribute (section 5 of the CLI specification)")
     if c_build.implementation not in ("c", "go", "rust"):
         pytest.skip("The %s CLI differs from the C CLI on %s" % (c_build.implementation, subject))
+
+
+def _skip_unless_temporary_outputs(c_build):
+    """Skip the test unless the CLI of this build writes the outputs of the cryptainer formats to temporary files
+    without --force too (section 3.6 of the CLI specification)."""
+    if c_build.implementation in ("java", "swift"):
+        pytest.skip(
+            "The %s CLI writes the cryptainer formats at their final paths without --force (section 7 of the CLI "
+            "specification)" % c_build.implementation
+        )
+    if c_build.implementation in ("rust", "go"):
+        pytest.skip("The %s CLI: not implemented yet" % c_build.implementation)
+
+
+def _start_encryption(c_build, document_format, work_dir, log_dir, *extra_arguments):
+    """Start an encryption of stdin, which waits for its input: (process, path of its stdout, path of its stderr)."""
+    stdout_path, stderr_path = log_dir / "stdout.txt", log_dir / "stderr.txt"
+    process = c_build.start_cli(
+        "-",
+        "-p",
+        PROFILE_FILENAME,
+        "--format",
+        document_format,
+        "-o",
+        "out",
+        *extra_arguments,
+        cwd=work_dir,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+    )
+    return process, stdout_path, stderr_path
+
+
+def _wait_for_any_path(process, paths, timeout=60):
+    """Wait until one of the paths exists (a dangling link included), or the process ends; whether a path exists."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(os.path.lexists(path) for path in paths):
+            return True
+        if process.poll() is not None:
+            break
+        time.sleep(0.02)
+    return any(os.path.lexists(path) for path in paths)
+
+
+def _skip_unless_drop_box_handling(c_build):
+    """Skip the test unless the CLI of this build sees a directory that cannot be opened as having nothing to flush
+    (section 3.6, step 7)."""
+    if c_build.implementation in ("java", "swift"):
+        pytest.skip(
+            "The %s CLI fails to synchronize a directory that cannot be opened (section 7 of the CLI specification)"
+            % c_build.implementation
+        )
+    if c_build.implementation in ("rust", "go"):
+        pytest.skip("The %s CLI: not implemented yet" % c_build.implementation)
 
 
 def _encrypt(c_build, document_format, work_dir, *extra_arguments, input_name=INPUT_FILENAME):
@@ -199,26 +258,33 @@ def test_forced_run_unable_to_replace_cryptainer_restores_payload(c_build, docum
     assert _list_files(tmp_path) == sorted(set(files_before) - {payload_name})
 
 
-def test_forced_run_without_free_temporary_name_tells_leftovers_can_be_deleted(c_build, document_format, tmp_path):
+@pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
+def test_run_without_free_temporary_name_tells_leftovers_can_be_deleted(c_build, document_format, tmp_path, is_forced):
     """The 1000 temporary names of an output are taken (by interrupted runs): the existing outputs are kept, and the
-    error tells that the leftover files can be deleted."""
-    cryptainer_name, payload_name, old_cryptainer, old_payload, _files = _prepare_previous_outputs(
-        c_build, document_format, tmp_path
-    )
+    error tells that the leftover files can be deleted, with or without --force."""
+    if is_forced:
+        cryptainer_name, payload_name, old_cryptainer, old_payload, _files = _prepare_previous_outputs(
+            c_build, document_format, tmp_path
+        )
+    else:
+        _skip_unless_temporary_outputs(c_build)
+        _prepare(tmp_path)
+        cryptainer_name, payload_name = _get_output_names("out", document_format)
     for output_name in (cryptainer_name, payload_name):
         for number in range(1000):
             (tmp_path / ("%s.tmp-%03d" % (output_name, number))).write_bytes(b"")
     files_before = _list_files(tmp_path)
 
-    process = _encrypt(c_build, document_format, tmp_path, "--force")
+    process = _encrypt(c_build, document_format, tmp_path, *(("--force",) if is_forced else ()))
     stderr = process.stderr.decode(errors="replace")
     assert process.returncode == 1, stderr
     (output_name,) = [name for name in (cryptainer_name, payload_name) if "cannot create %s " % name in stderr]
     assert "Error: cannot create %s (temporary file)" % output_name in stderr, stderr
     if c_build.implementation in ("c", "rust", "go"):  # Java and Swift do not print the hint
         assert "  the %s.tmp-NNN files left by interrupted runs can be deleted" % output_name in stderr, stderr
-    assert (tmp_path / cryptainer_name).read_bytes() == old_cryptainer
-    assert (tmp_path / payload_name).read_bytes() == old_payload
+    if is_forced:
+        assert (tmp_path / cryptainer_name).read_bytes() == old_cryptainer
+        assert (tmp_path / payload_name).read_bytes() == old_payload
     assert _list_files(tmp_path) == files_before
 
 
@@ -331,6 +397,187 @@ def test_new_outputs_have_default_permissions(c_build, document_format, tmp_path
         os.umask(previous_umask)
     assert stat.S_IMODE(os.stat(tmp_path / payload_name).st_mode) == 0o644
     assert stat.S_IMODE(os.stat(tmp_path / cryptainer_name).st_mode) == 0o644
+
+
+@pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
+def test_interrupted_run_leaves_no_partial_output(c_build, document_format, tmp_path, is_forced):
+    """A run killed while it encrypts (here, waiting for more of its input on stdin) leaves the final paths absent, or
+    as they were with --force: only `.tmp-NNN` files are new (section 3.4, "Interrupted runs")."""
+    _skip_unless_temporary_outputs(c_build)
+    work_dir, log_dir = tmp_path / "work", tmp_path / "logs"
+    work_dir.mkdir()
+    log_dir.mkdir()
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    previous_outputs = {}
+    if is_forced:
+        _prepare_previous_outputs(c_build, document_format, work_dir)
+        previous_outputs = {name: (work_dir / name).read_bytes() for name in (cryptainer_name, payload_name)}
+    else:
+        _prepare(work_dir)
+    files_before = _list_files(work_dir)
+
+    process, _stdout_path, stderr_path = _start_encryption(
+        c_build, document_format, work_dir, log_dir, "--chunk-size", "4096", *(("--force",) if is_forced else ())
+    )
+    try:
+        process.stdin.write(b"first chunk of a recording " * 400)
+        process.stdin.flush()
+        # The temporary payload file, or (by a tool writing at the final paths) the payload file itself
+        watched_paths = [work_dir / (payload_name + ".tmp-000")]
+        if not is_forced:
+            watched_paths.append(work_dir / payload_name)
+        is_started = _wait_for_any_path(process, watched_paths)
+    finally:
+        stop_process(process)
+    assert is_started, stderr_path.read_bytes()
+
+    for name in (cryptainer_name, payload_name):
+        if is_forced:
+            assert (work_dir / name).read_bytes() == previous_outputs[name], name
+        else:
+            assert not os.path.lexists(work_dir / name), name
+    new_names = sorted(set(_list_files(work_dir)) - set(files_before))
+    assert new_names, "no temporary file"
+    for name in new_names:
+        assert re.fullmatch(r"(%s|%s)\.tmp-[0-9]{3}" % (re.escape(cryptainer_name), re.escape(payload_name)), name), (
+            new_names
+        )
+
+
+def test_output_appearing_during_the_run_is_kept(c_build, document_format, tmp_path):
+    """Without --force, a cryptainer file created by another process during the run is kept: the final rename refuses
+    to replace it, and the run leaves no other new file (section 3.5)."""
+    _skip_unless_temporary_outputs(c_build)
+    work_dir, log_dir = tmp_path / "work", tmp_path / "logs"
+    work_dir.mkdir()
+    log_dir.mkdir()
+    _prepare(work_dir)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    files_before = _list_files(work_dir)
+
+    process, stdout_path, stderr_path = _start_encryption(c_build, document_format, work_dir, log_dir)
+    try:
+        process.stdin.write(b"a recording " * 1000)
+        process.stdin.flush()
+        # Past the checks of existing outputs: the payload output exists, under its temporary name or not
+        is_started = _wait_for_any_path(process, [work_dir / (payload_name + ".tmp-000"), work_dir / payload_name])
+        if os.path.lexists(work_dir / cryptainer_name):  # A tool creating its cryptainer file early
+            pytest.fail("the cryptainer file exists during the run")
+        (work_dir / cryptainer_name).write_bytes(b"other")
+        process.stdin.close()
+        returncode = process.wait(timeout=TOOL_TIMEOUT)
+    except BaseException:
+        stop_process(process)
+        raise
+    stderr = stderr_path.read_bytes().decode(errors="replace")
+    assert is_started, stderr
+    assert returncode == 1, stderr
+    assert "Error: %s already exists (use --force to overwrite it)" % cryptainer_name in stderr, stderr
+    assert stdout_path.read_bytes() == b""
+    assert (work_dir / cryptainer_name).read_bytes() == b"other"
+    assert _list_files(work_dir) == sorted(files_before + [cryptainer_name])
+
+
+@pytest.mark.parametrize("linked_output", ["cryptainer", "payload"])
+def test_dangling_link_at_an_output_path_is_refused_at_the_rename(c_build, document_format, tmp_path, linked_output):
+    """Without --force, a symbolic link to nothing is not an existing output (links are followed), so the run
+    encrypts, then the final rename refuses to replace the link: "already exists", the link being left as it is."""
+    _skip_unless_temporary_outputs(c_build)
+    _prepare(tmp_path)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    link_name = cryptainer_name if linked_output == "cryptainer" else payload_name
+    target_path = tmp_path / "no_such_target"
+    try:
+        os.symlink(target_path, tmp_path / link_name)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip("Symbolic links cannot be created: %s" % error)
+    link_target = os.readlink(tmp_path / link_name)  # With a "\?\" prefix on Windows
+    files_before = _list_files(tmp_path)
+
+    process = _encrypt(c_build, document_format, tmp_path)
+    stderr = process.stderr.decode(errors="replace")
+    assert process.returncode == 1, stderr
+    assert "Error: %s already exists (use --force to overwrite it)" % link_name in stderr, stderr
+    assert process.stdout == b""
+    assert os.readlink(tmp_path / link_name) == link_target
+    assert not os.path.lexists(target_path)
+    assert _list_files(tmp_path) == files_before
+
+
+@pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
+def test_runs_skip_dangling_links_at_sibling_names(c_build, document_format, tmp_path, is_forced):
+    """Symbolic links to nothing at the `.tmp-000` names of both outputs, and at the `.old-000` name of the payload
+    file, are names in use: the next numbers are taken, and the links are left as they are (section 3.6, step 1)."""
+    if not is_forced:
+        _skip_unless_temporary_outputs(c_build)
+    elif c_build.implementation in ("rust", "go"):
+        pytest.skip("The %s CLI: not implemented yet" % c_build.implementation)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    if is_forced:
+        _prepare_previous_outputs(c_build, document_format, tmp_path)
+    else:
+        _prepare(tmp_path)
+    target_path = tmp_path / "no_such_target"
+    link_names = [cryptainer_name + ".tmp-000", payload_name + ".tmp-000", payload_name + ".old-000"]
+    try:
+        for link_name in link_names:
+            os.symlink(target_path, tmp_path / link_name)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip("Symbolic links cannot be created: %s" % error)
+    link_targets = {link_name: os.readlink(tmp_path / link_name) for link_name in link_names}
+    files_before = _list_files(tmp_path)
+
+    process = _encrypt(c_build, document_format, tmp_path, *(("--force",) if is_forced else ()))
+    stderr = process.stderr.decode(errors="replace")
+    assert process.returncode == 0, stderr
+    assert process.stdout.decode().split() == [cryptainer_name, payload_name]
+    for link_name in link_names:
+        assert os.readlink(tmp_path / link_name) == link_targets[link_name], link_name
+    assert not os.path.lexists(target_path)
+    assert sorted(set(_list_files(tmp_path)) - {cryptainer_name, payload_name}) == sorted(
+        set(files_before) - {cryptainer_name, payload_name}
+    )
+    for name in (cryptainer_name, payload_name):
+        assert stat.S_ISREG(os.lstat(tmp_path / name).st_mode), name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
+@pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
+def test_write_only_output_directory(c_build, document_format, tmp_path, is_forced):
+    """Outputs in a directory that can be written but not read (0300, a drop box) are created, the directory having
+    nothing to flush since it cannot be opened (section 3.6, step 7); they decrypt once it can be read."""
+    from test_c_flightbox_cryptainer_interop import decrypt_with_wacryptolib, get_profile
+    from wacryptolib.cryptainer import load_cryptainer_from_filesystem
+
+    if os.geteuid() == 0:
+        pytest.skip("root can read any directory")
+    _skip_unless_drop_box_handling(c_build)
+    profile_name = "synthetic_all_payload_algos"
+    (tmp_path / PROFILE_FILENAME).write_bytes(get_profile(profile_name)[3])
+    payload = b"a recording in a drop box " * 300
+    (tmp_path / INPUT_FILENAME).write_bytes(payload)
+    box_dir = tmp_path / "box"
+    box_dir.mkdir()
+    cryptainer_name, payload_name = _get_output_names("box/out", document_format)
+    arguments = [INPUT_FILENAME, "-p", PROFILE_FILENAME, "--format", document_format, "-o", "box/out"]
+    if is_forced:
+        process = c_build.run_cli(*arguments, cwd=tmp_path)
+        assert process.returncode == 0, process.stderr
+        (tmp_path / INPUT_FILENAME).write_bytes(payload * 2)
+        payload *= 2
+        arguments.append("--force")
+    os.chmod(box_dir, 0o300)
+    try:
+        process = c_build.run_cli(*arguments, cwd=tmp_path)
+    finally:
+        os.chmod(box_dir, 0o700)
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode().splitlines() == [cryptainer_name, payload_name]
+    assert _list_files(box_dir) == sorted(name.split("/")[1] for name in (cryptainer_name, payload_name))
+    cryptainer = load_cryptainer_from_filesystem(tmp_path / cryptainer_name)
+    decrypted_payload, error_types = decrypt_with_wacryptolib(cryptainer, profile_name, tmp_path / "keys")
+    assert decrypted_payload == payload, error_types
+    assert not error_types
 
 
 def test_bundle_refuses_or_deletes_previous_payload_file(c_build, document_format, tmp_path):

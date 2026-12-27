@@ -112,6 +112,18 @@ def _kill_process_tree(process):
     process.kill()
 
 
+def stop_process(process):
+    """Kill a process started by CBuild.start_cli() (and its children), and wait for its end, as an interruption of
+    the run would."""
+    _kill_process_tree(process)
+    process.wait(timeout=60)
+    if process.stdin is not None:
+        try:
+            process.stdin.close()
+        except OSError:  # A broken pipe
+            pass
+
+
 def _read_exactly(stream, length) -> bytes:
     chunks = []
     while length:
@@ -399,6 +411,19 @@ class CBuild:
             input=input_bytes,
             timeout=TOOL_TIMEOUT,
         )
+
+    def start_cli(self, *arguments, cwd, stdout_path, stderr_path) -> subprocess.Popen:
+        """Start the CLI with stdin as a pipe, and stdout and stderr written to files, and return its process: to be
+        stopped with stop_process(), or waited for (TOOL_TIMEOUT) once its stdin is closed."""
+        self._skip_if_unsupported()
+        with open(stdout_path, "wb") as stdout_file, open(stderr_path, "wb") as stderr_file:
+            return subprocess.Popen(
+                [*self.cli_command, *map(str, arguments)],
+                stdin=subprocess.PIPE,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                cwd=cwd,
+            )
 
     def __repr__(self):
         return "<CBuild %s at %s>" % (self.name, self.build_dir)

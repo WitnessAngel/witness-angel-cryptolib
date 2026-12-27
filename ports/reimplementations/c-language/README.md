@@ -516,9 +516,11 @@ The name of the outputs (the `-o` basename, or the input path) has its last comp
 before the suffixes are handled, so `Café.CRYPT` typed in NFD (`e` then U+0301) gives `Café.crypt.cbor` in NFC
 (U+00E9); a name that is not valid UTF-8 is used as given, and so are directories and the paths of the inputs.
 
-The CLI never overwrites an existing file unless `--force` is given, and then only replaces the old outputs once
-the new ones are complete (written to `<output>.tmp-NNN` files, renamed at the end): a failed run leaves the
-previous recording intact, and deletes whatever it created. An output that is one of the inputs (the same file
+The CLI always writes its outputs to `<output>.tmp-NNN` files, renamed to their final paths at the end, so that an
+interrupted run (Ctrl-C, a kill, a power loss) leaves only such files, never a partial output. The renaming never
+replaces a file unless `--force` is given (an output that appeared during the run is kept, and the run fails), and
+with `--force` the old outputs are only replaced once the new ones are complete: a failed run leaves the previous
+recording intact, and deletes whatever it created. An output that is one of the inputs (the same file
 under another path, or a hard link to it) is refused, stdin (`-`) can be only one of the input file, the profile
 and the metadata, and `--chunk-size` takes a decimal number of bytes, up to 1 GiB. A trailing `.crypt`,
 `.crypt.json`, `.crypt.cbor` or `.flightbox` of the output basename, in any letter case, is stripped.
@@ -530,7 +532,7 @@ storage device; the file is then closed and renamed to `<basename>.flightbox`, a
 recording, which wacryptolib can still decrypt), and the rename never replaces a file (`renameat2()` with
 `RENAME_NOREPLACE` on Linux, `renamex_np()` with `RENAME_EXCL` on Apple systems, `MoveFileExW()` without
 `MOVEFILE_REPLACE_EXISTING` on Windows, else `link()` then `unlink()`). With `--force`, a leftover `~` file is
-deleted first, and the rename replaces the flightbox file (keeping its permission bits on POSIX systems; a read-only
+deleted first (unless it is read-only, on Windows, which is refused), and the rename replaces the flightbox file (keeping its permission bits on POSIX systems; a read-only
 one is refused on Windows). On failure, the `~` file is deleted and an existing flightbox file is left as it was
 (section 3 of the [command-line specification](../../../docs/flightbox_specifications/flightbox_cli_specification.md)).
 

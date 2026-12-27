@@ -641,7 +641,8 @@ Development
   file?)`, and a failed temporary file creation gives `Error: cannot create <path> (temporary file)` with the hint on
   leftovers; a directory that cannot be opened for lack of permission (a write-only drop-box directory) is no longer a
   failure of the directory flush, also for Go's `flightbox.EncryptToFiles`; the search for a free `.tmp-NNN` or
-  `.old-NNN` name skips names taken by symbolic links to nothing (GO-3), and a forced flightbox run refuses a
+  `.old-NNN` name skips names taken by symbolic links to nothing (GO-3, also in the Swift tool, which failed with
+  `Error: cannot create <path> (temporary file)` on such a link with `--force`), and a forced flightbox run refuses a
   read-only leftover `<flightbox file>~` with `Error: cannot replace <path>~ (read-only file)` on Windows (GO-2); the C
   tool no longer follows symbolic links to nothing when it creates files exclusively on Windows
 * The `ValidatingFlightBox` of the MicroPython port refuses inputs nested far beyond its limits (200 levels of key

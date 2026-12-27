@@ -167,7 +167,9 @@ func synchronizeDirectory(ofFile path: String) -> Bool {
     return retryingInterruptions { fsync(fileDescriptor) } == 0 || errno == EINVAL
 }
 
-/// Create a new file next to `finalPath`, named after it with `label` and a number: its descriptor and its path.
+/// Create a new file next to `finalPath`, named after it with `label` and a number: its descriptor and its path. The
+/// search goes on to the next number only when the creation fails because the name exists, whatever it names (a
+/// symbolic link to nothing included), and stops on any other failure.
 func createNewSiblingFile(_ finalPath: String, label: String) -> (fileDescriptor: Int32, path: String)? {
     for attempt in 0..<1000 {
         let number = String(attempt)
@@ -176,8 +178,8 @@ func createNewSiblingFile(_ finalPath: String, label: String) -> (fileDescriptor
         if let fileDescriptor = createNewFile(siblingPath) {
             return (fileDescriptor, siblingPath)
         }
-        if !fileExists(siblingPath) {
-            return nil  // Not a name clash: the directory is not writable
+        if errno != EEXIST {
+            return nil  // Not a name clash: for instance, the directory is not writable
         }
     }
     return nil

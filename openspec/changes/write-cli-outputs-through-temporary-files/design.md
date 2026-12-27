@@ -206,6 +206,12 @@ None: host tools with no persisted state. Users who used to delete partial outpu
   is parametrized by output (cryptainer, payload); 5b.1's sibling test is `test_runs_skip_dangling_links_at_sibling_names`,
   parametrized with and without `--force`; the write-only directory tests decrypt with the
   `synthetic_all_payload_algos` profile of the corpus.
+- **Swift, beyond the three ports of this change.** `tox -e swift_flightbox` (WSL) failed the forced variant of
+  `test_runs_skip_dangling_links_at_sibling_names`, which runs for every port with `--force`: the Swift tool's
+  `createNewSiblingFile()` (`HostFiles.swift`) stopped when a failed creation left nothing at the name by `stat()`,
+  which follows links, so that a link to nothing at `.tmp-000` gave `Error: cannot create <path> (temporary file)`,
+  GO-3 as C, Rust and Go had it. Its search now goes on when `open()` fails with `EEXIST`, as D11 asks of the three
+  ports, rather than skipping the test for Swift with a new row of section 7. The Java tool passes the test as it is.
 - **Observation, not changed.** The existence check of step 4 in C uses `_wstat64` on Windows, which may not follow
   every kind of reparse point like POSIX `stat()` follows links; the rename without replacement catches what it
   misses.

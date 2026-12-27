@@ -653,6 +653,13 @@ Development
   `fix-micropython-deep-input-validation`); the shared `_copy_data_tree()` of wacryptolib's flightbox core is
   iterative too, and fails on a tree nested beyond 1000 levels, or cyclic, with `RecursionError` (`RuntimeError` on
   MicroPython), as the recursive copy did
+* **BREAKING** (MicroPython port): its `ValidatingFlightBox` refuses a cryptoconf of more than 4096 nodes or metadata
+  of more than 65,536 nodes (`MAX_CRYPTOCONF_NODE_COUNT` and `MAX_METADATA_NODE_COUNT`: dicts, lists, tuples and
+  values, a container counted each time it appears) with `InvalidInputError`, before any other check and any random
+  draw (MPY-21, OpenSpec change `bound-micropython-input-tree-size`): its walks went through each path of inputs
+  sharing sub-trees, so that metadata reusing one dict twice at each of its 63 levels, or a cryptoconf reusing one
+  list of 30 shards at each key cipher level, made the call hang; the count stops at the bound, and cyclic or too deep
+  inputs keep their `NestingTooDeepError`. Such large plain trees were accepted, but don't fit on boards
 * On Windows, an output basename whose file name holds a colon is refused, since `name:stream` would write into an
   NTFS alternate data stream of the file `name`, which listings and storages ignore, and `C:name` into the current
   directory of a drive (GO-1, OpenSpec change `refuse-colons-in-windows-output-names`): the C, Rust and Go

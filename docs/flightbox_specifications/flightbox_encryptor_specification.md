@@ -1418,6 +1418,15 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
     `payload_signatures` lists must be empty (`UnsupportedFeatureError`), since the port computes no digests;
   - errors are `FlightboxError` subclasses, themselves `RuntimeError` (above);
   - key cipher layers nested up to 8 levels, like the C and Rust ports, and metadata up to 63 levels;
+  - cryptoconfs of at most 4096 nodes and metadata of at most 65,536 nodes (`MAX_CRYPTOCONF_NODE_COUNT` and
+    `MAX_METADATA_NODE_COUNT` of `input_validation.py`), dicts, lists, tuples and values but not dict keys, counted
+    as expanded trees, a container counted each time it appears; beyond, `InvalidInputError`, before any other check
+    and any random draw. Python inputs can share sub-trees, which the validation, the copies, the JSON writer and the
+    cryptainer expand at each reference, so that a few objects can stand for an endless tree (metadata reusing one
+    dict twice at each of its 63 levels has 2^62 paths) and make the call hang; the encoded inputs of the other
+    ports can't. The count stops as soon as it passes the bound, and descends at most 128 levels like the text
+    check, so that cyclic or too deep inputs keep their `NestingTooDeepError`, unless their expansion down to that
+    depth passes a bound first;
   - RSA moduli of 2048 to 4096 bits, and public exponents below 2^256, as in device profiles (section 5 of the
     device profile specification), whereas wacryptolib accepts any `3 <= e < n`;
   - metadata made of dicts with `str` keys, lists, `str`, `bytes`, booleans, `None`, UUIDs and integers on

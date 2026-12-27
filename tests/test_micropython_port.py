@@ -247,6 +247,54 @@ def _nested_dicts(level_count):
     return functools.reduce(lambda tree, _: {"sub": tree}, range(level_count - 1), {})
 
 
+def _count_expanded_nodes(tree):
+    """Count the dicts, lists, tuples and values (not the dict keys) of a data tree, a shared container counted each
+    time it appears, recursively: only for small or shallow trees."""
+    if isinstance(tree, dict):
+        return 1 + sum(_count_expanded_nodes(value) for value in tree.values())
+    if isinstance(tree, (list, tuple)):
+        return 1 + sum(_count_expanded_nodes(item) for item in tree)
+    return 1
+
+
+def _shared_dict_chain(level_count):
+    """Return dicts nested `level_count` levels deep, each holding the next one under two keys: a DAG of
+    `level_count` dicts, but of 2^(level_count - 1) paths."""
+    return functools.reduce(lambda tree, _: {"left": tree, "right": tree}, range(level_count - 1), {})
+
+
+def _shared_shards_cryptoconf(level_count, shard_count=30):  # The maximum shard count
+    """Return a cryptoconf of `level_count` levels of shared secrets, the shard list of each level holding one shard
+    `shard_count` times: a DAG of shard_count^level_count paths down to its innermost key cipher layers."""
+    key_cipher_layers = [_asymmetric_layer()]
+    for _ in range(level_count):
+        shard = dict(key_cipher_layers=key_cipher_layers)
+        key_cipher_layers = [dict(
+            key_cipher_algo=SHARED_SECRET_ALGO_MARKER, key_shared_secret_threshold=1,
+            key_shared_secret_shards=[shard] * shard_count,
+        )]
+    return _cryptoconf(key_cipher_layers)
+
+
+def _metadata_of_node_count(node_count, shared=True):
+    """Return valid metadata of `node_count` nodes (at least 2) once expanded: a dict holding a list of None values,
+    or, if `shared`, a list holding one list of 255 None values (256 nodes) as many times as it fits, then None values,
+    which has few objects and thus fits in the default heap of MicroPython's unix port, with the validation driver."""
+    if not shared:
+        return {"items": [None] * (node_count - 2)}
+    shared_list_count, none_count = divmod(node_count - 2, 256)
+    return {"items": [[None] * 255] * shared_list_count + [None] * none_count}
+
+
+def _cryptoconf_of_node_count(node_count):
+    """Return a valid cryptoconf of `node_count` nodes (at least 12): a payload cipher layer (7 nodes with the
+    cryptoconf) with as many ECIES_X25519 key cipher layers as needed, of 5 nodes, or of 6 with a keystore owner."""
+    owned_layer_count = (node_count - 7) % 5
+    layer_count = (node_count - 7 - 6 * owned_layer_count) // 5
+    owned_layer = dict(key_cipher_algo="ECIES_X25519", key_cipher_trustee=_trustee(keystore_owner="owner"))
+    return _cryptoconf([_asymmetric_layer() for _ in range(layer_count)] + [owned_layer] * owned_layer_count)
+
+
 def _finish_and_decrypt_cryptainer(cryptainer, secrets, keystore_pool):
     """Perform steps 2 and 3 with wacryptolib's primitives (the port stops after step 1), then check and decrypt."""
     payload = b"Some payload of the micropython port" * 5
@@ -553,6 +601,70 @@ def test_micropython_flightbox_refuses_cyclic_metadata_before_any_random_draw(po
         assert type(exc_info.value) is port.NestingTooDeepError
 
 
+MAX_CRYPTOCONF_NODE_COUNT = 4096
+MAX_METADATA_NODE_COUNT = 65536
+
+
+def _input_size_cases():
+    """Yield (case name, expected error class name, expected message part, cryptoconf, kwargs) tuples on the bounds
+    of the expanded size of the inputs (MPY-21), the error being "RandomDrawAttempted" for valid inputs. Their shared
+    containers keep them small enough for the validation driver under MicroPython."""
+    invalid = "InvalidInputError"
+    cryptoconf_message = "Cryptoconf has more than %d nodes" % MAX_CRYPTOCONF_NODE_COUNT
+    metadata_message = "Cryptainer metadata has more than %d nodes" % MAX_METADATA_NODE_COUNT
+    # Nested as deep as allowed, 63 levels
+    yield ("metadata_dag_of_63_levels", invalid, metadata_message, _cryptoconf(),
+           dict(cryptainer_metadata=_shared_dict_chain(63)))
+    # Its innermost key cipher layers are one level too deep, but the count comes first
+    yield "cryptoconf_dag_of_8_levels_of_30_shards", invalid, cryptoconf_message, _shared_shards_cryptoconf(8), {}
+    for node_count, expected_error, expected_message in [
+        (MAX_METADATA_NODE_COUNT, "RandomDrawAttempted", None),
+        (MAX_METADATA_NODE_COUNT + 1, invalid, metadata_message),
+    ]:
+        cryptainer_metadata = _metadata_of_node_count(node_count)
+        assert _count_expanded_nodes(cryptainer_metadata) == node_count
+        yield ("metadata_of_%d_nodes" % node_count, expected_error, expected_message, _cryptoconf(),
+               dict(cryptainer_metadata=cryptainer_metadata))
+    for node_count, expected_error, expected_message in [
+        (MAX_CRYPTOCONF_NODE_COUNT, "RandomDrawAttempted", None),
+        (MAX_CRYPTOCONF_NODE_COUNT + 1, invalid, cryptoconf_message),
+    ]:
+        cryptoconf = _cryptoconf_of_node_count(node_count)
+        assert _count_expanded_nodes(cryptoconf) == node_count
+        yield "cryptoconf_of_%d_nodes" % node_count, expected_error, expected_message, cryptoconf, {}
+
+
+@pytest.mark.timeout(60)
+def test_micropython_flightbox_bounds_the_expanded_size_of_its_inputs(port, trustee_keys):
+    """The cases of _input_size_cases(), and metadata without shared containers at the bound, end quickly, the
+    inputs beyond the bounds being refused before any random draw (MPY-21)."""
+    _keystore_pool, public_key_parameters = trustee_keys
+    flightbox = _build_flightbox(port, _keystore_data(public_key_parameters), forbid_random_draws=True)
+    cases = list(_input_size_cases())
+    for node_count, expected_error, expected_message in [
+        (MAX_METADATA_NODE_COUNT, "RandomDrawAttempted", None),
+        (MAX_METADATA_NODE_COUNT + 1, "InvalidInputError", "Cryptainer metadata has more than"),
+    ]:
+        cryptainer_metadata = _metadata_of_node_count(node_count, shared=False)
+        cases.append(("plain_metadata_of_%d_nodes" % node_count, expected_error, expected_message, _cryptoconf(),
+                      dict(cryptainer_metadata=cryptainer_metadata)))
+
+    for name, expected_error, expected_message, cryptoconf, kwargs in cases:
+        cryptoconf_tokens = encode_data_tree(cryptoconf)  # Not ==, which would walk each path of a DAG
+        if expected_error == "RandomDrawAttempted":
+            with pytest.raises(_RandomDrawError):
+                flightbox.generate_cryptainer_base_and_secrets(cryptoconf, **kwargs)
+            continue
+        with pytest.raises(port.FlightboxError) as exc_info:
+            flightbox.generate_cryptainer_base_and_secrets(cryptoconf, **kwargs)
+        assert type(exc_info.value) is getattr(port, expected_error), name
+        assert expected_message in str(exc_info.value), name
+        assert encode_data_tree(cryptoconf) == cryptoconf_tokens, name
+
+    assert (port.MAX_CRYPTOCONF_NODE_COUNT, port.MAX_METADATA_NODE_COUNT) == (
+        MAX_CRYPTOCONF_NODE_COUNT, MAX_METADATA_NODE_COUNT)
+
+
 def _invalid_public_keys(public_key_parameters):
     """Return (key algo, public key parameters) tuples, each of them invalid."""
     n, e, x25519 = public_key_parameters["n"], public_key_parameters["e"], public_key_parameters["x25519"]
@@ -648,6 +760,7 @@ def test_micropython_validation_driver_rebuilds_shared_containers(interpreter, t
     assert not mismatches, "\n".join(mismatches)
 
 
+@pytest.mark.timeout(300)  # The DAG cases of _input_size_cases() never ended before MPY-21 was fixed
 @pytest.mark.parametrize("interpreter", INTERPRETERS)
 def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(interpreter, port, trustee_keys,
                                                                                tmp_path):
@@ -690,6 +803,19 @@ def test_micropython_flightbox_rejections_are_the_same_under_each_interpreter(in
             dict(rejected, error="NestingTooDeepError", then_valid="RandomDrawAttempted"),
             keystore_data=_keystore_data(public_key_parameters), cryptoconf=cryptoconf,
             kwargs=dict(cryptainer_metadata=cryptainer_metadata), then_valid=then_valid,
+        ))
+
+    # Expanded sizes of the inputs, DAGs included, whose walks per path never ended (MPY-21)
+    for name, error_class_name, message_part, cryptoconf, kwargs in _input_size_cases():
+        if error_class_name == "RandomDrawAttempted":
+            expected, extra_data = dict(error=error_class_name), {}
+        else:
+            expected = dict(rejected, error=error_class_name, message_contains=[message_part],
+                            then_valid="RandomDrawAttempted")
+            extra_data = dict(then_valid=then_valid)
+        cases.append(make_case(
+            "size_" + name, "flightbox", expected, keystore_data=_keystore_data(public_key_parameters),
+            cryptoconf=cryptoconf, kwargs=kwargs, **extra_data
         ))
 
     for index, (key_algo, invalid_parameters) in enumerate(_invalid_public_keys(public_key_parameters)):

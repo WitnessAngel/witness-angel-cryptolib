@@ -1,8 +1,8 @@
 ## 1. Tests first
 
 - [x] 1.1 Give the validation driver (`tests/_micropython_port_validation_driver.py`) a token that references an earlier container, so that a DAG can be rebuilt under MicroPython; test it with a small DAG round trip under both interpreters.
-- [ ] 1.2 Add the cases of design D4 to `test_micropython_flightbox_rejections_are_the_same_under_each_interpreter` in `tests/test_micropython_port.py`: the metadata DAG, the cryptoconf DAG, the metadata at 65,536 and 65,537 nodes, and the cryptoconf at 4096 and 4097 nodes. Each asserts the error class (or acceptance), no random draw, and a pytest timeout for the DAGs. Check under CPython that the DAG cases hang today (stopped by the timeout).
-- [ ] 1.3 Keep the cyclic metadata test of `fix-micropython-deep-input-validation`, which must still give `NestingTooDeepError`.
+- [x] 1.2 Add the cases of design D4 to `test_micropython_flightbox_rejections_are_the_same_under_each_interpreter` in `tests/test_micropython_port.py`: the metadata DAG, the cryptoconf DAG, the metadata at 65,536 and 65,537 nodes, and the cryptoconf at 4096 and 4097 nodes. Each asserts the error class (or acceptance), no random draw, and a pytest timeout for the DAGs. Check under CPython that the DAG cases hang today (stopped by the timeout).
+- [x] 1.3 Keep the cyclic metadata test of `fix-micropython-deep-input-validation`, which must still give `NestingTooDeepError`.
 
 ## 2. Implementation
 

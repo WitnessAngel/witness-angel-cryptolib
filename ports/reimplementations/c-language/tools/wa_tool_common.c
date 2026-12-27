@@ -640,6 +640,19 @@ static char *wa_tool_build_output_path(const char *basename, const char *suffix)
     if (basename_length == 0 || basename[basename_length - 1] == '/' || basename[basename_length - 1] == '\\') {
         return NULL; /* Nothing left to name the file */
     }
+#ifdef _WIN32
+    {
+        /* A colon in the file name would name an NTFS alternate data stream ("name:stream"), invisible to directory
+         * listings, or a path relative to the current directory of a drive ("C:clip"); one in the directory part is
+         * left to the system */
+        size_t index = basename_length;
+        while (index > 0 && basename[index - 1] != '/' && basename[index - 1] != '\\') {
+            if (basename[--index] == ':') {
+                return NULL;
+            }
+        }
+    }
+#endif
     path = (char *)malloc(basename_length + strlen(suffix) + 1u);
     if (path == NULL) {
         return NULL;

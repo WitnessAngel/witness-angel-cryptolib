@@ -95,11 +95,12 @@ wa_output_sink_t wa_tool_get_file_sink(FILE *file);
 
 /* Cryptainer path (design D14): a trailing ".crypt", ".crypt.json", ".crypt.cbor" or ".flightbox", in any letter
  * case, is stripped from `basename`, once, then the lowercase suffix of `document_format` is appended. malloc()'d,
- * NULL on failure, also when nothing is left to name the file. */
+ * NULL on failure, also when nothing is left to name the file, and on Windows when the file name (what follows the last
+ * '/' or '\') holds ':', which would name an NTFS alternate data stream or a drive-relative path. */
 char *wa_tool_build_cryptainer_path(const char *basename, wa_document_format_t document_format);
 
-/* Flightbox file path: `basename` stripped as for a cryptainer path, followed by WA_FLIGHTBOX_FILE_SUFFIX.
- * malloc()'d, NULL on failure. */
+/* Flightbox file path: `basename` stripped and checked as for a cryptainer path, followed by
+ * WA_FLIGHTBOX_FILE_SUFFIX. malloc()'d, NULL on failure, as for a cryptainer path. */
 char *wa_tool_build_flightbox_path(const char *basename);
 
 /* `path` + `suffix`, malloc()'d; NULL on failure */

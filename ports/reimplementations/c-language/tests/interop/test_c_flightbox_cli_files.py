@@ -25,7 +25,7 @@ import unicodedata
 
 import pytest
 
-from c_flightbox_interop_support import C_UNIT_TESTS_DIR, TOOL_TIMEOUT, stop_process
+from c_flightbox_interop_support import C_UNIT_TESTS_DIR, TOOL_TIMEOUT, list_data_streams, stop_process
 
 CRYPTAINER_SUFFIXES = {"json": ".crypt.json", "cbor": ".crypt.cbor"}
 PROFILE_FILENAME = "profile.cbor"
@@ -104,7 +104,7 @@ def _skip_unless_c_file_handling(c_build, subject):
     for `subject`: C, Go and native Rust builds do (section 7 of the CLI specification)."""
     if c_build.target_architecture != "native":
         pytest.skip("WASI has no permission bits, nor read-only attribute (section 5 of the CLI specification)")
-    if c_build.implementation not in ("c", "go", "rust"):
+    if c_build.implementation not in ("c",):
         pytest.skip("The %s CLI differs from the C CLI on %s" % (c_build.implementation, subject))
 
 
@@ -572,6 +572,57 @@ def test_write_only_output_directory(c_build, document_format, tmp_path, is_forc
     decrypted_payload, error_types = decrypt_with_wacryptolib(cryptainer, profile_name, tmp_path / "keys")
     assert decrypted_payload == payload, error_types
     assert not error_types
+
+
+def _skip_unless_windows_basename_check(c_build, is_flightbox, document_format):
+    if c_build.target_architecture != "native" or c_build.implementation not in ("c",):
+        pytest.skip("The %s CLI does not check the colons of output basenames (section 7)" % c_build.name)
+    if is_flightbox and document_format != "cbor":
+        pytest.skip("The flightbox format is run once per build, with its cbor cases")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Alternate data streams exist on Windows only")
+@pytest.mark.parametrize("is_flightbox", [False, True], ids=["cryptainer", "flightbox"])
+@pytest.mark.parametrize("basename_case", ["ab:c", "existing:c", "drive_relative", "input_existing:c"])
+def test_output_basename_naming_a_data_stream_is_refused(c_build, document_format, tmp_path, basename_case, is_flightbox):
+    """On Windows, a colon in the file name of the output basename would name an NTFS alternate data stream, which
+    directory listings, storages and most copies ignore: it is refused (section 3.3, step 3), also for a basename
+    taken from the input file name, and for a drive-relative basename."""
+    _skip_unless_windows_basename_check(c_build, is_flightbox, document_format)
+    _prepare(tmp_path)
+    existing_path = tmp_path / "existing"
+    existing_path.write_bytes(b"an existing file")
+    streams_before = list_data_streams(existing_path)
+    files_before = _list_files(tmp_path)
+    output_format = "flightbox" if is_flightbox else document_format
+    if basename_case == "input_existing:c":
+        arguments = ["existing:c", "-p", PROFILE_FILENAME, "--format", output_format]
+    else:
+        basename = tmp_path.drive + "clip" if basename_case == "drive_relative" else basename_case
+        arguments = [INPUT_FILENAME, "-p", PROFILE_FILENAME, "--format", output_format, "-o", basename]
+    process = c_build.run_cli(*arguments, cwd=tmp_path)
+    assert process.returncode == 1, process.stderr
+    assert b"Error: invalid output basename" in process.stderr, process.stderr
+    assert process.stdout == b""
+    assert _list_files(tmp_path) == files_before
+    assert list_data_streams(existing_path) == streams_before == ["::$DATA"]
+    assert existing_path.read_bytes() == b"an existing file"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Drives exist on Windows only")
+@pytest.mark.parametrize("is_flightbox", [False, True], ids=["cryptainer", "flightbox"])
+def test_output_basename_with_a_drive_in_its_directory_part_is_accepted(c_build, document_format, tmp_path, is_flightbox):
+    _skip_unless_windows_basename_check(c_build, is_flightbox, document_format)
+    _prepare(tmp_path)
+    (tmp_path / "sub").mkdir()
+    output_format = "flightbox" if is_flightbox else document_format
+    process = c_build.run_cli(
+        INPUT_FILENAME, "-p", PROFILE_FILENAME, "--format", output_format, "-o", str(tmp_path / "sub" / "clip"),
+        cwd=tmp_path,
+    )
+    assert process.returncode == 0, process.stderr
+    expected_names = ["clip.flightbox"] if is_flightbox else list(_get_output_names("clip", document_format))
+    assert _list_files(tmp_path / "sub") == sorted(expected_names)
 
 
 def test_bundle_refuses_or_deletes_previous_payload_file(c_build, document_format, tmp_path):

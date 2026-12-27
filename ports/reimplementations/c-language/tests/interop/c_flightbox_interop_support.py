@@ -124,6 +124,41 @@ def stop_process(process):
             pass
 
 
+def list_data_streams(path) -> list:
+    """The names of the NTFS data streams of a file (Windows only), such as "::$DATA" for its default stream and
+    ":hidden:$DATA" for an alternate data stream, listed with FindFirstStreamW() and FindNextStreamW()."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _FindStreamData(ctypes.Structure):  # WIN32_FIND_STREAM_DATA
+        _fields_ = [("StreamSize", ctypes.c_longlong), ("cStreamName", ctypes.c_wchar * (260 + 36))]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.FindFirstStreamW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.FindFirstStreamW.restype = wintypes.HANDLE
+    kernel32.FindNextStreamW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel32.FindNextStreamW.restype = wintypes.BOOL
+    kernel32.FindClose.argtypes = [wintypes.HANDLE]
+    data = _FindStreamData()
+    handle = kernel32.FindFirstStreamW(str(path), 0, ctypes.byref(data), 0)  # FindStreamInfoStandard
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        if error == 38:  # ERROR_HANDLE_EOF: no stream at all
+            return []
+        raise ctypes.WinError(error)
+    names = []
+    try:
+        while True:
+            names.append(data.cStreamName)
+            if not kernel32.FindNextStreamW(handle, ctypes.byref(data)):
+                error = ctypes.get_last_error()
+                if error != 38:
+                    raise ctypes.WinError(error)
+                return sorted(names)
+    finally:
+        kernel32.FindClose(handle)
+
+
 def _read_exactly(stream, length) -> bytes:
     chunks = []
     while length:

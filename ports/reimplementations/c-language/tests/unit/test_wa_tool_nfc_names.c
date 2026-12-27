@@ -93,11 +93,46 @@ static void test_cryptainer_names_from_nfd_basenames(void)
     free(cryptainer_path);
 }
 
+static void wa_test_check_flightbox_path(const char *basename, const char *expected)
+{
+    char *path = wa_tool_build_flightbox_path(basename);
+    if (expected == NULL) {
+        WA_CHECK(path == NULL);
+    } else {
+        WA_REQUIRE(path != NULL);
+        WA_CHECK_TEXT(path, strlen(path), expected);
+    }
+    free(path);
+}
+
+static void test_colons_in_output_file_names(void)
+{
+    /* On Windows, "name:stream" names an NTFS alternate data stream, and "C:clip" a path relative to the current
+     * directory of a drive: a colon in the file name is refused (CLI specification section 3.3, step 3) */
+#if defined(_WIN32)
+    wa_test_check_flightbox_path("ab:c", NULL);
+    wa_test_check_flightbox_path("rec_20:43.flightbox", NULL);
+    wa_test_check_flightbox_path("name:stream:$DATA", NULL);
+    wa_test_check_flightbox_path("C:clip", NULL);
+    wa_test_check_flightbox_path("dir\\ab:c", NULL);
+    wa_test_check_flightbox_path("C:\\records\\clip", "C:\\records\\clip.flightbox");
+    wa_test_check_flightbox_path("\\\\?\\C:\\records\\clip", "\\\\?\\C:\\records\\clip.flightbox");
+    WA_CHECK(wa_tool_build_cryptainer_path("ab:c", WA_DOCUMENT_FORMAT_JSON) == NULL);
+#else
+    /* An ordinary character of file names on POSIX systems */
+    wa_test_check_flightbox_path("ab:c", "ab:c.flightbox");
+    wa_test_check_flightbox_path("rec_20:43.flightbox", "rec_20:43.flightbox");
+    wa_test_check_flightbox_path("dir\\ab:c", "dir\\ab:c.flightbox");
+#endif
+    wa_test_check_flightbox_path("di:r/clip", "di:r/clip.flightbox"); /* A colon in the directory part */
+}
+
 int main(void)
 {
     WA_RUN_TEST(test_names_in_nfc);
     WA_RUN_TEST(test_invalid_utf8_names_kept);
     WA_RUN_TEST(test_only_last_path_component_normalized);
     WA_RUN_TEST(test_cryptainer_names_from_nfd_basenames);
+    WA_RUN_TEST(test_colons_in_output_file_names);
     return wa_test_finish();
 }

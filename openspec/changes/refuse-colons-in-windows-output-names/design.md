@@ -51,3 +51,34 @@ On Windows (`os.name == "nt"`), `is_file_basename()` returns `False` for any nam
 
 - [A user who relied on writing into streams on purpose loses that] → No documentation offered it, and storages could not list such cryptainers.
 - [`-o C:clip` (drive-relative) is now refused by C and Rust] → It names a file in the current directory of drive `C:`, an ambiguous form; `C:\path\clip` or `.\clip` still work. Go already refuses it.
+
+## Implementation notes
+
+- State before the fix, probed on Windows 11 with the builds of change 8 (outputs written to `<output>.tmp-NNN` files
+  and renamed): `-o ab:c` no longer ended in a stream, the rename of `ab:c.crypt.json.tmp-000` failing, but it left an
+  empty file `ab` and gave `Error: cannot rename ...` instead of a message on the name; `-o existing:c` gave the same
+  error without leaving a stream; an input `existing:c` gave `Error: cannot open the input file existing:c` (no such
+  stream). Go's `flightbox.EncryptToFiles` still wrote the offloaded layout into the streams of `existing`, and
+  `flightbox encrypt -o ab:c` succeeded (exit 0), its outputs going to `ab:c.crypt.json`, a stream of a new empty file
+  `ab`.
+- Risks section: contrary to its last line, the Go **tool** accepted `-o C:clip` (exit 0, the files written in the
+  current directory): `hosttools.BuildCryptainerPath()` and `BuildFlightboxFilePath()` had no volume check, only
+  `flightbox.EncryptToFiles` refused volume names. All three tools now refuse it through the colon rule.
+- Go: the rule is in a new `hosttools.isOutputStem()`, shared by both path builders, which keeps their former checks.
+  The library test checks the absence of streams by `os.Stat` of the stream paths (`existing:b.crypt.cbor` and the
+  others), which opens a stream when it exists, rather than by `FindFirstStreamW`, to keep the test free of system
+  calls; it fails on the former code with the offloaded layout. A unit test of the two path builders was added too.
+- Python: the basename taken from `INPUT_FILE` is checked with `is_file_basename(input_file.name)`. `input_file` is a
+  resolved `Path`, so its `.name` has no directory part; a stream such as `data.txt:stream` can be encrypted, with
+  `-o`, and without it the CLI fails with a `click.UsageError` naming the rule and asking for `-o`. The message is a
+  module constant, `_OUTPUT_BASENAME_ERROR`, used by both checks. The existing assertion of the old message in
+  `test_cli_encryption_and_decryption_with_default_cryptoconf` was updated.
+- Interop tests: the cases run with each document format of the build for the cryptainer outputs, and once (the
+  `cbor` run) with `--format flightbox`; Java and Swift are skipped, and the case with a drive in the directory part
+  (`-o <tmp>\sub\clip`) checks the files created. `list_data_streams()` lists the streams with
+  `FindFirstStreamW`/`FindNextStreamW` through `ctypes`.
+- Task 1.4: no Java build of the host tools on this host, so the behaviour was found by reading `HostTools.toPath()`
+  and the creation of the outputs, and by running `Paths.get()` on these names with JDK 11 and 25: `ab:c...` is an
+  `InvalidPathException` (`Illegal char <:>`), which the tool reports as `Error: cannot create <path>`, exit 1, with
+  nothing created; `C:clip...` is accepted as a drive-relative path. Section 7 has a row for it, and section 8 item 1
+  lists the check among the Java alignments.

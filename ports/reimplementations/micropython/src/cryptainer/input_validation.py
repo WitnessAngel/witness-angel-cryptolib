@@ -23,6 +23,12 @@ MAX_KEY_CIPHER_NESTING = 8
 # Nesting levels of the cryptainer metadata, itself at level 1 (so that it also fits in WA-CBOR documents)
 MAX_METADATA_NESTING = 63
 
+# Nodes (dicts, lists, tuples and values, not dict keys) of the cryptoconf and of the metadata, counted as expanded
+# trees, a container counted each time it appears: Python inputs can share sub-trees, which the validation, the copies
+# and the cryptainer expand, so that a few objects could stand for an endless tree
+MAX_CRYPTOCONF_NODE_COUNT = 4096
+MAX_METADATA_NODE_COUNT = 65536
+
 _SYMMETRIC_CIPHER_ALGOS = ("AES_CBC", "AES_EAX", "CHACHA20_POLY1305")
 _ASYMMETRIC_CIPHER_ALGOS = ("RSA_OAEP", "ECIES_X25519", "ML_KEM_768")
 

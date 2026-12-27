@@ -7,8 +7,8 @@
 ## 2. Implementation
 
 - [x] 2.1 Add `count_data_tree_nodes(tree, max_count)` to `text_validation.py` (design D1), with the same walk order and depth limit as `find_ill_formed_text()`, and unit tests in `tests/test_micropython_port_text_validation.py`: a scalar (1), a flat list, a DAG (shared container counted per path), a cycle (counted down to 128 levels), and the early return at `max_count + 1`.
-- [ ] 2.2 Add `MAX_CRYPTOCONF_NODE_COUNT = 4096` and `MAX_METADATA_NODE_COUNT = 65536` to `input_validation.py` (design D2), and call the count first in `ValidatingFlightBox.generate_cryptainer_base_and_secrets()`, raising `InvalidInputError` through `raise_validation_error()` with the messages of D1. Verified by group 1.
-- [ ] 2.3 Count the nodes of every cryptoconf of the shared samples and of the port's tests, and record the largest in the commit message, to confirm the margin under 4096.
+- [x] 2.2 Add `MAX_CRYPTOCONF_NODE_COUNT = 4096` and `MAX_METADATA_NODE_COUNT = 65536` to `input_validation.py` (design D2), and call the count first in `ValidatingFlightBox.generate_cryptainer_base_and_secrets()`, raising `InvalidInputError` through `raise_validation_error()` with the messages of D1. Verified by group 1.
+- [x] 2.3 Count the nodes of every cryptoconf of the shared samples and of the port's tests, and record the largest in the commit message, to confirm the margin under 4096.
 - [ ] 2.4 Check that the new code only uses what MicroPython 1.22 supports: the packaging and syntax tests of `tests/test_micropython_port_packaging.py` pass.
 
 ## 3. Documentation

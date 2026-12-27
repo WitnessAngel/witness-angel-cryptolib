@@ -1,6 +1,13 @@
 from ._flightbox import FlightBox, FlightboxUtilitiesBase, KEY_CIPHERTEXT_FORMAT_JSON, _copy_data_tree
-from .text_validation import find_ill_formed_text, get_ill_formed_text_message, is_well_formed_utf8
+from .text_validation import (
+    count_data_tree_nodes,
+    find_ill_formed_text,
+    get_ill_formed_text_message,
+    is_well_formed_utf8,
+)
 from .input_validation import (
+    MAX_CRYPTOCONF_NODE_COUNT,
+    MAX_METADATA_NODE_COUNT,
     InvalidInputError,
     KeyConstraintError,
     MissingPublicKeyError,
@@ -362,8 +369,10 @@ class FlightboxUtilitiesImpl(FlightboxUtilitiesBase):
 
 class ValidatingFlightBox(FlightBox):
     """
-    Flightbox core which first checks, before any random draw, that every text string of its inputs is a sequence
-    of Unicode scalar values (see text_validation.py): the keys and values of the cryptainer metadata, and of the
+    Flightbox core which first checks, before any random draw, that its inputs have at most MAX_CRYPTOCONF_NODE_COUNT
+    and MAX_METADATA_NODE_COUNT nodes once expanded (a shared container counted each time it appears, since the
+    walks, the copies and the cryptainer expand it), then that every text string of its inputs is a sequence of
+    Unicode scalar values (see text_validation.py): the keys and values of the cryptainer metadata, and of the
     cryptoconf (algo names, trustee fields like keystore_owner...), at any depth, since all of them are copied into
     the cryptainer. Else MicroPython would write ill-formed UTF-8, which wacryptolib can't load.
 
@@ -377,6 +386,16 @@ class ValidatingFlightBox(FlightBox):
     def generate_cryptainer_base_and_secrets(
         self, cryptoconf: dict, cryptainer_metadata=None, key_ciphertext_format=KEY_CIPHERTEXT_FORMAT_JSON
     ) -> tuple:
+        # First of all, so that the walks below, whose time grows with the expanded size, end quickly
+        for label, tree, max_count in (
+            ("Cryptoconf", cryptoconf, MAX_CRYPTOCONF_NODE_COUNT),
+            ("Cryptainer metadata", cryptainer_metadata, MAX_METADATA_NODE_COUNT),
+        ):
+            if count_data_tree_nodes(tree, max_count) > max_count:
+                self._fbu.raise_validation_error(
+                    "%s has more than %d nodes (dicts, lists and values, a shared one counted each time it appears)"
+                    % (label, max_count)
+                )
         for label, tree in (("cryptoconf", cryptoconf), ("cryptainer_metadata", cryptainer_metadata)):
             location = find_ill_formed_text(tree)
             if location is not None:

@@ -576,15 +576,16 @@ the native and `wasm32-wasip1` builds of the Rust host tools.
 
 On macOS 27.3 arm64 (Apple M1, 2026-12-28), with Rust 1.96.1, wasm-bindgen-cli 0.2.130, `cargo-deny` 0.22.3, the
 Binaryen `version_133` that the script fetches, Node.js 26.15.1 and 22.24.0 (`WA_NODE_22`), Deno 2.9.10, Bun 1.4.5
-and the browsers of Playwright 1.65.1, `tox -e typescript_flightbox` passes every step but the two needing Firefox:
-the Rust checks and tests, the module builds and release checks, tsc and the package checks, Vitest under both
-Node.js versions, Deno and Bun, and the WASI host tools; in browser mode, the tests pass in Chromium and WebKit (330
-tests), and the page scenarios in Chromium. The Firefox of Playwright 1.65.1 (Firefox 159) does not start on that
-system ("Could not find profile folder", even without `-profile`), which fails the Firefox tests and stops the page
-scenarios before WebKit; run without Firefox, they pass in WebKit too. The golden cases, the decryption by
-wacryptolib and the interoperability tests, run by hand after the failed tox run, pass (1512 passed, 75 skipped).
-This run found that the native verdicts test still counted 148 device profile samples instead of 150, and that tsc
-failed on the staged builds when `WA_BUILD_ROOT` is outside the package; both are fixed.
+and the browsers of Playwright 1.65.1, `tox -e typescript_flightbox` passes every step, in 494 s: the Rust checks
+and tests, the module builds and release checks, tsc and the package checks, Vitest under both Node.js versions, in
+Chromium, Firefox and WebKit (495 tests), the page scenarios in the three browsers, Deno and Bun, the WASI host
+tools, then the golden cases, the decryption by wacryptolib and the interoperability tests (1512 passed, 75
+skipped). On macOS the script gives the browsers a home of their own (`CFFIXED_USER_HOME`, an empty directory of
+the build root): Playwright's Firefox reads `~/Library/Application Support/Firefox` even with its own profile, which
+macOS 27 does not let it create or read, and it otherwise exits at once with "Could not find profile folder"
+(microsoft/playwright#42768), with every Playwright version from 1.63 to 1.67. This run also found that the native
+verdicts test still counted 148 device profile samples instead of 150, and that tsc failed on the staged builds
+when `WA_BUILD_ROOT` is outside the package; both are fixed.
 
 - **Rust tests** (`rust/`): host-target unit tests, and `wasm-bindgen-test` suites under Node.js (profile verdicts
   against the native library, chunking, randomness, error locations, 10,000 mutated profiles, the memory bound,

@@ -203,8 +203,8 @@ The [`Example` functions](flightbox/example_test.go) show them too:
 
 ### Metadata
 
-The metadata argument of `NewInlineEncryptor`, `NewOffloadedEncryptor` and the helpers is `nil` or a
-`map[string]any` (any other value gives `ErrInvalidProfile`) whose values are:
+The metadata argument of `NewInlineEncryptor`, `NewOffloadedEncryptor`, `NewFlightboxFileEncryptor` and the
+helpers is `nil` or a `map[string]any` (any other value gives `ErrInvalidProfile`) whose values are:
 
 - `nil`, `bool`;
 - any signed or unsigned integer type, within the signed 64-bit range;
@@ -213,9 +213,12 @@ The metadata argument of `NewInlineEncryptor`, `NewOffloadedEncryptor` and the h
 - `[]any` and `map[string]any` of these.
 
 Anything else (floats, `time.Time`, structs, other map or slice types) gives `ErrUnsupportedType` with its
-location; a map with a key starting with `$` (an Extended JSON keyword map) gives `ErrInvalidProfile`; nesting
-deeper than the CBOR limit, a cyclic map included, gives `ErrNestingTooDeep`. The metadata are copied at
-creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes a WA-CBOR map into such a value.
+location; a single-key map whose key is one of the eight Extended JSON keywords of section 5.4 of the encryptor
+specification (`$binary`, `$uuid`, `$date`, `$numberInt`, `$numberLong`, `$numberDouble`, `$numberDecimal`,
+`$undefined`), at any depth, gives `ErrInvalidProfile` with its location, other keys starting with `$`, and maps of
+several keys, being accepted; nesting deeper than the CBOR limit, a cyclic map included, gives
+`ErrNestingTooDeep`. The metadata are copied at creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes
+a WA-CBOR map into such a value.
 
 - `nil` and a nil `map[string]any` both mean no metadata (`"cryptainer_metadata": null`); nested nil maps, slices
   and `[]byte` values are empty containers (`{}`, `[]` and an empty byte string).
@@ -228,7 +231,7 @@ creation. `flightbox.DecodeMetadataFromCBOR(data, limits)` decodes a WA-CBOR map
 ## Platform hooks
 
 The library has no global mutable state and reaches randomness and time only through the `PlatformHooks` of each
-encryptor, and only inside `NewInlineEncryptor` and `NewOffloadedEncryptor`:
+encryptor, and only inside `NewInlineEncryptor`, `NewOffloadedEncryptor` and `NewFlightboxFileEncryptor`:
 
 ```go
 type PlatformHooks interface {

@@ -44,10 +44,14 @@
   - retry a replacing rename refused for a short time, instead of failing a `--force` run.
 
   Verified by review.
-- [ ] 3.4 Mark RS-PAR-1 to RS-PAR-5 as fixed (RS-PAR-3 for its documentation part) in `___REVIEW_PARITY_RUST.md` (untracked, not committed), with the commits. Verified by review.
+- [x] 3.4 Mark RS-PAR-1 to RS-PAR-5 as fixed (RS-PAR-3 for its documentation part) in `___REVIEW_PARITY_RUST.md` (untracked, not committed), with the commits. Verified by review.
 
 ## 4. Verification
 
-- [ ] 4.1 Run `cargo test` and `cargo clippy --all-targets -- -D warnings` for `wa_flightbox_host_tools` (with `--features test-driver`) on Windows. Run `build_and_test_all_backends.sh` (tox `rust_flightbox`) in WSL. Verified by no failure.
-- [ ] 4.2 Run the interop suite on Windows with `WA_FLIGHTBOX_C_BUILD_DIR` set to the native Rust build, then together with the `wasm32-wasip1` launchers (tox `typescript_flightbox` or the launchers' directory). Verified by no failure, and by the forced subset passing ten times in a row (`-k forced -p no:randomly`). Before this change: 583 passed, 223 skipped, 1 intermittent failure.
-- [ ] 4.3 Run `openspec validate fix-rust-port-windows-renames-and-sibling-names --strict`. Verified by it passing.
+- [x] 4.1 Run `cargo test` and `cargo clippy --all-targets -- -D warnings` for `wa_flightbox_host_tools` (with `--features test-driver`) on Windows. Run `build_and_test_all_backends.sh` (tox `rust_flightbox`) in WSL. Verified by no failure.
+
+  Done on Windows 11 with Rust 1.96.1 MSVC: `cargo test` and `cargo clippy` pass, and `cargo doc` with `-D warnings` too. In WSL Ubuntu-24.04, tox `rust_flightbox` first failed at `cargo fmt --all --check` on the new unit test of task 1.1 (fixed by commit 4fd5af8), then passed: "All builds and tests passed", interop 2634 passed, 116 skipped, the new directory case running for every Rust build.
+- [x] 4.2 Run the interop suite on Windows with `WA_FLIGHTBOX_C_BUILD_DIR` set to the native Rust build, then together with the `wasm32-wasip1` launchers (tox `typescript_flightbox` or the launchers' directory). Verified by no failure, and by the forced subset passing ten times in a row (`-k forced -p no:randomly`). Before this change: 583 passed, 223 skipped, 1 intermittent failure.
+
+  Done with the launchers' directory and Node.js 26.13.1. Native Rust build: 710 passed, 243 skipped, no failure; the forced subset passed ten times in a row (22 passed, 13 skipped each). Native and `wasm32-wasip1` builds together: 1578 passed, 78 skipped, 4 failed. The 4 failures are `test_runs_skip_dangling_links_at_sibling_names` for the WASI build, all four cases, and come before this change (a WASI build of commit b5aab04 fails them the same way): under `node:wasi` on Windows, the exclusive creation follows a symbolic link to nothing. A probe created the link's target, and with the suite's absolute target the creation fails with `Error: cannot create ... (temporary file)`. This is outside this change, and is recorded in `___REVIEW_PARITY_RUST.md`, section (e), for arbitration.
+- [x] 4.3 Run `openspec validate fix-rust-port-windows-renames-and-sibling-names --strict`. Verified by it passing.

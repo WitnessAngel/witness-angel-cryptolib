@@ -13,7 +13,7 @@ from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, CryptainerEncryptor, 
     FLIGHTBOX_FILE_FORMAT, FlightboxFileStreamWriter, build_flightbox_head, dump_flightbox_document, \
     get_cryptainer_document_format
 from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_format, _write_bytes_or_delete_file, \
-    _ensure_cryptainer_targets_not_existing
+    _ensure_cryptainer_targets_not_existing, _ensure_cryptainer_targets_writable
 from wacryptolib.cryptainer._flightbox_file import DEFAULT_SYNC_INTERVAL, _PeriodicCommitClock, \
     _check_sync_interval, _commit_to_storage_device, _rename_without_replacing
 from wacryptolib.cryptainer._limits import DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, \
@@ -69,7 +69,10 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
     untouched (a final cryptainer appearing during the recording makes the finalization fail, the temporary
     cryptainer and the payload being then kept as after any failure). With `overwrite`, existing files are replaced:
     a flightbox file atomically, by the final rename, a document cryptainer and its payload by rewriting them, which
-    is not atomic.
+    is not atomic. An existing cryptainer file or payload file which can't be opened for writing (read-only
+    attribute on Windows, mode 0444 on POSIX systems, file locked by another program), and on Windows an existing
+    flightbox file with the read-only attribute, is then refused with a PermissionError naming it, at the same
+    point, before any key generation or random draw, so that the previous cryptainer is left whole.
 
     A failure of `encrypt_chunk()` or `finalize_cryptainer()` puts the pipeline in a failed state, where every further call
     raises an EncryptionError, so that no finished cryptainer gets written over a partial payload. The payload file
@@ -139,7 +142,9 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
                 % (cryptainer_filepath.name, CRYPTAINER_TEMP_SUFFIX)
             )
         self._overwrite = overwrite
-        if not overwrite:  # Before any encryption work, not only when the files get created
+        if overwrite:  # Before any encryption work, since the payload file would be truncated first
+            _ensure_cryptainer_targets_writable(cryptainer_filepath, offload_payload_ciphertext=True, is_streamed=True)
+        else:  # Before any encryption work, not only when the files get created
             _ensure_cryptainer_targets_not_existing(
                 cryptainer_filepath, offload_payload_ciphertext=True, is_streamed=True
             )

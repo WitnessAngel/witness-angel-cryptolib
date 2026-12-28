@@ -18,6 +18,7 @@ import errno
 import io
 import os
 from pathlib import Path
+import stat
 import struct
 import time
 from typing import Iterable, Optional
@@ -546,6 +547,21 @@ def _ensure_paths_not_existing(paths) -> None:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(path))
 
 
+def _ensure_flightbox_file_replaceable(filepath) -> None:
+    """On Windows, raise PermissionError, naming it, if an existing file at `filepath` has the read-only attribute,
+    which would make the final rename over it fail once the whole recording is written; the entry itself is tested,
+    a symbolic link being replaced by the rename, not followed. Nothing is checked on POSIX systems, where a rename
+    replaces a read-only file."""
+    if os.name != "nt":
+        return
+    try:
+        file_attributes = os.lstat(filepath).st_file_attributes
+    except FileNotFoundError:
+        return
+    if file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+        raise PermissionError(errno.EACCES, "Read-only file can't be replaced", os.fspath(filepath))
+
+
 def _commit_to_storage_device(stream):
     stream.flush()
     os.fsync(stream.fileno())
@@ -723,10 +739,14 @@ def write_flightbox_file(
 
     Unless `overwrite` is True, an existing file of the final name, or of the temporary name, is refused with
     FileExistsError (naming it) before anything is encoded or written, and left untouched, even if it appears during
-    the writing. With `overwrite`, the final file is replaced atomically, by the rename."""
+    the writing. With `overwrite`, the final file is replaced atomically, by the rename; on Windows, an existing
+    final file with the read-only attribute, which this rename can't replace, is refused with PermissionError (naming
+    it) before anything is encoded or written."""
     filepath = Path(filepath)
     temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
-    if not overwrite:
+    if overwrite:
+        _ensure_flightbox_file_replaceable(filepath)
+    else:
         _ensure_paths_not_existing([filepath, temporary_filepath])
     head_bytes, ciphertext_blocks, tail_bytes = _prepare_one_call_flightbox_file(
         cryptainer, payload_ciphertext=payload_ciphertext, ciphertext_blocks=ciphertext_blocks

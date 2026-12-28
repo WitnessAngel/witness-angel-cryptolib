@@ -9,7 +9,7 @@ from pathlib import Path
 from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, OFFLOADED_PAYLOAD_FILENAME_SUFFIX, \
     OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER, PAYLOAD_CIPHERTEXT_LOCATIONS, _get_cryptainer_inline_ciphertext_value, \
     FLIGHTBOX_FILE_FORMAT, FLIGHTBOX_FILE_LABEL, read_flightbox_file, write_flightbox_file, is_flightbox_file_content
-from wacryptolib.cryptainer._flightbox_file import _ensure_paths_not_existing
+from wacryptolib.cryptainer._flightbox_file import _ensure_paths_not_existing, _ensure_flightbox_file_replaceable
 from wacryptolib.exceptions import SchemaValidationError
 from wacryptolib.utilities import DocumentFormat, dump_to_document_bytes, get_recognized_extension, \
     load_from_document_bytes, FLIGHTBOX_FILE_EXTENSION
@@ -69,6 +69,32 @@ def _ensure_cryptainer_targets_not_existing(
             cryptainer_filepath, offload_payload_ciphertext=offload_payload_ciphertext, is_streamed=is_streamed
         )
     )
+
+
+def _ensure_cryptainer_targets_writable(
+    cryptainer_filepath, *, offload_payload_ciphertext: bool, is_streamed: bool
+) -> None:
+    """Raise PermissionError (or another OSError), naming it, for the first existing target of an overwriting write
+    of a cryptainer which this write would fail to replace, so that the previous cryptainer is left whole.
+
+    The existing cryptainer file of a document format, then its payload file (when offloaded or streamed), is
+    opened for writing without being truncated, then closed at once: this fails for a file with the read-only
+    attribute (Windows), the mode 0444 (POSIX), or locked by another program. A flightbox file is only replaced by a
+    rename, which fails only for a file with the read-only attribute, on Windows (see
+    `_ensure_flightbox_file_replaceable()`). Missing targets (dangling symlinks included) are accepted."""
+    cryptainer_filepath = Path(cryptainer_filepath)
+    if _is_flightbox_filename(cryptainer_filepath):
+        _ensure_flightbox_file_replaceable(cryptainer_filepath)
+        return
+    target_paths = [cryptainer_filepath]
+    if offload_payload_ciphertext or is_streamed:
+        target_paths.append(_get_offloaded_file_path(cryptainer_filepath))
+    for target_path in target_paths:
+        try:
+            with open(os.fspath(target_path), "r+b"):  # Needs write access, but neither truncates nor writes
+                pass
+        except FileNotFoundError:
+            continue
 
 
 def _write_bytes_or_delete_file(
@@ -144,6 +170,11 @@ def dump_cryptainer_to_filesystem(
     FileExistsError naming it, before anything is serialized or written, and left untouched; the files are created
     exclusively, so that a target appearing meanwhile (e.g. written by another process) is refused too.
 
+    With `overwrite`, an existing cryptainer file or payload file which can't be opened for writing (read-only
+    attribute on Windows, mode 0444 on POSIX systems, file locked by another program), and on Windows an existing
+    flightbox file with the read-only attribute, is refused with a PermissionError naming it, at the same point,
+    so that the previous cryptainer is left whole instead of losing its rewritten payload file.
+
     The cryptainer is written as a flightbox file if the filename, without its potential temporary suffix "~", ends
     with ".flightbox", in WA-CBOR if it ends with ".cbor" (both in any letter case), else in Extended JSON; it is
     written at the exact path given.
@@ -168,7 +199,11 @@ def dump_cryptainer_to_filesystem(
             overwrite=overwrite,
         )
         return
-    if not overwrite:  # Before any serialization or write
+    if overwrite:  # Before any serialization or write, since the payload file would be rewritten first
+        _ensure_cryptainer_targets_writable(
+            cryptainer_filepath, offload_payload_ciphertext=offload_payload_ciphertext, is_streamed=False
+        )
+    else:
         _ensure_cryptainer_targets_not_existing(
             cryptainer_filepath, offload_payload_ciphertext=offload_payload_ciphertext, is_streamed=False
         )

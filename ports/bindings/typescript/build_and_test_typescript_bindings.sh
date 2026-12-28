@@ -499,10 +499,17 @@ stage_and_compile() {
     cp "$glue_dir/wa_flightbox_wasm.d.ts" "$stage_dir/"
     "$NODE" "$SOURCE_DIR/scripts/generate_error_kinds.mjs" "$(native_path "$glue_dir/wa_flightbox_wasm.js")" \
         "$(native_path "$glue_dir/wa_flightbox_wasm_bg.wasm")" "$(native_path "$stage_dir/error_kinds.ts")" || return 1
+    # The stage may be outside the source tree (WA_BUILD_ROOT), with neither the binding's package.json nor its
+    # node_modules above it: the stage gets its own "type": "module", without which nodenext compiles the sources as
+    # CommonJS, and typeRoots points at the binding's node_modules, where tsc finds @types/node
+    printf '{ "type": "module" }\n' >"$stage_dir/package.json"
     cat >"$stage_dir/tsconfig.json" <<EOF
 {
   "extends": "$(native_path "$SOURCE_DIR/tsconfig.json")",
-  "compilerOptions": { "rootDir": ".", "outDir": "$(native_path "$output_dir")", "noEmit": false },
+  "compilerOptions": {
+    "rootDir": ".", "outDir": "$(native_path "$output_dir")", "noEmit": false,
+    "typeRoots": ["$(native_path "$SOURCE_DIR/node_modules/@types")"]
+  },
   "include": ["./**/*.ts"]
 }
 EOF

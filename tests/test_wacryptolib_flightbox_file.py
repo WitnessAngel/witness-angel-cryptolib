@@ -852,6 +852,39 @@ def test_one_call_write_without_overwriting(tmp_path):
     assert path.read_bytes() == expected_bytes
 
 
+def test_one_call_write_with_overwrite_deletes_a_leftover_temporary_link(tmp_path):
+    cryptainer = _encrypt_cryptainer(b"x")
+    storage_dir = tmp_path / "storage"
+    storage_dir.mkdir()
+    path = storage_dir / "x.flightbox"
+    temporary_path = storage_dir / "x.flightbox~"
+    victim_path = tmp_path / "victim.txt"
+    victim_path.write_bytes(b"victim content")
+    try:
+        os.symlink(victim_path, temporary_path)
+    except (OSError, NotImplementedError) as exc:  # E.g. Windows without the privilege of creating symbolic links
+        pytest.skip("Symbolic links can't be created here: %s" % exc)
+
+    write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=True)
+    assert victim_path.read_bytes() == b"victim content"  # The link was removed, not followed
+    assert not path.is_symlink() and path.is_file()
+    assert sorted(p.name for p in storage_dir.iterdir()) == ["x.flightbox"]
+    assert read_flightbox_file(path).payload_ciphertext == b"abc"
+
+
+def test_one_call_write_with_overwrite_refuses_a_directory_at_the_temporary_name(tmp_path):
+    cryptainer = _encrypt_cryptainer(b"x")
+    path = tmp_path / "x.flightbox"
+    temporary_path = tmp_path / "x.flightbox~"
+    temporary_path.mkdir()
+    (temporary_path / "inside").write_bytes(b"inside")
+    with pytest.raises(OSError) as exc_info:
+        write_flightbox_file(path, cryptainer, payload_ciphertext=b"abc", overwrite=True)
+    assert exc_info.value.filename == str(temporary_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["x.flightbox~"]
+    assert (temporary_path / "inside").read_bytes() == b"inside"
+
+
 @pytest.mark.parametrize("os_name", ["nt", "posix", "posix_without_hard_links"])
 def test_rename_without_replacing(tmp_path, os_name):
     if os_name == "nt" and os.name != "nt":

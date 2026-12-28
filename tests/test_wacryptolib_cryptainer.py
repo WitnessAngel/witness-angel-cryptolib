@@ -7059,6 +7059,133 @@ def test_cryptainer_encryption_stream_with_overwrite(tmp_path, cryptainer_name):
     assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"newer"
 
 
+def _skip_if_permissions_are_ignored():
+    if os.name == "posix" and os.geteuid() == 0:
+        pytest.skip("Root ignores the file modes")
+
+
+def _make_read_only(path):
+    import stat
+
+    os.chmod(path, stat.S_IREAD)  # The read-only attribute on Windows, the mode 0444 on POSIX systems
+
+
+def _make_writable(path):
+    import stat
+
+    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("writer", ["pipeline", "dump"])
+@pytest.mark.parametrize("read_only_name", ["x.crypt.json", "x.crypt.json.payload"])
+def test_overwriting_refuses_unwritable_document_targets_before_any_work(tmp_path, writer, read_only_name):
+    _skip_if_permissions_are_ignored()
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / "x.crypt.json"
+    old_cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"old payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=keystore_pool
+    )
+    dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=old_cryptainer, offload_payload_ciphertext=True)
+    new_cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"new payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=keystore_pool
+    )
+    snapshot = _get_directory_contents(tmp_path)
+    assert sorted(snapshot) == ["x.crypt.json", "x.crypt.json.payload"]
+
+    read_only_path = tmp_path / read_only_name
+    _make_read_only(read_only_path)
+    try:
+        with pytest.raises(PermissionError) as exc_info:
+            if writer == "pipeline":
+                with patch.object(FlightboxUtilitiesImpl, "generate_symkey", side_effect=AssertionError("Key drawn")):
+                    _build_pipeline_for_overwrite_tests(
+                        cryptainer_filepath, keystore_pool=keystore_pool, overwrite=True
+                    )
+            else:
+                dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=new_cryptainer, overwrite=True)
+        assert exc_info.value.filename == str(read_only_path)
+        assert _get_directory_contents(tmp_path) == snapshot
+    finally:
+        _make_writable(read_only_path)
+
+    # The previous cryptainer still decrypts
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"old payload"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="A rename replaces a read-only file on POSIX systems")
+@pytest.mark.parametrize("writer", ["pipeline", "dump"])
+def test_overwriting_refuses_a_read_only_flightbox_file_on_windows(tmp_path, writer):
+    keystore_pool = InMemoryKeystorePool()
+    cryptainer_filepath = tmp_path / "x.flightbox"
+    cryptainer = encrypt_payload_into_cryptainer(
+        payload=b"payload", cryptoconf=SIMPLE_CRYPTOCONF, cryptainer_metadata=None, keystore_pool=keystore_pool
+    )
+    cryptainer_filepath.write_bytes(b"old flightbox file")
+    _make_read_only(cryptainer_filepath)
+    try:
+        with pytest.raises(PermissionError) as exc_info:
+            if writer == "pipeline":
+                with patch.object(FlightboxUtilitiesImpl, "generate_symkey", side_effect=AssertionError("Key drawn")):
+                    _build_pipeline_for_overwrite_tests(
+                        cryptainer_filepath, keystore_pool=keystore_pool, overwrite=True
+                    )
+            else:
+                dump_cryptainer_to_filesystem(cryptainer_filepath, cryptainer=cryptainer, overwrite=True)
+        assert exc_info.value.filename == str(cryptainer_filepath)
+        assert _get_directory_contents(tmp_path) == {"x.flightbox": b"old flightbox file"}  # No "x.flightbox~"
+    finally:
+        _make_writable(cryptainer_filepath)
+
+
+def _symlink_or_skip(target, link):
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as exc:  # E.g. Windows without the privilege of creating symbolic links
+        pytest.skip("Symbolic links can't be created here: %s" % exc)
+
+
+@pytest.mark.parametrize("cryptainer_name", ["x.flightbox", "x.crypt.json"])
+def test_overwriting_deletes_a_leftover_temporary_link_without_following_it(tmp_path, cryptainer_name):
+    keystore_pool = InMemoryKeystorePool()
+    storage_dir = tmp_path / "storage"
+    storage_dir.mkdir()
+    victim_path = tmp_path / "victim.txt"
+    victim_path.write_bytes(b"victim content")
+    cryptainer_filepath = storage_dir / cryptainer_name
+    temporary_filepath = storage_dir / (cryptainer_name + "~")
+    _symlink_or_skip(victim_path, temporary_filepath)
+
+    pipeline = _build_pipeline_for_overwrite_tests(
+        cryptainer_filepath, keystore_pool=keystore_pool, overwrite=True, dump_initial_cryptainer=True
+    )
+    assert victim_path.read_bytes() == b"victim content"
+    assert not temporary_filepath.is_symlink() and temporary_filepath.is_file()
+    if not cryptainer_name.endswith(".flightbox"):  # The savegame holds the initial cryptainer
+        savegame = load_cryptainer_from_filesystem(temporary_filepath, include_payload_ciphertext=False)
+        assert savegame["cryptainer_state"] == CRYPTAINER_STATES.STARTED
+    pipeline.encrypt_chunk(b"new")
+    pipeline.finalize_cryptainer()
+
+    assert victim_path.read_bytes() == b"victim content"
+    assert not cryptainer_filepath.is_symlink() and cryptainer_filepath.is_file()
+    assert not os.path.lexists(temporary_filepath)
+    cryptainer = load_cryptainer_from_filesystem(cryptainer_filepath, include_payload_ciphertext=True)
+    assert decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)[0] == b"new"
+
+
+def test_overwriting_refuses_a_directory_at_the_temporary_flightbox_name(tmp_path):
+    cryptainer_filepath = tmp_path / "x.flightbox"
+    temporary_filepath = tmp_path / "x.flightbox~"
+    temporary_filepath.mkdir()
+    (temporary_filepath / "inside").write_bytes(b"inside")
+    with pytest.raises(OSError) as exc_info:
+        _build_pipeline_for_overwrite_tests(cryptainer_filepath, overwrite=True)
+    assert exc_info.value.filename == str(temporary_filepath)
+    assert sorted(os.listdir(tmp_path)) == ["x.flightbox~"]
+    assert _get_directory_contents(temporary_filepath) == {"inside": b"inside"}
+
+
 @pytest.mark.parametrize("cryptainer_file_format", [DocumentFormat.JSON, DocumentFormat.CBOR, FLIGHTBOX_FILE_FORMAT])
 @pytest.mark.parametrize("offload_payload_ciphertext", [True, False])
 def test_cryptainer_storage_refuses_existing_cryptainers(tmp_path, cryptainer_file_format, offload_payload_ciphertext):

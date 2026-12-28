@@ -714,6 +714,8 @@ def encrypt(
             )
         except FileExistsError as exc:  # A target file appeared since the early check, e.g. from a concurrent run
             raise click.UsageError("Target file '%s' already exists, use --force to overwrite it" % exc.filename)
+        except OSError as exc:  # E.g. a read-only target replaced with --force, refused before any write
+            raise click.ClickException("Couldn't write cryptainer '%s': %s" % (cryptainer_filepath, exc))
         except SchemaValidationError as exc:  # E.g. an encryption limit, checked before any file is written
             raise click.UsageError("Cryptoconf file '%s' is invalid: %s" % (cryptoconf_file_name, exc))
         assert not payload_handle.closed, payload_handle  # We do not automatically alter the file handle

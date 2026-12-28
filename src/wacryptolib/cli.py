@@ -7,6 +7,7 @@ import logging
 from contextlib import contextmanager, suppress
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from datetime import timedelta
@@ -1513,6 +1514,40 @@ def _get_temporary_sibling_path(path):
     return os.path.join(os.path.dirname(os.path.abspath(path)), ".convert-format-%s.tmp" % os.urandom(8).hex())
 
 
+def _ensure_converted_targets_replaceable(paths):
+    """On Windows, refuse an existing target with the read-only attribute, which os.replace() can't replace, before
+    any file is written; a rename replaces a read-only file on POSIX systems, where nothing is checked. The entry
+    itself is tested, a symbolic link being replaced, not followed."""
+    if os.name != "nt":
+        return
+    for path in paths:
+        try:
+            file_attributes = os.lstat(path).st_file_attributes
+        except FileNotFoundError:
+            continue
+        if file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            raise click.ClickException("Couldn't write converted document: '%s' is read-only" % path)
+
+
+def _remove_conversion_file(path, shared_with_target=None):
+    """Delete a temporary or backup file of a conversion, ignoring errors. On Windows, a file which got the read-only
+    attribute (copied from its target, or, for a backup hard link, shared with the target made read-only during the
+    run) is made writable first, and `shared_with_target`, the target sharing the backup, gets this attribute back."""
+    try:
+        os.remove(path)
+        return
+    except OSError:
+        if os.name != "nt":
+            return
+    with suppress(OSError):
+        if not os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            return  # Missing, or not deletable for another reason (e.g. opened by another program)
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)  # Clears the read-only attribute
+        os.remove(path)
+        if shared_with_target is not None and os.path.lexists(shared_with_target):
+            os.chmod(shared_with_target, stat.S_IREAD)  # Its attribute was cleared with the one of its hard link
+
+
 def _replace_files_atomically(file_writers):
     """Write each file to a temporary file of its target directory, then, once all of them are written, move them
     over their targets, in order. On failure, delete the temporary files, put back the targets already replaced
@@ -1558,13 +1593,11 @@ def _replace_files_atomically(file_writers):
                 if backup_path:
                     logger.error("Its previous content is kept in '%s'", backup_path)
                     kept_backup_paths.append(backup_path)
-        for _path, _existed, backup_path in replacements:
-            if backup_path and backup_path not in kept_backup_paths:
-                with suppress(OSError):
-                    os.remove(backup_path)
+        for path, _existed, backup_path in replacements:
+            if backup_path and backup_path not in kept_backup_paths:  # Still a hard link of its target, if any
+                _remove_conversion_file(backup_path, shared_with_target=path)
         for temporary_path in temporary_paths:
-            with suppress(OSError):
-                os.remove(temporary_path)
+            _remove_conversion_file(temporary_path)
         raise
     for _path, _existed, backup_path in replacements:
         if backup_path:
@@ -1588,6 +1621,7 @@ def _write_converted_files(file_writers, force):
     left after a failure."""
     with _converted_file_writing_errors_as_click_errors():
         if force:
+            _ensure_converted_targets_replaceable([path for path, _writer in file_writers])  # Before any write
             _replace_files_atomically(file_writers)
         else:
             _write_new_files_exclusively(file_writers)  # Never clobbers a file appeared since the early check

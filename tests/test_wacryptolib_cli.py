@@ -2599,8 +2599,18 @@ def test_cli_convert_format_forced_over_read_only_targets_on_windows(tmp_path):
         try:
             result = _invoke_convert_format(runner, ["conf.json", "--force"])
             _check_clean_write_error(result, "conf.cbor")
+            assert "is read-only" in result.stderr
             assert pathlib.Path("conf.cbor").read_bytes() == b"old cbor"
             assert _list_filenames() == ["conf.cbor", "conf.json"]  # No temporary nor backup file left
+
+            # A target made read-only after the early check: the replacement fails, and the cleanup deletes the
+            # read-only temporary file and hard link backup, the target keeping its read-only attribute
+            with mock.patch("wacryptolib.cli._ensure_converted_targets_replaceable"):
+                result = _invoke_convert_format(runner, ["conf.json", "--force"])
+            _check_clean_write_error(result, "conf.cbor")
+            assert pathlib.Path("conf.cbor").read_bytes() == b"old cbor"
+            assert _list_filenames() == ["conf.cbor", "conf.json"]
+            assert not os.access("conf.cbor", os.W_OK)
         finally:
             _set_read_only("conf.cbor", read_only=False)
         for name in ("conf.json", "conf.cbor"):

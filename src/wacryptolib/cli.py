@@ -237,6 +237,18 @@ def _load_document_from_click_file(file):
         raise click.UsageError("Couldn't load document file '%s': %s" % (filename or "-", exc))
 
 
+_CRYPTAINER_NAME_ERROR = "Cryptainer name must be a file name, without path separators (nor colons, on Windows)"
+
+
+def _ensure_cryptainer_name_is_basename(cryptainer_name):
+    """Refuse, as a usage error naming it, a cryptainer name which isn't a file basename of the storage directory
+    (a path, ".", "..", a name holding NUL, or a colon on Windows), before the storage is touched."""
+    if not is_file_basename(cryptainer_name):
+        raise click.BadParameter(
+            "%s: '%s'" % (_CRYPTAINER_NAME_ERROR, cryptainer_name), param_hint="'CRYPTAINER_NAME'"
+        )
+
+
 def _split_typed_cryptainer_suffix(name):
     """Split a typed cryptainer name into its basename (kept as typed) and its format, or return None if it doesn't
     end with a cryptainer suffix (.crypt.json, .crypt.cbor, .flightbox or legacy .crypt, in any letter case); a
@@ -1219,6 +1231,7 @@ def validate_cryptainer(ctx, cryptainer_name):
 
     A flightbox file is also invalid when its documents disagree, or when it holds a damaged item.
     """
+    _ensure_cryptainer_name_is_basename(cryptainer_name)
     try:
         cryptainer_storage = _get_cryptainer_storage(ctx)
         cryptainer_storage.check_cryptainer_sanity(cryptainer_name)  # Fails on an error finding of a flightbox file
@@ -1229,6 +1242,8 @@ def validate_cryptainer(ctx, cryptainer_name):
         raise click.UsageError(str(exc))
     except _DOCUMENT_LOADING_ERRORS as exc:  # Unparseable cryptainer file, e.g. truncated or with a duplicate key
         raise click.UsageError("Cryptainer file '%s' is invalid: %s" % (cryptainer_name, exc))
+    except OSError as exc:  # E.g. a missing cryptainer or payload file
+        raise click.ClickException("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
 
 
 @cryptainer_group.command("summarize")
@@ -1236,6 +1251,7 @@ def validate_cryptainer(ctx, cryptainer_name):
 @click.pass_context
 def summarize_cryptainer(ctx, cryptainer_name):
     """Display a summary of a cryptainer structure"""
+    _ensure_cryptainer_name_is_basename(cryptainer_name)
     cryptainer_storage = _get_cryptainer_storage(ctx)
     # The payload is not needed, so neither the payload file nor the chunks of a flightbox file are read
     try:
@@ -1244,6 +1260,8 @@ def summarize_cryptainer(ctx, cryptainer_name):
         raise click.UsageError(str(exc))
     except _DOCUMENT_LOADING_ERRORS as exc:  # Unparseable cryptainer file, e.g. truncated or with a duplicate key
         raise click.UsageError("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
+    except OSError as exc:  # E.g. a missing cryptainer file
+        raise click.ClickException("Couldn't load cryptainer '%s': %s" % (cryptainer_name, exc))
     text_summary = get_cryptoconf_summary(cryptainer)  # Works with cryptainers too
     click.echo("\n" + text_summary, nl=False)
 
@@ -1253,6 +1271,7 @@ def summarize_cryptainer(ctx, cryptainer_name):
 @click.pass_context
 def delete_cryptainer(ctx, cryptainer_name):
     """Delete a local cryptainer"""
+    _ensure_cryptainer_name_is_basename(cryptainer_name)
     cryptainer_storage = _get_cryptainer_storage(ctx)
     try:
         if not cryptainer_storage.is_valid_cryptainer_name(cryptainer_name):
@@ -1341,6 +1360,7 @@ def decrypt(ctx, cryptainer_name, output_file, passphrases, allow_errors, allow_
 
     An existing output file is not overwritten, unless --force is used.
     """
+    _ensure_cryptainer_name_is_basename(cryptainer_name)  # Else the default output path would be outside too
 
     if output_file:
         if output_file.name:  # Not e.g. "." or "/", which fail later on as directories

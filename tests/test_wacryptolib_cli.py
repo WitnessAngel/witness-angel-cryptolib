@@ -1363,8 +1363,9 @@ def test_cli_cryptainer_validate(tmp_path):
     base_args = ["--cryptainer-storage", str(cryptainer_storage_path)]
 
     result = runner.invoke(cli, base_args + ["cryptainer", "validate", "unexistingfile"])
-    assert result.exit_code == 1  # Raised by wacryptolib code and not Click
-    assert "No such file or directory" in str(result.exc_info[1])
+    assert result.exit_code == 1  # A missing cryptainer is reported without a traceback
+    assert isinstance(result.exception, SystemExit), result.exc_info
+    assert "Couldn't load cryptainer 'unexistingfile'" in result.stderr
 
     result = runner.invoke(cli, base_args + ["cryptainer", "validate", "goodfile.crypt.json"], catch_exceptions=False)
     assert result.exit_code == 0

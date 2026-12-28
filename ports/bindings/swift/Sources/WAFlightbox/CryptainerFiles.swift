@@ -86,7 +86,9 @@ public enum CryptainerFiles {
     /// file is synchronized and closed before the cryptainer file is created. On any failure, the files created are
     /// removed and the error is thrown: an error of `nextChunk` or of a file unchanged, the error of a file that
     /// cannot be created in the `NSPOSIXErrorDomain` domain, a basename that is not a file name as the
-    /// invalid-argument error, a closed profile as the wrong-state error.
+    /// invalid-argument error, a closed profile as the wrong-state error. A basename is not a file name when its
+    /// normalized form is empty, `.` or `..`, or holds a `/` or a NUL anywhere, whatever follows them (a combining
+    /// mark included); it is refused before any file is created.
     ///
     /// A flightbox file is written as `<name>.flightbox~` (`temporaryFileSuffix`), which is refused too when it exists
     /// (the leftover of an unfinished recording, left unchanged). That temporary file is created exclusively by the
@@ -109,7 +111,11 @@ public enum CryptainerFiles {
         nextChunk: () throws -> Data?
     ) throws -> EncryptedFiles {
         let stem = normalizedCryptainerBasename(basename)
-        guard !stem.isEmpty, stem != ".", stem != "..", !stem.contains("/"), !stem.contains("\0") else {
+        // On the UTF-8 bytes, which name the files: String.contains compares grapheme clusters, and misses a "/" or
+        // a NUL followed by a combining mark (one Character with it), which NFC keeps as two scalars. The bytes 0x2F
+        // and 0x00 occur in the encoding of no other scalar
+        guard !stem.isEmpty, stem != ".", stem != "..", !stem.utf8.contains(UInt8(ascii: "/")), !stem.utf8.contains(0)
+        else {
             throw FlightboxError(status: .invalidArgument, location: "basename")
         }
         if layout == .flightboxFile {

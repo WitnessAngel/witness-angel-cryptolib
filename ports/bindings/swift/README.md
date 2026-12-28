@@ -100,7 +100,10 @@ are the same).
     or `.flightboxFile`, a single flightbox file named `flightboxFileName(basename:)` (see "Flightbox files"); it
     replaces the `offloaded:` parameter of earlier versions. The basename is converted to Unicode NFC (CLI
     specification section 2.5) and the directory used as given; the names reach the file system as these bytes, not
-    through Foundation's file system representation, which decomposes them on Apple systems. Files are created with
+    through Foundation's file system representation, which decomposes them on Apple systems. A basename that is not
+    a file name, its normalized form (below) being empty, `.` or `..`, or holding a `/` or a NUL anywhere, whatever
+    follows them (a combining mark included, the check being on the UTF-8 bytes), is refused with the
+    invalid-argument error before any file is created. Files are created with
     `O_EXCL`: an existing file is never overwritten, the helper throwing the POSIX `EEXIST` error (an `NSError` of
     `NSPOSIXErrorDomain`) and leaving the file unchanged. The payload file is synchronized and closed before the
     cryptainer file is created. On any failure, the files created are removed;

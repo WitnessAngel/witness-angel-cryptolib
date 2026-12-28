@@ -585,3 +585,14 @@ both backends with both formats, JSON-only and CBOR-only builds, sanitizers, a C
 fuzzing per target, the Cortex-M4 builds, and `scripts/flightbox/check_retired_api_names.py --tree c`, which
 checks that the public headers use none of the retired API names (skipped when no Python is found). `tox -e
 c_flightbox` runs it, then the interop tests.
+
+On macOS 27.3 arm64 (Apple M1, 2026-12-28), with `WA_CC=/usr/bin/clang` (Apple clang 21.0.0: macOS has no GCC
+with ASan, so the `gcc_*` builds use Apple clang), `WA_CLANG` naming the Clang 23.1.8 of Homebrew's `llvm` (Apple
+clang has no libFuzzer), CMake 4.5.2 and Ninja 1.11.1, `WA_FUZZ_SECONDS=10 tox -e c_flightbox` passes every step
+before the Cortex-M4 builds: the seven host builds and their unit tests (177 tests, both backends, ASan/UBSan) and
+the three fuzz targets. The Cortex-M4 builds need an `arm-none-eabi-gcc` with its C library, such as the Arm GNU
+Toolchain: Homebrew's has none, and stops at `stdint.h`. The interop tests, which tox did not reach after them,
+pass when run by hand on the two GCC-named builds (1522 passed, 30 skipped). This run found that the symbol check
+of the single-format builds checked nothing on macOS, where Mach-O puts an underscore before C names; it now takes
+that prefix, and `test_wa_library_symbols_check_finds_enabled_format` checks that it finds the symbols of an
+enabled writer.

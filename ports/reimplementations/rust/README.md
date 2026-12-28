@@ -414,7 +414,7 @@ target/debug/wa_flightbox_encrypt_file_cli -p device_profile.cbor --format fligh
 The last component of the output basename (`-o`, or the input path) is converted to Unicode NFC before the suffixes
 are handled, as in the C tools; directories and the paths of the inputs are used as given.
 
-The whole matrix, on Linux or WSL: `build_and_test_all_backends.sh` (formatting and lints, both backends,
+The whole matrix, on Linux, WSL or macOS: `build_and_test_all_backends.sh` (formatting and lints, both backends,
 single-format builds with a symbol check of the disabled format, Cortex-M33 and Cortex-M4 builds with their
 sizes, fuzz smoke runs, `cargo deny`), then the interoperability tests against wacryptolib, which live in the C
 tree and drive any mix of C and Rust builds:
@@ -434,6 +434,15 @@ The script needs, beyond Rust: libclang and a C compiler (wolfCrypt backend), `a
 sizes), a nightly toolchain with `cargo-fuzz`, and `cargo-deny`. It skips, with a message, the steps whose tool
 is missing, unless `WA_REQUIRE_ALL_STEPS=1`. When the C builds of `tox -e c_flightbox` exist, they join the
 interoperability run, which then compares Rust and C outputs.
+
+On macOS 27.3 arm64 (Apple M1, 2026-12-28), `tox -e rust_flightbox` passes with no step skipped: Rust 1.96.1 with
+its two embedded targets, a nightly toolchain (1.103.0-nightly, 2026-12-27) with `cargo-fuzz` 0.13.2, `cargo-deny`
+0.22.3, the libclang of Homebrew's `llvm` 23.1.8 (`LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib`), Homebrew's
+`arm-none-eabi` binutils 2.47 for the code sizes, and the wolfSSL 5.8.4 sources fetched by the C build
+(`WA_WOLFSSL_SOURCE_DIR`). The cargo tests (572 passed, 9 ignored), the symbol checks with `nm -C`, the four
+footprint probes and 10 s of fuzzing per target pass, then the interoperability tests with the C builds of `tox -e
+c_flightbox` (3774 passed, 112 skipped), in 874 s. This run found two broken intra-doc links in
+`OutputSink::finish`, which failed `cargo doc` with `-D warnings` on every platform.
 
 The host tools also build for `wasm32-wasip1` (`cargo build --release --target wasm32-wasip1 -p
 wa_flightbox_host_tools --features test-driver`), where their `build-info` reports `"target_architecture": "wasm32"`. The TypeScript

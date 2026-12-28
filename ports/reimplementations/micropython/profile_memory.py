@@ -9,6 +9,8 @@ gc only runs when the heap is exhausted, so this is an upper bound of the peak) 
 "retained" (after a gc, i.e. the result and imported modules). On CPython, tracemalloc gives the exact "peak" and
 "retained", of Python objects only (not of C backends). To find the real limit on MicroPython, shrink the heap until a
 MemoryError occurs: `micropython -X heapsize=512k profile_memory.py`. Each stage runs twice: "cold" (including lazy imports) then "warm" (steady state).
+Payload chunks are encrypted by a PayloadEncryptor (step 2), around a symkey drawn for each run, outside the measured
+section; one-shot encrypt_bytestring() is only profiled for key wrapping (ECIES_X25519).
 """
 import sys
 
@@ -33,6 +35,7 @@ import logging
 from uuid import UUID
 
 from cryptainer.flightbox_utilities_implementation import FlightboxUtilitiesImpl, ValidatingFlightBox, AUTHENTICATOR_TRUSTEE
+from cryptainer.payload_encryption import PayloadEncryptor
 
 IS_MICROPYTHON = sys.implementation.name == "micropython"
 if not IS_MICROPYTHON:
@@ -87,11 +90,20 @@ def _heap_used():
     return tracemalloc.get_traced_memory()[0]
 
 
-def run_stage(name, func):
-    """Run a stage twice: the first call is "cold" (lazy imports included), the second "warm" (steady state)."""
-    result = _run_once(name + " [cold]", func)
-    if result is not None:
-        result = _run_once(name + " [warm]", func)
+def run_stage(name, func, prepare=None):
+    """Run a stage twice: the first call is "cold" (lazy imports included), the second "warm" (steady state).
+
+    If given, prepare() is called before each run, outside the measured section, and its result is passed to func:
+    e.g. to draw a fresh symkey for each run, since a symkey must encrypt only once."""
+    result = None
+    for run in ("cold", "warm"):
+        if prepare is None:
+            result = _run_once("%s [%s]" % (name, run), func)
+        else:
+            prepared = prepare()
+            result = _run_once("%s [%s]" % (name, run), lambda: func(prepared))
+        if result is None:  # MemoryError
+            break
     return result
 
 
@@ -121,6 +133,21 @@ def _run_once(name, func):
     return result
 
 
+def _payload_secrets(fbutils, cipher_algo):
+    """The secrets of step 1 for a single payload cipher layer, around a fresh symkey."""
+    symkey = fbutils.generate_symkey(cipher_algo)
+    return dict(payload_plaintext_hash_algos=[],
+                payload_cipher_layer_extracts=[dict(cipher_algo=cipher_algo, symkey=symkey, hash_algos=[])])
+
+
+def _encrypt_payload(secrets, chunk):
+    """Encrypt a one-chunk payload with a PayloadEncryptor, and return its ciphertext and payload MACs."""
+    encryptor = PayloadEncryptor(secrets)
+    ciphertext = encryptor.encrypt(chunk)
+    last_bytes, payload_macs_list = encryptor.finalize()
+    return ciphertext + last_bytes, payload_macs_list
+
+
 def main():
     chunk_size = int(sys.argv[1]) if len(sys.argv) > 1 else 4096
     logger = logging.getLogger()
@@ -134,11 +161,12 @@ def main():
 
     chunk = bytes(range(256)) * (chunk_size // 256) + bytes(chunk_size % 256)
 
+    # Payload chunks go through PayloadEncryptor (step 2), with secrets around a symkey drawn for each run
     for cipher_algo in ("AES_CBC", "CHACHA20_POLY1305"):
-        key_dict = fbutils.generate_symkey(cipher_algo)
-        run_stage("encrypt chunk %s" % cipher_algo,
-                  lambda: fbutils.encrypt_bytestring(chunk, cipher_algo=cipher_algo, key_dict=key_dict))
+        run_stage("encrypt chunk %s" % cipher_algo, lambda secrets: _encrypt_payload(secrets, chunk),
+                  prepare=lambda: _payload_secrets(fbutils, cipher_algo))
 
+    # One-shot encryption is for key wrapping only
     run_stage("encrypt chunk ECIES_X25519",
               lambda: fbutils.encrypt_bytestring(chunk, cipher_algo="ECIES_X25519", key_dict=dict(key=X25519_PUBLIC_KEY)))
 

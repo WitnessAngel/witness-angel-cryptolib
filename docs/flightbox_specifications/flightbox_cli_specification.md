@@ -715,6 +715,11 @@ response. The current directory is that of the driver process. A client MUST run
     with a JavaScript stack trace, not an `Error:` line);
   - the paths printed on Windows are the rewritten ones;
   - there are no permission bits, nor read-only attribute;
+  - on Windows, a `:` in the file name of the output basename is not refused, the check of section 3.3, step 3,
+    being made by the native Windows builds only: `-o ab:c` encrypts the whole input, then fails at the commit with
+    `Error: cannot rename <temporary file> to <path>` (without `--force`) or `Error: cannot replace <path>` (with
+    it), and exit 1. When no file `ab` existed, an empty file `ab` is left behind (the alternate data stream was
+    created, then removed); an existing `ab` keeps its content, and no stream remains;
   - outputs being inputs are compared lexically, the current directory being `/` for the tool: links are never
     detected, two spellings of one file are missed, and two different files can be taken as the same (a relative `x`
     and an absolute `/x`), which is why the interop suite skips that test for such builds;
@@ -809,10 +814,11 @@ As of 2026-12-27. "C" is the reference; a port not named on a row behaves like C
 | Outputs without `--force` (section 3.6) | Java and Swift write the cryptainer formats at their final paths, so an interrupted run can leave a partial file there, and an output that appears during the run gives `Error: cannot create <path> (existing file?)` |
 | Directory that cannot be opened (section 3.6, step 7) | Java and Swift fail with `Error: cannot synchronize the directory of <path>` and exit 1, for flightbox files, the only outputs whose directory they flush |
 | Hint after `cannot create <path> (temporary file)` (section 3.6, step 1) | Java and Swift do not print it |
-| Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`) |
+| Colons in output basenames (section 3.3, step 3, Windows) | The `wasm32-wasip1` build of Rust has no check: `-o ab:c` encrypts the input, then fails at the commit, and can leave an empty file `ab` (section 5). The suite skips the WASI builds for these cases |
+| Renames on Windows | Rust uses `std::fs::rename`, Java `Files.move` with `ATOMIC_MOVE`, without write-through (C and Go pass `MOVEFILE_WRITE_THROUGH`). The system can hold a file just written or read for a moment (an antivirus, the indexer), which makes `std::fs::rename` fail with access denied where `MoveFileExW` succeeds, so native Rust builds retry a replacing rename refused with access denied every 10 ms for up to 3 seconds before `Error: cannot replace <path>`; a file held longer, such as one kept open by another process without sharing for deletion, makes the run fail that much later, with the same error and rollback |
 | Flightbox file rename without `--force` | Rust, which has no unsafe code, uses `link()` then `unlink()` (`std::fs::hard_link`, `CreateHardLinkW` on Windows) on every system, falling back to a check then a rename where hard links fail (under WASI, depending on the runtime); after a hard link whose temporary name cannot be removed, it removes the new link and fails with `Error: cannot rename <temporary file> to <path>`; Java uses `Files.createLink()` then a deletion on every system, Windows included; Swift uses `renamex_np()` on Apple systems, and `link()` then `unlink()` on Linux |
 | Status of write failures | Java and Swift report every failure of the cryptainer output as `WA_STATUS_SINK_WRITE_FAILURE`, in the context `cryptainer writing failed`. In Java, the finalization flushes the payload buffer (64 KiB), so a failure of the last buffered write comes as `finalization failed` with `WA_STATUS_SINK_WRITE_FAILURE`, and `Error: cannot write <payload file>` is left for a failure of the sync or of the close. Swift handles the payload output like C, with a 64 KiB buffer |
-| Error locations | C truncates them to 255 bytes, never inside a `\xNN` escape; Swift to 4095 bytes (the capacity of its location buffers), at a UTF-8 character boundary only, so possibly inside an escape |
+| Error locations | C truncates them to 255 bytes, never inside a `\xNN` escape; Swift to 4095 bytes (the capacity of its location buffers), at a UTF-8 character boundary only, so possibly inside an escape; Rust and Go print them whole, without truncation (a key of 200 `é` gives a location of 1,600 bytes) |
 | Java and Swift metadata check | the Java and Swift CLIs decode metadata through a test-support function of the native library |
 | `build-info` | Every port prints `implementation` (C `"c"`, Rust `"rust"`, with `target_architecture: "wasm32"` for WASI); Go adds `fips140_enabled`, `fips140_version`, `go_version`; Java and Swift add `subcommands` |
 | Java test driver | restricted to `build-info`, `load-profile`, `encrypt-cryptainer` and `batch`; no `@FILE` or hex arguments |

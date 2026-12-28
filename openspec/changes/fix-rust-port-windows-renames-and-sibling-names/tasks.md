@@ -29,15 +29,17 @@
 
 ## 3. Documentation (RS-PAR-1 to RS-PAR-5)
 
-- [ ] 3.1 `docs/flightbox_specifications/flightbox_cli_specification.md`:
+- [x] 3.1 `docs/flightbox_specifications/flightbox_cli_specification.md`:
   - §7, "Renames on Windows": add that Rust retries a replacing rename refused with access denied for up to 3 s.
   - §7, "Error locations": add that Rust and Go print the whole location, without truncation.
   - §5, WASI notes: add that the `wasm32-wasip1` tool on Windows does not refuse a colon in the output basename. `-o ab:c` encrypts the input, then fails at the commit with `Error: cannot rename ...` or `Error: cannot replace ...` and exit 1, and can leave an empty file `ab`.
   - §7, "Colons in output basenames": add a sentence for the `wasm32-wasip1` Rust build that points to §5.
 
   Verified by review against the report's measurements.
-- [ ] 3.2 `ports/reimplementations/rust/README.md`, "Differences from the C library": add one bullet for the host tools, pointing to CLI specification §7. It covers renames without write-through and with a bounded retry on Windows, link then unlink, the same-file check through `same_file` on Windows (lexical under WASI), whole error locations, and no colon check under WASI. Verified by review.
-- [ ] 3.3 CHANGELOG, Development section. On Windows, the Rust host tools:
+
+  Deviation: the §7 row "Colons in output basenames" was removed by `fix-java-host-tools-windows-names-and-chunk-size` (commit e574786), Java having caught up with C. The row is added back, "Colons in output basenames (section 3.3, step 3, Windows)", holding only the `wasm32-wasip1` sentence that points to §5.
+- [x] 3.2 `ports/reimplementations/rust/README.md`, "Differences from the C library": add one bullet for the host tools, pointing to CLI specification §7. It covers renames without write-through and with a bounded retry on Windows, link then unlink, the same-file check through `same_file` on Windows (lexical under WASI), whole error locations, and no colon check under WASI. Verified by review.
+- [x] 3.3 CHANGELOG, Development section. On Windows, the Rust host tools:
   - skip a `.tmp-NNN` or `.old-NNN` name taken by a directory (CLI specification §3.6, step 1);
   - retry a replacing rename refused for a short time, instead of failing a `--force` run.
 

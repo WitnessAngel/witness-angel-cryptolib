@@ -375,6 +375,13 @@ Same input, same cryptainers, same validation rules and error names. What differ
   tools crate forbids. The library's own tests measure them, in a dedicated test binary.
 - The host tools take their arguments as Unicode strings: a file name that is not valid Unicode is a usage error
   (the C tools use it as given). Valid ones get the same NFC output names in both.
+- The host tools handle files as the C tools do, with these differences (section 7 of
+  `docs/flightbox_specifications/flightbox_cli_specification.md`): on Windows, their renames have no write-through,
+  and a replacing rename refused with access denied is retried for up to 3 seconds; a rename that must not replace
+  anything is a hard link followed by the deletion of the old name; outputs being inputs are recognised through the
+  `same_file` crate on Windows, which opens both files for reading, and by comparing the paths lexically under WASI;
+  error locations are printed whole, where C truncates them to 255 bytes; the `wasm32-wasip1` build does not refuse a
+  `:` in the output basename on Windows.
 - One error code differs, on an input that profiles cannot contain: sealing directly to an all-zero X25519 public
   key gives `WA_STATUS_KEY_CONSTRAINT_VIOLATION`, where the C library with Mbed TLS gives
   `WA_STATUS_CRYPTO_BACKEND_FAILURE` (Mbed TLS refuses the key before the portable check runs). Such keys are

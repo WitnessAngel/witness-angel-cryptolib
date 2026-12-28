@@ -720,6 +720,14 @@ Development
   `serde_core` and `serde_derive` 1.0.230, as the Rust workspace does, instead of the yanked 1.0.229 (FFI-C-PAR-1,
   same change), and the Swift build script compares the crates locked by both lockfiles
   (`ports/bindings/scripts/compare_locked_crate_versions.py`), which only the CI job did
+* On Windows, the Rust host tools (`ports/reimplementations/rust/wa_flightbox_host_tools/`) skip a `.tmp-NNN` or
+  `.old-NNN` name taken by a directory, as on POSIX systems and under WASI (CLI specification §3.6, step 1;
+  RS-PAR-2, OpenSpec change `fix-rust-port-windows-renames-and-sibling-names`): an exclusive creation over a directory
+  fails there with access denied, which stopped the search, so that an empty directory `out.crypt.json.tmp-000` made
+  a run fail with `Error: cannot create out.crypt.json (temporary file)`. They also retry a replacing rename refused
+  with access denied for up to 3 seconds (RS-PAR-1, same change), instead of failing 3 to 7% of the `--force` runs
+  measured with `Error: cannot replace <cryptainer file>` when the system held the outputs just written or read for a moment;
+  a file held longer still fails the run, with the same error and rollback
 
 
 

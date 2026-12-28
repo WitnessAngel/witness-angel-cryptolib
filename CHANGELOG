@@ -708,6 +708,18 @@ Development
   report a missing cryptainer without a `FileNotFoundError` traceback; and on Windows, `convert-format --force`
   refuses a target with the read-only attribute before writing anything, and its cleanup deletes its own read-only
   temporary files, which it left as two `.convert-format-<hex>.tmp` files
+* The Swift file helper `CryptainerFiles.encryptToFiles` refuses, with the invalid-argument error and before creating
+  any file, a basename holding a `/` or a NUL followed by a combining mark (SW-PAR-1, OpenSpec change
+  `fix-swift-binding-basename-bytes-and-ffi-lockfile`): it compared grapheme clusters, in which the mark hid them,
+  so that `"../\u{301}clip"` wrote its files in the parent of the given directory and `"nul\u{0}\u{301}x"` created
+  `nul%00\u{301}x` files; it now tests the UTF-8 bytes of the name. The required-reason API audit of the Swift
+  binding (`audit_required_reason_apis.py`) also finds the C functions called from the Swift sources, such as the
+  `lstat` of the file helper, which the privacy manifest already declares, and its `--sources-only` scan runs in
+  `build_and_test_swift_bindings.sh` on every host
+* The native library of the Java and Swift bindings (`ports/bindings/native_rust_ffi/Cargo.lock`) locks `serde`,
+  `serde_core` and `serde_derive` 1.0.230, as the Rust workspace does, instead of the yanked 1.0.229 (FFI-C-PAR-1,
+  same change), and the Swift build script compares the crates locked by both lockfiles
+  (`ports/bindings/scripts/compare_locked_crate_versions.py`), which only the CI job did
 
 
 

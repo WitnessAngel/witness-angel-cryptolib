@@ -93,6 +93,30 @@ static void test_cryptainer_names_from_nfd_basenames(void)
     free(cryptainer_path);
 }
 
+static void wa_test_check_cryptainer_path(const char *basename, wa_document_format_t document_format,
+                                          const char *expected)
+{
+    char *path = wa_tool_build_cryptainer_path(basename, document_format);
+    WA_REQUIRE(path != NULL);
+    WA_CHECK_TEXT(path, strlen(path), expected);
+    free(path);
+}
+
+static void test_flightbox_suffix_stripped_for_the_cryptainer_formats(void)
+{
+    /* A trailing .flightbox, in any letter case, is a typed suffix for every format (CLI specification section 3.3,
+     * review finding C-PAR-2); at most one typed suffix is stripped */
+#if WA_DOCUMENT_FORMAT_CBOR_ENABLED
+    wa_test_check_cryptainer_path("clip.FLIGHTBOX", WA_DOCUMENT_FORMAT_CBOR, "clip.crypt.cbor");
+    wa_test_check_cryptainer_path("clip.flightbox", WA_DOCUMENT_FORMAT_CBOR, "clip.crypt.cbor");
+    wa_test_check_cryptainer_path("clip.crypt.flightbox", WA_DOCUMENT_FORMAT_CBOR, "clip.crypt.crypt.cbor");
+#endif
+#if WA_DOCUMENT_FORMAT_JSON_ENABLED
+    wa_test_check_cryptainer_path("clip.FLIGHTBOX", WA_DOCUMENT_FORMAT_JSON, "clip.crypt.json");
+    wa_test_check_cryptainer_path("clip.flightbox", WA_DOCUMENT_FORMAT_JSON, "clip.crypt.json");
+#endif
+}
+
 static void wa_test_check_flightbox_path(const char *basename, const char *expected)
 {
     char *path = wa_tool_build_flightbox_path(basename);
@@ -133,6 +157,7 @@ int main(void)
     WA_RUN_TEST(test_invalid_utf8_names_kept);
     WA_RUN_TEST(test_only_last_path_component_normalized);
     WA_RUN_TEST(test_cryptainer_names_from_nfd_basenames);
+    WA_RUN_TEST(test_flightbox_suffix_stripped_for_the_cryptainer_formats);
     WA_RUN_TEST(test_colons_in_output_file_names);
     return wa_test_finish();
 }

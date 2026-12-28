@@ -247,8 +247,9 @@ WA_BINDING_OUTPUTS_DIR=ports/bindings/swift/build/binding_outputs PYTHONPATH=src
 ## Command-line tool
 
 `host_tools/` is a separate Swift package, for macOS and Linux, holding `wa_flightbox_encrypt_file_cli`: it encrypts a
-file with a device profile, through the public API above, with the options, messages, exit statuses and file rules of
-the C, Rust, Go and Java tools of the same name (OpenSpec change `add-swift-flightbox-cli`). An app depending on
+file with a device profile, through the public API above, with the options, messages and exit statuses of the C,
+Rust, Go and Java tools of the same name, and the file rules of the C tool apart from the Swift rows of section 7 of
+the CLI specification (OpenSpec change `add-swift-flightbox-cli`). An app depending on
 `WAFlightbox` gets nothing of it. It is a development and test tool, not one to distribute: it is linked to the
 test-support native library, for one function that tells invalid metadata from a refused cryptainer. Its randomness is
 still that of the operating system.
@@ -284,7 +285,10 @@ refused nor removed.
 It prints `FlightboxLibrary.buildInformation` under the keys of every implementation (`implementation`, `version`,
 `native_library_version`, `backend`, `document_formats`, `test_support`, true for this tool), with `subcommands` and
 `status`.
-As the Rust and Java tools, and unlike the C one, the tool gives a replaced file the default permissions.
+
+As in C, a flightbox file replaced with `--force` keeps the permission bits of the regular file it replaces. As in
+Java, and unlike C, Go and Rust, the cryptainer and payload files of the cryptainer formats are created with `0666`
+narrowed by the umask, without keeping the permissions of a replaced file (section 7 of the CLI specification).
 
 ## Privacy manifest
 

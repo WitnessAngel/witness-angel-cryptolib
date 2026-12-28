@@ -119,7 +119,7 @@ func replaceFile(_ sourcePath: String, _ destinationPath: String) -> Bool {
     rename(sourcePath, destinationPath) == 0
 }
 
-/// Give the file at `destinationPath` the other name `sourcePath` too, failing when anything exists there: 0, or the
+/// Give the file at `sourcePath` the other name `destinationPath` too, failing when anything exists there: 0, or the
 /// `errno` of the failure.
 func linkFile(_ sourcePath: String, _ destinationPath: String) -> Int32 {
     link(sourcePath, destinationPath) == 0 ? 0 : errno

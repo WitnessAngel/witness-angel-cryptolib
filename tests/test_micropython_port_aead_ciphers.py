@@ -4,19 +4,24 @@
 
 """Tests of the AEAD symmetric cipher of the MicroPython flightbox port (ports/reimplementations/micropython/), run with
 CPython: the port's cryptainers must be able to have an integrity-protected payload (finding MPY2-1), which
-AES_CBC can't give without signatures."""
+AES_CBC can't give without signatures. The test of the chunk types accepted by its payload encryptor runs in a
+subprocess, by CPython and by a MicroPython interpreter if any (see _micropython_port_interpreters.py)."""
 
 import base64
 import copy
 import importlib
+import json
 import logging
 import re
+import subprocess
 import sys
 import types
 import uuid
 from pathlib import Path
 
 import pytest
+
+from _micropython_port_interpreters import INTERPRETERS, get_interpreter_command
 
 from wacryptolib.cipher import decrypt_bytestring, encrypt_bytestring
 from wacryptolib.cryptainer import (
@@ -295,6 +300,150 @@ def test_micropython_payload_encryptor_misuses(port, trustee_keys):
     cryptainer = dict(payload_cipher_layers=[dict(payload_macs=None)])
     with pytest.raises(port.PayloadEncryptionError, match="don't match"):
         port.PayloadEncryptor.apply_payload_macs(cryptainer, [{}, {}])
+
+
+# Run by CPython or MicroPython, so without f-strings nor star-unpacking; arguments: port dir, keys file, output file
+CHUNK_TYPES_DRIVER_SOURCE = r'''
+import sys
+
+port_dir, keys_path, output_path = sys.argv[1:4]
+sys.path.insert(0, port_dir + "/src")
+if sys.implementation.name == "micropython":
+    sys.path.insert(1, port_dir + "/lib")
+else:  # Like main.py: lib/ after the stdlib but ahead of site-packages
+    import os, site
+    site_dirs = [os.path.normcase(os.path.abspath(p)) for p in site.getsitepackages() + [site.getusersitepackages()]]
+    lib_index = next((i for i, p in enumerate(sys.path) if os.path.normcase(os.path.abspath(p)) in site_dirs),
+                     len(sys.path))
+    sys.path.insert(lib_index, port_dir + "/lib")
+
+import binascii
+import json
+import logging
+from uuid import UUID
+
+from extjson import dump_to_json_bytes
+from cryptainer._flightbox import FlightBox
+from cryptainer.flightbox_utilities_implementation import FlightboxUtilitiesImpl
+from cryptainer.payload_encryption import PayloadEncryptionError, PayloadEncryptor
+
+PAYLOAD = b"Byte-like chunks of the MicroPython port" * 5
+WRONG_CHUNKS = [("int", 5), ("list", [1, 2, 3]), ("none", None), ("str", "abc")]
+
+with open(keys_path) as keys_file:
+    keys = json.load(keys_file)
+keystore_uid = UUID(bytes=binascii.unhexlify(keys["keystore_uid"]))
+keychain_uid = UUID(bytes=binascii.unhexlify(keys["keychain_uid"]))
+keystore_data = {keystore_uid: {keychain_uid: dict(n=int(keys["n"]), e=keys["e"],
+                                                   x25519=binascii.unhexlify(keys["x25519"]))}}
+flightbox = FlightBox(FlightboxUtilitiesImpl(logger=logging.getLogger("port"), keystore_data=keystore_data))
+
+
+def observe(function, *args):
+    try:
+        value = function(*args)
+    except Exception as exc:
+        return dict(error=type(exc).__name__, message=str(exc),
+                    payload_encryption_error=isinstance(exc, PayloadEncryptionError))
+    if isinstance(value, tuple):  # Of finalize()
+        value = value[0]
+    return dict(error=None, ciphertext_length=len(value))
+
+
+results = []
+for cipher_algo in ("AES_CBC", "CHACHA20_POLY1305"):
+    cryptoconf = dict(keychain_uid=keychain_uid, payload_cipher_layers=[dict(
+        payload_cipher_algo=cipher_algo, payload_ciphertext_signatures=[],
+        key_cipher_layers=[dict(key_cipher_algo="ECIES_X25519",
+                                key_cipher_trustee=dict(trustee_type="authenticator", keystore_uid=keystore_uid))])])
+    cryptainer, secrets = flightbox.generate_cryptainer_base_and_secrets(cryptoconf, cryptainer_metadata=None)
+    for chunk_name, chunk in WRONG_CHUNKS:
+        for later_call in ("encrypt", "finalize"):
+            encryptor = PayloadEncryptor(secrets)
+            observations = observe(encryptor.encrypt, chunk)
+            later = observe(encryptor.encrypt, b"x") if later_call == "encrypt" else observe(encryptor.finalize)
+            results.append(dict(kind="refused", cipher_algo=cipher_algo, chunk=chunk_name, later_call=later_call,
+                                observations=observations, later=later))
+    # The same symkeys for the three encryptors, to compare their ciphertexts: never done outside tests
+    for chunk_type in ("bytes", "bytearray", "memoryview"):
+        if chunk_type == "bytes":
+            payload = PAYLOAD
+        elif chunk_type == "bytearray":
+            payload = bytearray(PAYLOAD)
+        else:
+            payload = memoryview(PAYLOAD)
+        encryptor = PayloadEncryptor(secrets)
+        # Empty chunks, as b"" and of the chunk type, are no-ops
+        empty_chunk_ciphertexts = [bytes(encryptor.encrypt(b"")), bytes(encryptor.encrypt(payload[:0]))]
+        ciphertext = encryptor.encrypt(payload[:7]) + encryptor.encrypt(payload[7:])
+        last_bytes, payload_macs_list = encryptor.finalize()
+        results.append(dict(kind="accepted", cipher_algo=cipher_algo, chunk=chunk_type, cryptainer=cryptainer,
+                            empty_chunk_ciphertexts=empty_chunk_ciphertexts,
+                            payload_ciphertext=ciphertext + last_bytes, payload_macs_list=payload_macs_list,
+                            payload=PAYLOAD))
+with open(output_path, "wb") as output_file:
+    output_file.write(dump_to_json_bytes(results))
+'''
+
+
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
+def test_micropython_payload_encryptor_accepts_byte_strings_only(interpreter, trustee_keys, tmp_path):
+    """MPY-PAR-1: a chunk which is not a bytes, bytearray or memoryview (e.g. a length given by mistake) is refused
+    with PayloadEncryptionError, which puts the encryptor in its failed state, instead of being encrypted as zero
+    bytes or as listed bytes."""
+    from conftest import get_error_entries_besides_unauthenticated_payload
+
+    command = get_interpreter_command(interpreter)
+    keystore_pool, keystore_data = trustee_keys
+    public_key_parameters = keystore_data[KEYSTORE_UID][KEYCHAIN_UID]
+    keys = dict(keystore_uid=KEYSTORE_UID.hex, keychain_uid=KEYCHAIN_UID.hex, n=str(public_key_parameters["n"]),
+                e=public_key_parameters["e"], x25519=public_key_parameters["x25519"].hex())
+    driver_path, keys_path, output_path = tmp_path / "driver.py", tmp_path / "keys.json", tmp_path / "output.json"
+    driver_path.write_text(CHUNK_TYPES_DRIVER_SOURCE, encoding="utf8")
+    keys_path.write_text(json.dumps(keys), encoding="utf8")
+    subprocess.run([*command, str(driver_path), str(MICROPYTHON_DIR), str(keys_path), str(output_path)],
+                   check=True, timeout=600)
+    results = load_from_json_bytes(output_path.read_bytes())
+
+    accepted_results = [result for result in results if result["kind"] == "accepted"]
+    assert [(result["cipher_algo"], result["chunk"]) for result in accepted_results] == [
+        (cipher_algo, chunk_type)
+        for cipher_algo in ("AES_CBC", "CHACHA20_POLY1305")
+        for chunk_type in ("bytes", "bytearray", "memoryview")
+    ]
+    for cipher_algo in ("AES_CBC", "CHACHA20_POLY1305"):  # The same symkeys and payload give the same ciphertext
+        ciphertexts = [result["payload_ciphertext"] for result in accepted_results
+                       if result["cipher_algo"] == cipher_algo]
+        assert ciphertexts[0] and ciphertexts.count(ciphertexts[0]) == 3, cipher_algo
+    for result in accepted_results:
+        assert result["empty_chunk_ciphertexts"] == [b"", b""]
+        cryptainer = result["cryptainer"]
+        port_payload_macs_list = result["payload_macs_list"]
+        for payload_cipher_layer, payload_macs in zip(cryptainer["payload_cipher_layers"], port_payload_macs_list):
+            payload_cipher_layer["payload_macs"] = payload_macs
+        cryptainer["payload_ciphertext_struct"] = dict(
+            ciphertext_location="inline", ciphertext_value=result["payload_ciphertext"]
+        )
+        cryptainer["cryptainer_state"] = "FINISHED"
+        check_cryptainer_sanity(cryptainer)
+        decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
+        assert not get_error_entries_besides_unauthenticated_payload(operation_report), (  # AES_CBC is unsigned
+            operation_report.get_error_entries()
+        )
+        assert decrypted_payload == result["payload"], (result["cipher_algo"], result["chunk"])
+
+    refused_results = [result for result in results if result["kind"] == "refused"]
+    assert len(refused_results) == 2 * 4 * 2
+    mismatches = []
+    for result in refused_results:
+        observations, later = result["observations"], result["later"]
+        if not (observations["error"] == "PayloadEncryptionError" and "bytes" in observations["message"]):
+            mismatches.append("%s(%s): %s" % (result["cipher_algo"], result["chunk"], observations))
+        elif not (later["error"] == "PayloadEncryptionError" and "has failed" in later["message"]):
+            mismatches.append("%s(%s) then %s(): %s" % (result["cipher_algo"], result["chunk"], result["later_call"],
+                                                          later))
+    assert not mismatches, "%d wrong chunks not refused under %s:\n%s" % (
+        len(mismatches), interpreter, "\n".join(mismatches))
 
 
 def test_micropython_random_draws_are_conditioned_and_health_tested(port, monkeypatch):

@@ -14,8 +14,9 @@
 
 ## 3. Documentation
 
-- [ ] 3.1 CHANGELOG, Development section: on Windows, the C host tool skips a `.tmp-NNN` or `.old-NNN` name taken by a directory, as on POSIX systems (CLI specification §3.6, step 1). Verified by review.
-- [ ] 3.2 `ports/reimplementations/c-language/README.md`: no change expected. Check that the paragraph on output names (typed suffixes, including `.flightbox`) still matches. Verified by review.
+- [x] 3.1 CHANGELOG, Development section: on Windows, the C host tool skips a `.tmp-NNN` or `.old-NNN` name taken by a directory, as on POSIX systems (CLI specification §3.6, step 1). Verified by review.
+- [x] 3.2 `ports/reimplementations/c-language/README.md`: no change expected. Check that the paragraph on output names (typed suffixes, including `.flightbox`) still matches. Verified by review.
+  - Checked: the paragraph on file handling strips `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case whatever the format, and says nothing of how the `.tmp-NNN` search treats a directory, so it needs no change. CLI specification §3.6, step 1, already says "whatever it names", and its section 7 has no C row on this.
 - [ ] 3.3 Mark C-PAR-1 and C-PAR-2 as fixed in `___REVIEW_PARITY_C.md` (untracked, not committed), with the commits. Add to the Rust and Go review notes, or to `___CODE_REVIEW_REMAINING_FINDINGS.md`, that their tools probably share C-PAR-1 on Windows.
 
 ## 4. Verification

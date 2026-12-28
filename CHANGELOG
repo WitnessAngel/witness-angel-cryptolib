@@ -736,6 +736,14 @@ Development
   a symbolic link to a read-only file at an output or at `<flightbox file>~` with `Error: cannot replace <path>
   (read-only file)`: it reads the attributes of the link itself, which is replaced or removed, its target being left
   unchanged, as in the C tool (GO-PAR-2, same change)
+* On Windows, the C host tool `wa_flightbox_encrypt_file_cli` (`ports/reimplementations/c-language/`) skips a
+  `.tmp-NNN` or `.old-NNN` name taken by a directory, as on POSIX systems (CLI specification §3.6, step 1; C-PAR-1,
+  OpenSpec change `fix-c-port-windows-sibling-names-and-suffix-spec`): an exclusive creation over a directory fails
+  there with access denied, which stopped the search, so that an empty directory `rec.bin.crypt.cbor.payload.tmp-000`
+  made a run fail with `Error: cannot create rec.bin.crypt.cbor.payload (temporary file)`; a name whose attributes
+  can be read now counts as taken, as in the Rust and Go tools. The C OpenSpec spec (`c-flightbox-encryptor`) also
+  lists `.flightbox` among the typed suffixes stripped from the output basename for every format, as the code, the C
+  README and CLI specification §3.3 already did (C-PAR-2, same change)
 
 
 

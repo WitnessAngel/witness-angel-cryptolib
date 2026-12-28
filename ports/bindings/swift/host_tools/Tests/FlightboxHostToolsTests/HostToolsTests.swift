@@ -67,6 +67,7 @@ struct HostToolsTests {
         #expect(buildTemporaryFilePath("clip.flightbox") == "clip.flightbox~")
         // The suffix is stripped for the other formats too
         #expect(buildCryptainerPath("clip.FlightBox", documentFormat: .cbor) == "clip.crypt.cbor")
+        #expect(buildCryptainerPath("clip.FLIGHTBOX", documentFormat: .extendedJson) == "clip.crypt.json")
     }
 
     @Test func flightboxFormatIsParsedInAnyCase() {

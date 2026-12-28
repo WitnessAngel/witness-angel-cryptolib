@@ -154,6 +154,23 @@ extension WAFlightboxTests {
             #expect(try source.offset() == 10000)
         }
 
+        /// Scenario "Flightbox suffix stripped by the helper": the suffix is stripped for the cryptainer formats too.
+        @Test func flightboxSuffixIsStrippedForTheCryptainerFormats() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var chunks = [TestFixtures.generatedPayload(count: 1000)]
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, options: EncryptorOptions(documentFormat: .cbor), layout: .inline,
+                directory: directory, basename: "Clip.FlightBox"
+            ) {
+                chunks.popLast()
+            }
+            #expect(files.cryptainerFile.lastPathComponent == "Clip.crypt.cbor")
+            #expect(files.payloadFile == nil)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["Clip.crypt.cbor"])
+        }
+
         @Test func existingFilesAreNeverOverwritten() throws {
             let profile = try TestFixtures.singleLayerProfile()
             let directory = try TestFixtures.makeTemporaryDirectory()

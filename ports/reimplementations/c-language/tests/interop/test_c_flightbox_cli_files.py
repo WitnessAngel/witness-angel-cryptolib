@@ -823,6 +823,22 @@ def test_output_names_identical_across_ports(c_build, document_format, tmp_path,
     assert wacryptolib_output_names(output_basename, document_format) == expected_names
 
 
+def test_flightbox_suffix_stripped_for_the_cryptainer_formats(c_build, document_format, tmp_path):
+    """A trailing .flightbox of the output basename, in any letter case, is stripped for the other formats too (CLI
+    specification section 3.3): -o clip.FLIGHTBOX writes the cryptainer and payload files of clip only."""
+    _prepare(tmp_path)
+    cryptainer_name, payload_name = _get_output_names("clip", document_format)
+
+    process = c_build.run_cli(
+        INPUT_FILENAME, "-p", PROFILE_FILENAME, "--format", document_format, "-o", "clip.FLIGHTBOX", cwd=tmp_path
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.decode("utf-8").splitlines() == [cryptainer_name, payload_name]
+    assert _list_created_files(c_build, tmp_path) == sorted(
+        [INPUT_FILENAME, PROFILE_FILENAME, cryptainer_name, payload_name]
+    )
+
+
 def test_stdin_usable_once(c_build, tmp_path):
     _prepare(tmp_path)
     for arguments in [("-", "-p", "-", "-o", "out"), (INPUT_FILENAME, "-p", "-", "-m", "-")]:

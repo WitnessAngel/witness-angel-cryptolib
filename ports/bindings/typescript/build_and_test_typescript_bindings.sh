@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Build and test the TypeScript bindings over the WebAssembly build of the Rust flightbox library (OpenSpec change
-# add-typescript-flightbox-wasm-bindings, design D13), on Linux, WSL or Windows (Git Bash), in this order:
+# add-typescript-flightbox-wasm-bindings, design D13), on Linux, WSL, macOS or Windows (Git Bash), in this order:
 #   1. tools and their versions;
 #   2. the native Rust host tools (ports/reimplementations/rust), for the golden cases and the interop suite;
 #   3. Rust checks of ports/bindings/typescript/rust: formatting, lints, no unsafe code, cargo deny, the lockfile

@@ -9,7 +9,8 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 D1: in the Windows branch of `wa_tool_open_output_file_with_permissions()` (`ports/reimplementations/c-language/tools/wa_tool_common.c`), after `CreateFileW(CREATE_NEW)` fails with `ERROR_ACCESS_DENIED`, set `errno` to `EEXIST` when `GetFileAttributesW()` on the path succeeds, else keep `EACCES`. Update the comment of `wa_tool_open_new_sibling_file()` to name the directory case. Verified by 1.1 and 1.3 passing on Windows (MSYS2 build) and in WSL.
+- [x] 2.1 D1: in the Windows branch of `wa_tool_open_output_file_with_permissions()` (`ports/reimplementations/c-language/tools/wa_tool_common.c`), after `CreateFileW(CREATE_NEW)` fails with `ERROR_ACCESS_DENIED`, set `errno` to `EEXIST` when `GetFileAttributesW()` on the path succeeds, else keep `EACCES`. Update the comment of `wa_tool_open_new_sibling_file()` to name the directory case. Verified by 1.1 and 1.3 passing on Windows (MSYS2 build) and in WSL.
+  - Done: the existence test is made before the wide path is freed, `ERROR_FILE_EXISTS`, `ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` with readable attributes giving `EEXIST`, any other `ERROR_ACCESS_DENIED` `EACCES`, the rule of RS-PAR-2 (db02c03) and GO-PAR-1 (892d823). The C skip of the interop case on Windows is removed. On Windows (MSYS2, both backends), ctest passes (25 of 25) and the interop cases of sibling and temporary names pass for both C builds; WSL in task 4.1.
 
 ## 3. Documentation
 

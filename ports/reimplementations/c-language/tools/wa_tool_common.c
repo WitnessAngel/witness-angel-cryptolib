@@ -264,9 +264,11 @@ int wa_tool_files_are_same(const char *path_a, const char *path_b)
 static FILE *wa_tool_open_output_file_with_permissions(const char *path, int force, unsigned int permissions);
 
 /* Exclusive creation of a new file next to `path`, named "<path>.<3-letter kind>-NNN", the first number whose
- * creation does not fail because the name exists, whatever it names (a symbolic link to nothing included, which is
- * left as it is); its malloc()'d name goes to `*sibling_path_out`. NULL on failure, any other error of the creation
- * stopping the search (a directory which is not writable). */
+ * creation does not fail because the name exists, whatever it names (a symbolic link to nothing or a directory
+ * included, which is left as it is); its malloc()'d name goes to `*sibling_path_out`. NULL on failure, any other
+ * error of the creation stopping the search (a directory which is not writable). On Windows, the creation over a
+ * directory fails with access denied, not with "file exists": wa_tool_open_output_file_with_permissions() then gives
+ * EEXIST when the name exists, its attributes being readable. */
 static FILE *wa_tool_open_new_sibling_file(const char *path, const char *kind, unsigned int permissions,
                                            char **sibling_path_out)
 {
@@ -551,6 +553,12 @@ static FILE *wa_tool_open_output_file_with_permissions(const char *path, int for
         HANDLE handle = CreateFileW(wide_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
                                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        /* The creation over a directory, or over a file pending deletion, fails with ERROR_ACCESS_DENIED, as in a
+         * directory where files cannot be created: the name exists when its attributes can be read, and
+         * GetFileAttributesW() does not follow a final symbolic link either */
+        int is_existing_name = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ||
+                               (error == ERROR_ACCESS_DENIED &&
+                                GetFileAttributesW(wide_path) != INVALID_FILE_ATTRIBUTES);
         free(wide_path);
         if (handle != INVALID_HANDLE_VALUE) {
             file_descriptor = _open_osfhandle((intptr_t)handle, _O_WRONLY | _O_BINARY);
@@ -560,9 +568,7 @@ static FILE *wa_tool_open_output_file_with_permissions(const char *path, int for
             }
         } else {
             /* EEXIST for an existing name, which wa_tool_open_new_sibling_file() reads */
-            errno = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS ? EEXIST
-                    : error == ERROR_ACCESS_DENIED                               ? EACCES
-                                                                                 : ENOENT;
+            errno = is_existing_name ? EEXIST : error == ERROR_ACCESS_DENIED ? EACCES : ENOENT;
         }
     }
     if (file_descriptor < 0) {

@@ -1812,6 +1812,73 @@ def test_cli_encrypt_refuses_cryptainer_appearing_after_the_early_check(tmp_path
         assert cryptainer_file.read_bytes() != b"concurrent run"
 
 
+def _set_read_only(path, read_only=True):
+    import stat
+
+    # The read-only attribute on Windows, the mode 0444 on POSIX systems
+    os.chmod(path, stat.S_IREAD if read_only else stat.S_IREAD | stat.S_IWRITE)
+
+
+def _check_clean_write_error(result, expected_name):
+    assert result.exit_code == 1, (result.stderr, result.exc_info)
+    assert isinstance(result.exception, SystemExit), result.exc_info  # Not a traceback
+    assert expected_name in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_encrypt_reports_a_read_only_cryptainer_file_without_a_traceback(tmp_path):
+    if os.name == "posix" and os.geteuid() == 0:
+        pytest.skip("Root ignores the file modes")
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    cryptainer_file = cryptainer_storage / "x.crypt.json"
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.bin").write_bytes(b"previous content")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.bin", "-o", "x"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        snapshot = {name: (cryptainer_storage / name).read_bytes() for name in _list_filenames(cryptainer_storage)}
+        assert sorted(snapshot) == ["x.crypt.json", "x.crypt.json.payload"]
+
+        pathlib.Path("data.bin").write_bytes(b"new content")
+        _set_read_only(cryptainer_file)
+        try:
+            result = runner.invoke(cli, base_args + ["encrypt", "data.bin", "-o", "x", "--force"])
+            _check_clean_write_error(result, "x.crypt.json")
+            assert "Couldn't write cryptainer" in result.stderr
+            assert {name: (cryptainer_storage / name).read_bytes() for name in _list_filenames(cryptainer_storage)} == (
+                snapshot
+            )
+        finally:
+            _set_read_only(cryptainer_file, read_only=False)
+
+        result = runner.invoke(
+            cli, base_args + ["cryptainer", "decrypt", "x.crypt.json", "-o", "out.bin"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert pathlib.Path("out.bin").read_bytes() == b"previous content"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="A rename replaces a read-only file on POSIX systems")
+def test_cli_encrypt_reports_a_read_only_flightbox_file_without_a_traceback(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+    flightbox_file = cryptainer_storage / "x.flightbox"
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.bin").write_bytes(b"content")
+        flightbox_file.write_bytes(b"old flightbox file")
+        _set_read_only(flightbox_file)
+        try:
+            result = runner.invoke(cli, base_args + ["encrypt", "data.bin", "-o", "x", "--format", "flightbox", "--force"])
+            _check_clean_write_error(result, "x.flightbox")
+            assert "Couldn't write cryptainer" in result.stderr
+            assert flightbox_file.read_bytes() == b"old flightbox file"
+            assert _list_filenames(cryptainer_storage) == ["x.flightbox"]  # No "x.flightbox~"
+        finally:
+            _set_read_only(flightbox_file, read_only=False)
+
+
 def test_cli_cryptoconf_generate_simple_refuses_overwriting_existing_file(tmp_path):
     runner = _get_cli_runner()
     layers = """add-payload-cipher-layer --sym-cipher-algo aes_cbc
@@ -2516,6 +2583,45 @@ def test_cli_convert_format_forced_replacement_of_a_pair(tmp_path):
             os.umask(umask)
             assert stat.S_IMODE(os.stat("x.crypt.cbor").st_mode) == 0o666 & ~umask
             assert stat.S_IMODE(os.stat("x.crypt.cbor.payload").st_mode) == 0o640
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="A rename replaces a read-only file on POSIX systems")
+def test_cli_convert_format_forced_over_read_only_targets_on_windows(tmp_path):
+    from wacryptolib.cryptainer import OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER
+
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        # Single file
+        dump_to_json_file("conf.json", SIMPLE_CRYPTOCONF)
+        pathlib.Path("conf.cbor").write_bytes(b"old cbor")
+        _set_read_only("conf.cbor")
+        try:
+            result = _invoke_convert_format(runner, ["conf.json", "--force"])
+            _check_clean_write_error(result, "conf.cbor")
+            assert pathlib.Path("conf.cbor").read_bytes() == b"old cbor"
+            assert _list_filenames() == ["conf.cbor", "conf.json"]  # No temporary nor backup file left
+        finally:
+            _set_read_only("conf.cbor", read_only=False)
+        for name in ("conf.json", "conf.cbor"):
+            os.remove(name)
+
+        # Pair with a payload file, either of the targets being read-only
+        dump_to_json_file("x.crypt.json", {"payload_ciphertext_struct": OFFLOADED_PAYLOAD_CIPHERTEXT_MARKER})
+        pathlib.Path("x.crypt.json.payload").write_bytes(b"new payload")
+        pathlib.Path("x.crypt.cbor").write_bytes(b"old cryptainer")
+        pathlib.Path("x.crypt.cbor.payload").write_bytes(b"old payload")
+        before = _list_filenames()
+        for read_only_name in ("x.crypt.cbor", "x.crypt.cbor.payload"):
+            _set_read_only(read_only_name)
+            try:
+                result = _invoke_convert_format(runner, ["x.crypt.json", "--force"])
+                _check_clean_write_error(result, read_only_name)
+                assert pathlib.Path("x.crypt.cbor").read_bytes() == b"old cryptainer"
+                assert pathlib.Path("x.crypt.cbor.payload").read_bytes() == b"old payload"
+                assert _list_filenames() == before
+            finally:
+                _set_read_only(read_only_name, read_only=False)
 
 
 def test_cli_convert_format_of_cryptainers(tmp_path):

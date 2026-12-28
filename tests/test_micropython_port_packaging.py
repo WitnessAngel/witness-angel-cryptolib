@@ -309,7 +309,7 @@ def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, 
     for result in results:
         cryptainer, secrets = result["cryptainer"], result["secrets"]
         assert cryptainer["cryptainer_metadata"] == (None if result["name"] == "rsa" else dict(name=result["name"]))
-        # Steps 2 and 3, which the port does not implement yet
+        # Step 2 first done by wacryptolib with the port's symkeys, and step 3 (which the port lacks) by the test
         extracts = secrets["payload_cipher_layer_extracts"]
         assert len(extracts) == len(cryptainer["payload_cipher_layers"])
         ciphertext = payload

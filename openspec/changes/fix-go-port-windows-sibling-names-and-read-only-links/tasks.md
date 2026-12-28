@@ -9,7 +9,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 D1: add `siblingNameIsTaken(path string, err error) bool` to `ports/reimplementations/go/internal/hosttools/output_files_windows.go` (`fs.ErrExist`, or `syscall.EISDIR` or `fs.ErrPermission` with `os.Lstat(path)` succeeding) and to `output_files_posix.go` (`fs.ErrExist` only), and use it in `openNewSiblingFile()` (`host_tools.go`) instead of `errors.Is(err, fs.ErrExist)`. Update the comments of `openNewSiblingFile()` to name the directory case. Verified by 1.1, 1.2 and 1.5 passing on Windows and in WSL.
+- [x] 2.1 D1: add `siblingNameIsTaken(path string, err error) bool` to `ports/reimplementations/go/internal/hosttools/output_files_windows.go` (`fs.ErrExist`, or `syscall.EISDIR` or `fs.ErrPermission` with `os.Lstat(path)` succeeding) and to `output_files_posix.go` (`fs.ErrExist` only), and use it in `openNewSiblingFile()` (`host_tools.go`) instead of `errors.Is(err, fs.ErrExist)`. Update the comments of `openNewSiblingFile()` to name the directory case. Verified by 1.1, 1.2 and 1.5 passing on Windows and in WSL.
 - [ ] 2.2 D2: make `fileIsReadOnly()` of `output_files_windows.go` use `os.Lstat` and the raw attributes (`FILE_ATTRIBUTE_READONLY` set, `FILE_ATTRIBUTE_DIRECTORY` not set), returning false when they cannot be read. Update the comment of `FileIsReadOnly()` (`host_tools.go`) to say that a symbolic link is not followed. Verified by 1.3 passing on Windows, and the existing `TestReadOnlyFilesAreSeenOnWindowsOnly` and `TestFlightboxFormatForcedRunKeepsPermissionsOrRefusesReadOnlyFiles` still passing.
 
 ## 3. Documentation

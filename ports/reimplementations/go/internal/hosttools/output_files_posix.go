@@ -20,6 +20,12 @@ func replaceFile(sourcePath, destinationPath string) error {
 	return os.Rename(sourcePath, destinationPath)
 }
 
+// siblingNameIsTaken reports whether the exclusive creation of path failed with err because the name exists: O_EXCL
+// gives EEXIST for any existing name, a directory or a symbolic link to nothing included.
+func siblingNameIsTaken(_ string, err error) bool {
+	return errors.Is(err, fs.ErrExist)
+}
+
 // fileIsReadOnly is always false: replacing or deleting a file only needs a writable directory.
 func fileIsReadOnly(string) bool {
 	return false

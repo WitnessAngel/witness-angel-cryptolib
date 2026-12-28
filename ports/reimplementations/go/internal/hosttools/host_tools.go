@@ -12,10 +12,8 @@ package hosttools
 import (
 	"bufio"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"runtime"
 	"strconv"
@@ -74,8 +72,9 @@ func openOutputFileWithPermissions(path string, force bool, permissions os.FileM
 
 // openNewSiblingFile creates exclusively a new file next to path, named path.KIND-NNN (kind being 3 letters) with the
 // first number whose creation does not fail because the name exists, whatever it names (a symbolic link to nothing
-// included, which is left as it is), and returns it with its path, or false; any other error of the creation stops
-// the search (a directory which is not writable).
+// or a directory included, which is left as it is), and returns it with its path, or false; any other error of the
+// creation stops the search (a directory which is not writable). On Windows, a creation over a directory fails with
+// "is a directory", not with "file exists": siblingNameIsTaken tells it apart from an unwritable directory.
 func openNewSiblingFile(path, kind string, permissions os.FileMode) (*os.File, string, bool) {
 	for attempt := 0; attempt < 1000; attempt++ {
 		siblingPath := fmt.Sprintf("%s.%s-%03d", path, kind, attempt)
@@ -83,7 +82,7 @@ func openNewSiblingFile(path, kind string, permissions os.FileMode) (*os.File, s
 		if err == nil {
 			return file, siblingPath, true
 		}
-		if !errors.Is(err, fs.ErrExist) {
+		if !siblingNameIsTaken(siblingPath, err) {
 			break // Not a name clash: the directory is not writable
 		}
 	}

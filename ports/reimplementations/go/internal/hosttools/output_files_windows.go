@@ -9,10 +9,29 @@ package hosttools
 // What output files need on Windows, as in the C tools (wa_tool_common.c).
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+// siblingNameIsTaken reports whether the exclusive creation of path failed with err because the name exists (CLI
+// specification section 3.6, step 1, the rule of the C tool): "file exists", or "is a directory" or access denied
+// when the attributes of the name can be read, a symbolic link not being followed. The creation over a directory
+// fails with ERROR_ACCESS_DENIED, which syscall.Open gives as EISDIR, and so does a file pending deletion, as
+// ERROR_ACCESS_DENIED; in a directory where files cannot be created, the name does not exist and the search stops.
+func siblingNameIsTaken(path string, err error) bool {
+	if errors.Is(err, fs.ErrExist) {
+		return true
+	}
+	if !errors.Is(err, syscall.EISDIR) && !errors.Is(err, fs.ErrPermission) {
+		return false
+	}
+	_, lstatErr := os.Lstat(path)
+	return lstatErr == nil
+}
 
 // replaceFile renames with MOVEFILE_WRITE_THROUGH, which os.Rename does not give: the renaming is on the storage
 // device when it returns.

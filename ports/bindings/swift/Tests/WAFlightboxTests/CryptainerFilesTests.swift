@@ -263,16 +263,29 @@ extension WAFlightboxTests {
 
         @Test func basenamesThatAreNotFileNamesAreRefused() throws {
             let profile = try TestFixtures.singleLayerProfile()
-            let directory = try TestFixtures.makeTemporaryDirectory()
-            defer { try? FileManager.default.removeItem(at: directory) }
-            for basename in ["", ".crypt", ".", "..", "sub/clip", "nul\0byte", "../clip"] {
-                let error = #expect(throws: FlightboxError.self, "\(basename)") {
-                    try CryptainerFiles.encryptToFiles(
-                        profile: profile, layout: .offloaded, directory: directory, basename: basename
-                    ) { nil }
+            let parentDirectory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: parentDirectory) }
+            let directory = parentDirectory.appendingPathComponent("inner")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            // A "/" or a NUL followed by a combining mark (U+0301) is one Swift Character with it, which String
+            // comparisons do not tell from the mark; NFC keeps both scalars, and the "/" is a separator in the path
+            let basenames = [
+                "", ".crypt", ".", "..", "sub/clip", "nul\0byte", "../clip",
+                "../\u{301}clip", "sub/\u{301}clip", "nul\u{0}\u{301}byte",
+            ]
+            for layout in [CryptainerLayout.offloaded, .flightboxFile] {
+                for basename in basenames {
+                    let scalars = basename.unicodeScalars.map { String($0.value, radix: 16) }
+                    let error = #expect(throws: FlightboxError.self, "\(layout) \(scalars)") {
+                        try CryptainerFiles.encryptToFiles(
+                            profile: profile, layout: layout, directory: directory, basename: basename
+                        ) { nil }
+                    }
+                    #expect(error?.status == .invalidArgument)
                 }
-                #expect(error?.status == .invalidArgument)
             }
+            // Nothing written in the parent directory either
+            #expect(try FileManager.default.contentsOfDirectory(atPath: parentDirectory.path) == ["inner"])
             let error = #expect(throws: FlightboxError.self) {
                 try CryptainerFiles.encryptToFiles(
                     profile: profile, layout: .offloaded, directory: directory, basename: "clip",
@@ -281,6 +294,35 @@ extension WAFlightboxTests {
             }
             #expect(error?.status == .invalidArgument)
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+
+        /// Scenario "Combining mark elsewhere accepted": the refusal of "/" and NUL by their bytes leaves the other
+        /// combining marks alone.
+        @Test func combiningMarksOutsideSeparatorsAreAccepted() throws {
+            let profile = try TestFixtures.singleLayerProfile()
+            let directory = try TestFixtures.makeTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var chunks = [TestFixtures.generatedPayload(count: 1000)]
+            let files = try CryptainerFiles.encryptToFiles(
+                profile: profile, options: EncryptorOptions(documentFormat: .extendedJson), layout: .inline,
+                directory: directory, basename: Self.nfdCafe
+            ) {
+                chunks.popLast()
+            }
+            let cryptainerName = Self.nfcCafe + ".crypt.json"
+            #expect(Array(files.cryptainerFile.path.utf8) == Array((directory.path + "/" + cryptainerName).utf8))
+            #expect(files.payloadFile == nil)
+            // The names as the file system lists them (readdir), which FileManager could convert
+            var names: [[UInt8]] = []
+            let directoryStream = try #require(directory.path.withCString { opendir($0) })
+            defer { closedir(directoryStream) }
+            while let entry = readdir(directoryStream) {
+                let name = withUnsafeBytes(of: entry.pointee.d_name) { Array($0.prefix { $0 != 0 }) }
+                if name != Array(".".utf8), name != Array("..".utf8) {
+                    names.append(name)
+                }
+            }
+            #expect(names == [Array(cryptainerName.utf8)])
         }
 
         @Test func missingDirectoryGivesThePosixError() throws {

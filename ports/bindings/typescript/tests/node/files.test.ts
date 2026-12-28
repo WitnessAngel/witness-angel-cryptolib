@@ -10,8 +10,14 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DeviceProfile, initFlightbox } from "#flightbox-test-build";
-import { encryptToFiles, normalizeCryptainerBasename } from "#flightbox-test-build/node";
+import { DeviceProfile, OFFLOADED_PAYLOAD_SUFFIX, initFlightbox } from "#flightbox-test-build";
+import {
+    cryptainerFileName,
+    encryptToFiles,
+    flightboxFileName,
+    normalizeCryptainerBasename,
+    type CryptainerLayout,
+} from "#flightbox-test-build/node";
 import { createDeterministicEncryptor } from "#flightbox-test-build/testing";
 import {
     ALL_PAYLOAD_ALGOS_PROFILE,
@@ -284,13 +290,51 @@ describe("the file helper", () => {
         expect(await readdir(directory)).toEqual([]);
     });
 
-    it.runIf(process.platform === "win32")("refuses a basename with a colon on Windows (an alternate data stream)", async () => {
-        await expectRejectedWith(
-            encryptToFiles({ profile, input: [], outputDirectory: directory, basename: "x:stream" }),
-            "INVALID_ARGUMENT",
-            "basename",
-        );
+    // Review finding TS-PAR-1: the stem checked was normalized again to name the files, so that a second typed
+    // suffix was removed, clip.crypt.json.crypt giving clip.crypt.json and .crypt.crypt giving .crypt.json
+    it("removes one typed suffix only, naming its files as the name functions do (spec \"Node.js helper file names\")", async () => {
+        const layouts: [CryptainerLayout, "json" | "cbor"][] = [["inline", "json"], ["offloaded", "cbor"], ["flightboxFile", "cbor"]];
+        // The names expected inline in Extended JSON, offloaded in WA-CBOR, and in the flightbox file layout
+        const cases: [string, string[]][] = [
+            ["clip.crypt.json.crypt", ["clip.crypt.json.crypt.json", "clip.crypt.json.crypt.cbor", "clip.crypt.json.flightbox"]],
+            ["clip.crypt.crypt", ["clip.crypt.crypt.json", "clip.crypt.crypt.cbor", "clip.crypt.flightbox"]],
+            ["clip.flightbox.crypt", ["clip.flightbox.crypt.json", "clip.flightbox.crypt.cbor", "clip.flightbox.flightbox"]],
+            [".crypt.crypt", [".crypt.crypt.json", ".crypt.crypt.cbor", ".crypt.flightbox"]],
+        ];
+        let caseIndex = 0;
+        for (const [basename, expectedNames] of cases) {
+            for (const [layoutIndex, [layout, documentFormat]] of layouts.entries()) {
+                const what = `${basename}, ${layout}`;
+                const outputDirectory = join(directory, `case-${caseIndex++}`);
+                await mkdir(outputDirectory);
+                const files = await encryptToFiles({
+                    profile, input: [generatedPayload(1000)], outputDirectory, basename, layout, options: { documentFormat },
+                });
+                const fileName = layout === "flightboxFile" ? flightboxFileName(basename) : cryptainerFileName(basename, documentFormat);
+                expect(fileName, what).toBe(expectedNames[layoutIndex]);
+                const payloadName = layout === "offloaded" ? fileName + OFFLOADED_PAYLOAD_SUFFIX : null;
+                expect.soft(files.cryptainerPath, what).toBe(join(outputDirectory, fileName));
+                expect.soft(files.payloadPath, what).toBe(payloadName === null ? null : join(outputDirectory, payloadName));
+                expect.soft((await readdir(outputDirectory)).sort(), what).toEqual(payloadName === null ? [fileName] : [fileName, payloadName]);
+            }
+        }
+    });
+
+    it.runIf(process.platform === "win32")("refuses a basename with a colon on Windows (an alternate data stream; spec \"Colon on Windows\")", async () => {
+        for (const layout of ["inline", "offloaded", "flightboxFile"] as const) {
+            await expectRejectedWith(
+                encryptToFiles({ profile, input: [], outputDirectory: directory, basename: "x:stream", layout }),
+                "INVALID_ARGUMENT",
+                "basename",
+            );
+        }
         expect(await readdir(directory)).toEqual([]);
+    });
+
+    it.runIf(process.platform !== "win32")("uses a basename with a colon as given on POSIX systems (spec \"Colon on POSIX systems\")", async () => {
+        const files = await encryptToFiles({ profile, input: [generatedPayload(100)], outputDirectory: directory, basename: "rec_20:43" });
+        expect(files.cryptainerPath).toBe(join(directory, "rec_20:43.crypt.json"));
+        expect(await readdir(directory)).toEqual(["rec_20:43.crypt.json"]);
     });
 });
 

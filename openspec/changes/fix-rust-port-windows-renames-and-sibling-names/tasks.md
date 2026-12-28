@@ -1,12 +1,14 @@
 ## 1. Sibling names taken by directories (RS-PAR-2)
 
-- [ ] 1.1 Add the unit tests of design D3 for RS-PAR-2 to `ports/reimplementations/rust/wa_flightbox_host_tools/src/lib.rs`, run on every system:
+- [x] 1.1 Add the unit tests of design D3 for RS-PAR-2 to `ports/reimplementations/rust/wa_flightbox_host_tools/src/lib.rs`, run on every system:
   - an empty directory at `<path>.tmp-000` makes `open_temporary_output_file()` return `<path>.tmp-001`;
   - an empty directory at `<path>.old-000` makes `move_file_aside()` return `<path>.old-001`;
   - both directories are unchanged and empty afterwards.
 
   Verified by `cargo test -p wa_flightbox_host_tools --features test-driver` failing on Windows today and passing in WSL.
-- [ ] 1.2 Add the interop case of design D3 to `ports/reimplementations/c-language/tests/interop/test_c_flightbox_cli_files.py`: empty directories at the first `.tmp-NNN` names of both outputs and at the first `.old-NNN` name of the payload file, `--format cbor --force`, every build. If `fix-c-port-windows-sibling-names-and-suffix-spec` has added the case already, remove its Windows skip for the Rust builds instead. Keep the Go build skipped on Windows, with a reason naming `___REVIEW_PARITY_RUST.md` RS-PAR-2. Verified by the case failing for the native Rust build on Windows before task 1.3, and passing for the `wasm32-wasip1` build.
+- [x] 1.2 Add the interop case of design D3 to `ports/reimplementations/c-language/tests/interop/test_c_flightbox_cli_files.py`: empty directories at the first `.tmp-NNN` names of both outputs and at the first `.old-NNN` name of the payload file, `--format cbor --force`, every build. If `fix-c-port-windows-sibling-names-and-suffix-spec` has added the case already, remove its Windows skip for the Rust builds instead. Keep the Go build skipped on Windows, with a reason naming `___REVIEW_PARITY_RUST.md` RS-PAR-2. Verified by the case failing for the native Rust build on Windows before task 1.3, and passing for the `wasm32-wasip1` build.
+
+  Deviation: `fix-c-port-windows-sibling-names-and-suffix-spec` has not landed, so this change adds the case (`test_forced_run_skips_directories_at_sibling_names`). The native C builds fail it on Windows too (the MSYS2 Mbed TLS build gives `Error: cannot create out.crypt.cbor.payload (temporary file)`), so they are skipped on Windows as well, with a reason naming `___REVIEW_PARITY_C.md` C-PAR-1 and the C change, which removes that skip when it lands.
 - [ ] 1.3 Design D2: in `open_new_sibling_file()` (`lib.rs`), on Windows, when the creation fails with `ErrorKind::PermissionDenied` and `std::fs::symlink_metadata()` of the name succeeds, go on to the next number; else stop as today. Update the doc comments of `open_new_sibling_file()` and `create_new_output_file()` to name the directory case. Verified by tasks 1.1 and 1.2 passing on Windows and in WSL, and by the existing "No free temporary name" and unwritable directory tests still passing.
 
 ## 2. Replacing renames on Windows (RS-PAR-1)

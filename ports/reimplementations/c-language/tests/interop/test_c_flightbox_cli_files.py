@@ -535,6 +535,41 @@ def test_runs_skip_dangling_links_at_sibling_names(c_build, document_format, tmp
         assert stat.S_ISREG(os.lstat(tmp_path / name).st_mode), name
 
 
+def test_forced_run_skips_directories_at_sibling_names(c_build, tmp_path):
+    """Empty directories at the `.tmp-000` names of both outputs, and at the `.old-000` name of the payload file, are
+    names in use: the next numbers are taken, and the directories are left as they are, empty (section 3.6, step 1).
+    On Windows, the exclusive creation over a directory fails with access denied, not with "file exists"."""
+    if "cbor" not in c_build.document_formats:
+        pytest.skip("The case runs with --format cbor")
+    if os.name == "nt" and c_build.target_architecture == "native":
+        if c_build.implementation == "c":
+            pytest.skip(
+                "The C CLI stops at a directory on Windows (___REVIEW_PARITY_C.md C-PAR-1, OpenSpec change "
+                "fix-c-port-windows-sibling-names-and-suffix-spec)"
+            )
+        if c_build.implementation == "go":
+            pytest.skip(
+                "The Go CLI stops at a directory on Windows (___REVIEW_PARITY_RUST.md RS-PAR-2, OpenSpec change "
+                "fix-go-port-windows-sibling-names-and-read-only-links)"
+            )
+    cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
+        c_build, "cbor", tmp_path
+    )
+    directory_names = [cryptainer_name + ".tmp-000", payload_name + ".tmp-000", payload_name + ".old-000"]
+    for directory_name in directory_names:
+        (tmp_path / directory_name).mkdir()
+
+    process = _encrypt(c_build, "cbor", tmp_path, "--force")
+    stderr = process.stderr.decode(errors="replace")
+    assert process.returncode == 0, stderr
+    assert process.stdout.decode().split() == [cryptainer_name, payload_name]
+    assert (tmp_path / cryptainer_name).read_bytes() != old_cryptainer
+    assert len((tmp_path / payload_name).read_bytes()) > len(old_payload)
+    for directory_name in directory_names:
+        assert (tmp_path / directory_name).is_dir() and not os.listdir(tmp_path / directory_name), directory_name
+    assert _list_files(tmp_path) == sorted(files_before + directory_names)  # No .tmp-001 or .old-001 left
+
+
 @pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
 @pytest.mark.parametrize("is_forced", [False, True], ids=["new", "forced"])
 def test_write_only_output_directory(c_build, document_format, tmp_path, is_forced):

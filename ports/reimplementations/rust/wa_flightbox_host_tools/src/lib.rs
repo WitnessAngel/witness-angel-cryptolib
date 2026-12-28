@@ -817,6 +817,38 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// Section 3.6, step 1 (RS-PAR-2): a sibling name taken by a directory is skipped, on Windows too, where the
+    /// exclusive creation over a directory fails with `PermissionDenied`, not `AlreadyExists`; the directory is left
+    /// as it is, empty.
+    #[test]
+    fn sibling_names_taken_by_directories_are_skipped() {
+        let directory = new_test_directory("directory_siblings");
+        let path = format!("{directory}/out.crypt.cbor");
+        let temporary_directory_path = format!("{path}.tmp-000");
+        let backup_directory_path = format!("{path}.old-000");
+        std::fs::create_dir(&temporary_directory_path).unwrap();
+        std::fs::create_dir(&backup_directory_path).unwrap();
+        let assert_unchanged = |directory_path: &str| {
+            assert!(std::fs::symlink_metadata(directory_path).unwrap().is_dir(), "{directory_path}");
+            assert_eq!(std::fs::read_dir(directory_path).unwrap().count(), 0, "{directory_path}");
+        };
+        for is_forced in [false, true] {
+            let (file, temporary_path) = open_temporary_output_file(&path, is_forced).unwrap();
+            assert_eq!(temporary_path, format!("{path}.tmp-001"));
+            drop(file);
+            std::fs::remove_file(&temporary_path).unwrap();
+            assert_unchanged(&temporary_directory_path);
+        }
+        std::fs::write(&path, b"previous").unwrap();
+        let backup_path = move_file_aside(&path).unwrap();
+        assert_eq!(backup_path, format!("{path}.old-001"));
+        assert!(!file_exists(&path));
+        assert_eq!(read_file(&backup_path).unwrap(), b"previous");
+        assert_unchanged(&backup_directory_path);
+        assert_unchanged(&temporary_directory_path);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     /// Section 3.6, step 4: an existing destination, a symbolic link to nothing included, is refused with
     /// `AlreadyExists` and left as it is, like the source; a free one is renamed to.
     #[test]

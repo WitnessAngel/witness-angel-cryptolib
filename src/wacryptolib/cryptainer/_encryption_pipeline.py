@@ -15,7 +15,7 @@ from wacryptolib.cryptainer import CRYPTAINER_TEMP_SUFFIX, CryptainerEncryptor, 
 from wacryptolib.cryptainer._filesystem import _get_written_cryptainer_file_format, _write_bytes_or_delete_file, \
     _ensure_cryptainer_targets_not_existing, _ensure_cryptainer_targets_writable
 from wacryptolib.cryptainer._flightbox_file import DEFAULT_SYNC_INTERVAL, _PeriodicCommitClock, \
-    _check_sync_interval, _commit_to_storage_device, _rename_without_replacing
+    _check_sync_interval, _commit_to_storage_device, _rename_without_replacing, _remove_leftover_temporary_file
 from wacryptolib.cryptainer._limits import DEFAULT_MAX_KEY_CIPHER_NESTING_DEPTH, \
     DEFAULT_MAX_TOTAL_KEY_CIPHERTEXT_SIZE, check_max_key_cipher_nesting_depth, check_max_total_key_ciphertext_size
 from wacryptolib.exceptions import EncryptionError
@@ -72,7 +72,9 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
     is not atomic. An existing cryptainer file or payload file which can't be opened for writing (read-only
     attribute on Windows, mode 0444 on POSIX systems, file locked by another program), and on Windows an existing
     flightbox file with the read-only attribute, is then refused with a PermissionError naming it, at the same
-    point, before any key generation or random draw, so that the previous cryptainer is left whole.
+    point, before any key generation or random draw, so that the previous cryptainer is left whole. A leftover
+    temporary file "<name>~" is deleted, before any file is written, without following a symbolic link (a directory
+    there being refused), and the temporary file is always created exclusively.
 
     A failure of `encrypt_chunk()` or `finalize_cryptainer()` puts the pipeline in a failed state, where every further call
     raises an EncryptionError, so that no finished cryptainer gets written over a partial payload. The payload file
@@ -186,6 +188,10 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         # Dry run, else a cryptainer unfit for its file format would only fail after the whole payload was streamed
         dump_to_document_bytes(self._wip_cryptainer, format=_get_written_cryptainer_file_format(cryptainer_filepath))
 
+        if self._overwrite:  # Before the payload file is truncated, so that a leftover which can't be deleted
+            # leaves the previous cryptainer whole; the savegame is then created exclusively, never through a link
+            _remove_leftover_temporary_file(self._cryptainer_filepath_temp)
+
         # Leaves existing file as is on failure
         self._output_data_stream = _PayloadFileWriter(
             self._offloaded_file_path, sync_interval=self._sync_interval, exclusive=not self._overwrite
@@ -204,10 +210,12 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
         self._is_flightbox_file = True
         # Serialized before the file is opened, so that a cryptainer unfit for a flightbox file creates no file
         head_bytes = dump_flightbox_document(build_flightbox_head(self._wip_cryptainer))
+        if self._overwrite:  # Then created exclusively, so that a link at the temporary name is never followed
+            _remove_leftover_temporary_file(self._cryptainer_filepath_temp)
         self._output_data_stream = FlightboxFileStreamWriter(
             self._cryptainer_filepath_temp,
             head_bytes=head_bytes,
-            exclusive=not self._overwrite,
+            exclusive=True,
             sync_interval=self._sync_interval,
         )
         self._has_initial_cryptainer = dump_initial_cryptainer  # The head is the initial cryptainer
@@ -231,7 +239,7 @@ class CryptainerEncryptionPipeline:  # Fixme normalize to CryptainerEncryptionSt
                 self._cryptainer_filepath_temp,
                 cryptainer=self._wip_cryptainer,
                 offload_payload_ciphertext=False,  # Payload is ALREADY offloaded separately
-                overwrite=self._overwrite,
+                overwrite=False,  # Created exclusively, any leftover having been deleted in __init__()
             )
         else:
             # Committed to the storage device before the temporary cryptainer is deleted, so that after a crash one

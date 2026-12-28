@@ -562,6 +562,20 @@ def _ensure_flightbox_file_replaceable(filepath) -> None:
         raise PermissionError(errno.EACCES, "Read-only file can't be replaced", os.fspath(filepath))
 
 
+def _remove_leftover_temporary_file(filepath) -> None:
+    """Delete a leftover temporary file "<name>~" (of an unfinished recording) that an overwriting write is about
+    to create again, exclusively: it is deleted as a directory entry, so that a symbolic link is removed and its
+    target left untouched. A directory is left in place, the exclusive creation then refusing it with
+    FileExistsError naming it; a leftover which can't be deleted (e.g. with the read-only attribute, on Windows)
+    makes this call fail with the OSError naming it."""
+    try:
+        if stat.S_ISDIR(os.lstat(filepath).st_mode):
+            return
+    except FileNotFoundError:
+        return
+    os.unlink(filepath)
+
+
 def _commit_to_storage_device(stream):
     stream.flush()
     os.fsync(stream.fileno())
@@ -741,7 +755,8 @@ def write_flightbox_file(
     FileExistsError (naming it) before anything is encoded or written, and left untouched, even if it appears during
     the writing. With `overwrite`, the final file is replaced atomically, by the rename; on Windows, an existing
     final file with the read-only attribute, which this rename can't replace, is refused with PermissionError (naming
-    it) before anything is encoded or written."""
+    it) before anything is encoded or written. A leftover temporary file is then deleted without following a
+    symbolic link, and the temporary file is always created exclusively; a directory at its name is refused."""
     filepath = Path(filepath)
     temporary_filepath = filepath.with_name(filepath.name + CRYPTAINER_TEMP_SUFFIX)
     if overwrite:
@@ -752,8 +767,10 @@ def write_flightbox_file(
         cryptainer, payload_ciphertext=payload_ciphertext, ciphertext_blocks=ciphertext_blocks
     )
 
+    if overwrite:  # Then created exclusively, so that a link at the temporary name is never followed
+        _remove_leftover_temporary_file(temporary_filepath)
     writer = FlightboxFileStreamWriter(  # One quick call, committed once complete
-        temporary_filepath, head_bytes=head_bytes, exclusive=not overwrite, sync_interval=None
+        temporary_filepath, head_bytes=head_bytes, exclusive=True, sync_interval=None
     )
     try:
         for block in ciphertext_blocks:

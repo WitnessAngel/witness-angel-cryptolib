@@ -188,6 +188,51 @@ public class CryptainerFilesTest {
         assertEquals("\udc00" + NFD_CAFE, CryptainerFiles.nfcName("\udc00" + NFD_CAFE));
     }
 
+    /** "Izmir" with a capital dotted I, U+0130, which lowercases to "i" followed by U+0307, two UTF-16 units. */
+    private static final String IZMIR = "\u0130zmir";
+
+    /**
+     * Scenarios "Non-ASCII letter before the suffix", "Non-ASCII letter inside a suffix" and "Normalized basename in
+     * NFC" of the Java spec: suffixes are matched folding ASCII letters only, and the result is in NFC.
+     */
+    @Test
+    public void basenameSuffixesAreMatchedInAsciiLetterCase() {
+        assertEquals(IZMIR, CryptainerFiles.normalizeCryptainerBasename(IZMIR + ".crypt"));
+        assertEquals(IZMIR, CryptainerFiles.normalizeCryptainerBasename(IZMIR + ".CRYPT.CBOR"));
+        assertEquals("Stra\u00dfe", CryptainerFiles.normalizeCryptainerBasename("Stra\u00dfe.Flightbox"));
+        // A non-ASCII letter never matches the ASCII letter of a suffix (U+0130, U+0131)
+        assertEquals("Clip.FL\u0130GHTBOX", CryptainerFiles.normalizeCryptainerBasename("Clip.FL\u0130GHTBOX"));
+        assertEquals("Clip.fl\u0131ghtbox", CryptainerFiles.normalizeCryptainerBasename("Clip.fl\u0131ghtbox"));
+        assertEquals(IZMIR + ".crypt.cbor", CryptainerFiles.cryptainerFileName(IZMIR + ".crypt", DocumentFormat.CBOR));
+        assertEquals(IZMIR + ".flightbox", CryptainerFiles.flightboxFileName(IZMIR + ".crypt"));
+        assertEquals("Clip.crypt.cbor", CryptainerFiles.cryptainerFileName("Clip.FLIGHTBOX", DocumentFormat.CBOR));
+        // The public helper returns the NFC form of the basename
+        assertEquals(NFC_CAFE, CryptainerFiles.normalizeCryptainerBasename(NFD_CAFE + ".crypt"));
+    }
+
+    /** Scenario "Non-ASCII letter before the suffix" of the Java spec, through the files written. */
+    @Test
+    public void filesOfBasenamesWithLongerLowercaseLettersLoseTheirSuffix() throws Exception {
+        try (DeviceProfile profile = TestEnvironment.loadCorpusProfile()) {
+            EncryptedFiles files = CryptainerFiles.encryptToFiles(
+                    profile,
+                    null,
+                    TestEnvironment.options(DocumentFormat.CBOR),
+                    new ByteArrayInputStream(TestData.generatedPayload(1000)),
+                    directory,
+                    IZMIR + ".crypt",
+                    CryptainerLayout.OFFLOADED);
+            assertEquals(new File(directory, IZMIR + ".crypt.cbor"), files.getCryptainerFile());
+            assertEquals(new File(directory, IZMIR + ".crypt.cbor.payload"), files.getPayloadFile());
+        }
+        String[] names = listing();
+        for (int index = 0; index < names.length; ++index) {
+            // The JVM of macOS creates files under decomposed names (NFD), whatever the names it is given
+            names[index] = Normalizer.normalize(names[index], Normalizer.Form.NFC);
+        }
+        assertArrayEquals(new String[] {IZMIR + ".crypt.cbor", IZMIR + ".crypt.cbor.payload"}, names);
+    }
+
     /** Scenario "Java helper called with an NFD basename": the directory, in NFD too, is used as given. */
     @Test
     public void filesGetNfcNamesInTheGivenDirectory() throws Exception {

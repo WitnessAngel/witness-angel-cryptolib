@@ -568,8 +568,8 @@ The package is GPL-2.0-or-later, like the repository. Facts to weigh before ship
 
 ## Building and testing
 
-`build_and_test_typescript_bindings.sh` builds and tests everything, on Linux, WSL or Windows (Git Bash); its header
-lists its steps and environment variables. A step whose tool is missing is skipped with a message, unless
+`build_and_test_typescript_bindings.sh` builds and tests everything, on Linux, WSL, macOS or Windows (Git Bash); its
+header lists its steps and environment variables. A step whose tool is missing is skipped with a message, unless
 `WA_REQUIRE_ALL_STEPS=1`. From the repository root, `tox -e typescript_flightbox` runs it, then the golden cases,
 the decryption of the TypeScript outputs by wacryptolib (`ports/bindings/tests/`) and the interoperability tests against
 the native and `wasm32-wasip1` builds of the Rust host tools.

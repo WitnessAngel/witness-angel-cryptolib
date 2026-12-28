@@ -645,7 +645,7 @@ def encrypt(
     if is_stdin and not output_basename:
         raise click.MissingParameter("Ouput basename must be provided when input file is STDIN")
 
-    if output_basename:
+    if output_basename is not None:  # An empty value is refused, not replaced by the input name
         if not is_file_basename(output_basename):
             raise click.BadParameter(_OUTPUT_BASENAME_ERROR)
         output_basename = get_nfc_file_name(output_basename)  # Before the handling of ASCII suffixes
@@ -653,6 +653,8 @@ def encrypt(
         split_output_basename = _split_typed_cryptainer_suffix(output_basename)
         if split_output_basename:
             output_basename = split_output_basename[0]  # Strip premature suffix, of any format
+            if not is_file_basename(output_basename):  # E.g. "" from ".crypt", or "." from "..crypt"
+                raise click.BadParameter(_OUTPUT_BASENAME_ERROR)
 
     # The input name is typed too, so e.g. "Conf.JSON" gives the cryptainer "Conf.json.crypt.json"; the input file
     # itself is opened under its given path, whatever the normalization form of its name

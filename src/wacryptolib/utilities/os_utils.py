@@ -26,14 +26,15 @@ def get_nice_size(size):
 
 
 def is_file_basename(path):
-    """Returns True iff path is a proper filename: not empty, not "." or "..", and without path separators
-    (nor drive nor colon, on Windows, where "name:stream" would name an NTFS alternate data stream of the file
-    "name", invisible to directory listings, and "C:name" a path relative to the current directory of a drive).
+    """Returns True iff path is a proper filename: not empty, not "." or "..", without the NUL character (which no
+    system accepts in file names), and without path separators (nor drive nor colon, on Windows, where
+    "name:stream" would name an NTFS alternate data stream of the file "name", invisible to directory listings, and
+    "C:name" a path relative to the current directory of a drive).
 
     This is a pure string check, which doesn't depend on the files existing on disk, nor on their letter case
     or symlinks. It doesn't check for other forbidden characters or reserved filenames either."""
     path = os.fspath(path)
-    if path in ("", ".", ".."):
+    if path in ("", ".", "..") or "\x00" in path:
         return False
     if any(separator in path for separator in ("/", os.sep, os.altsep) if separator):
         return False

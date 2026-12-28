@@ -3334,6 +3334,93 @@ def test_cli_encrypt_refuses_colons_in_basenames_on_windows(tmp_path):
         assert pathlib.Path(cryptainer_storage, "existing").read_bytes() == b"previous"
 
 
+_OUTPUT_BASENAME_ERROR_TEXT = "basename must be a file name, without path separators (nor colons, on Windows)"
+
+
+def _check_clean_usage_error(result, expected_text):
+    assert result.exit_code == 2, (result.stderr, result.exc_info)
+    assert isinstance(result.exception, SystemExit), result.exc_info  # Not a traceback
+    assert expected_text in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_encrypt_refuses_nul_in_basenames(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.txt").write_bytes(b"some data")
+        for file_format in ("json", "flightbox"):
+            result = runner.invoke(cli, base_args + ["encrypt", "data.txt", "-o", "a\x00b", "--format", file_format])
+            _check_clean_usage_error(result, _OUTPUT_BASENAME_ERROR_TEXT)
+            assert _list_filenames(cryptainer_storage) == []
+
+
+@pytest.mark.parametrize(
+    "output_basename, extra_args",
+    [
+        ("", []),
+        (".crypt", []),
+        (".crypt.json", []),
+        (".FLIGHTBOX", ["--format", "cbor"]),
+        ("..crypt", []),
+        ("...crypt.cbor", []),
+    ],
+)
+def test_cli_encrypt_refuses_basenames_left_empty_by_suffix_removal(tmp_path, output_basename, extra_args):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.bin").write_bytes(b"some data")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.bin", "-o", output_basename] + extra_args)
+        _check_clean_usage_error(result, _OUTPUT_BASENAME_ERROR_TEXT)
+        assert _list_filenames(cryptainer_storage) == []  # Not named after the input file either
+
+
+def test_cli_cryptainer_commands_check_the_names_they_are_given(tmp_path):
+    base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
+    runner = _get_cli_runner()
+
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        pathlib.Path("data.bin").write_bytes(b"some data")
+        result = runner.invoke(cli, base_args + ["encrypt", "data.bin", "-o", "x"], catch_exceptions=False)
+        assert result.exit_code == 0, result.stderr
+        # A real cryptainer in the parent of the storage directory, which "../x.crypt.json" would designate
+        for name in ("x.crypt.json", "x.crypt.json.payload"):
+            shutil.copyfile(cryptainer_storage / name, tmp_path / name)
+        outside_snapshot = {name: (tmp_path / name).read_bytes() for name in ("x.crypt.json", "x.crypt.json.payload")}
+        cwd_snapshot = _list_filenames()
+        parent_snapshot = _list_filenames(tmp_path)
+
+        for command in ("decrypt", "delete", "summarize", "validate"):
+            result = runner.invoke(cli, base_args + ["cryptainer", command, "../x.crypt.json"])
+            _check_clean_usage_error(result, "../x.crypt.json")
+            assert _list_filenames() == cwd_snapshot  # No decrypted output
+            assert _list_filenames(tmp_path) == parent_snapshot  # Nothing read into a file, nor deleted
+            for name, content in outside_snapshot.items():
+                assert (tmp_path / name).read_bytes() == content
+
+        for command in ("decrypt", "delete", "summarize", "validate"):
+            for name in (".", "..", "x\x00.crypt.json"):
+                result = runner.invoke(cli, base_args + ["cryptainer", command, name])
+                _check_clean_usage_error(result, "Cryptainer name must be a file name")
+
+        if sys.platform == "win32":
+            result = runner.invoke(cli, base_args + ["cryptainer", "validate", "ab:c.crypt.json"])
+            _check_clean_usage_error(result, "ab:c.crypt.json")
+
+        # A missing cryptainer is reported without a traceback
+        for command in ("summarize", "validate"):
+            result = runner.invoke(cli, base_args + ["cryptainer", command, "nope.crypt.json"])
+            assert result.exit_code != 0, result.stderr
+            assert isinstance(result.exception, SystemExit), result.exc_info
+            assert "nope.crypt.json" in result.stderr
+            assert "Traceback" not in result.stderr
+
+        assert sorted(_list_filenames(cryptainer_storage)) == ["x.crypt.json", "x.crypt.json.payload"]
+
+
 def test_cli_output_files_get_nfc_names(tmp_path):
     base_args, keystore_pool_path, cryptainer_storage = _get_cli_base_args_for_folder_isolation(tmp_path)
     runner = _get_cli_runner()

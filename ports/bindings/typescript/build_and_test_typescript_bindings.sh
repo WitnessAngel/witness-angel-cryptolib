@@ -551,11 +551,27 @@ vitest_node() {
     (cd "$SOURCE_DIR" && WA_BINDING_OUTPUTS_DIR="$(native_path "$BINDING_OUTPUTS_DIR")" \
         "$node" node_modules/vitest/vitest.mjs run --project node)
 }
+# browser_environment COMMAND... ; on macOS, the browsers get a home of their own: Playwright's Firefox reads
+# ~/Library/Application Support/Firefox even with its own profile, which macOS 27 does not let it create or read,
+# so that it exits at once with "Could not find profile folder" (microsoft/playwright#42768). macOS gives the
+# Library and Downloads folders it creates there an ACL denying their deletion, which chmod -N removes first.
+browser_environment() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+        local browser_home="$BUILD_ROOT/browser_home"
+        if [ -e "$browser_home" ]; then
+            chmod -R -N "$browser_home" && rm -rf "$browser_home" || return 1
+        fi
+        mkdir -p "$browser_home" || return 1
+        CFFIXED_USER_HOME="$browser_home" "$@"
+    else
+        "$@"
+    fi
+}
 vitest_browsers() {
-    (cd "$SOURCE_DIR" && "$NODE" node_modules/vitest/vitest.mjs run --project chromium --project firefox --project webkit)
+    (cd "$SOURCE_DIR" && browser_environment "$NODE" node_modules/vitest/vitest.mjs run --project chromium --project firefox --project webkit)
 }
 browser_page_scenarios() {
-    (cd "$SOURCE_DIR" && "$NODE" tests/browser_pages/run_page_scenarios.mjs)
+    (cd "$SOURCE_DIR" && browser_environment "$NODE" tests/browser_pages/run_page_scenarios.mjs)
 }
 deno_tests() {
     # --no-check: the sources are type-checked by tsc; Deno does not take the declarations beside the test build's
@@ -570,7 +586,7 @@ throughput_measurements() {
     local project log
     for project in node-throughput chromium-throughput firefox-throughput webkit-throughput; do
         log="$BUILD_ROOT/throughput_$project.log"
-        if ! (cd "$SOURCE_DIR" && NO_COLOR=1 "$NODE" node_modules/vitest/vitest.mjs run --silent=false --project "$project") \
+        if ! (cd "$SOURCE_DIR" && NO_COLOR=1 browser_environment "$NODE" node_modules/vitest/vitest.mjs run --silent=false --project "$project") \
             >"$log" 2>&1 || ! grep -E 'throughput [A-Z0-9_]+ [0-9.]+ MiB/s' "$log"; then
             cat "$log"
             return 1

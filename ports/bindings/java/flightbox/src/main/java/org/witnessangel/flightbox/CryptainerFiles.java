@@ -15,7 +15,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.text.Normalizer;
-import java.util.Locale;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
@@ -28,8 +27,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>the basename is converted to Unicode NFC (CLI specification section 2.5), so that a name has the same bytes
  *       whatever the system which typed it; the directory is used as given;
  *   <li>a trailing {@code .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or {@code .flightbox} suffix of the
- *       basename, in any letter case, is stripped, and the lowercase suffix of the layout and format is appended,
- *       followed by {@code .payload} for the payload file;
+ *       basename, in any letter case (only ASCII letters being folded), is stripped, and the lowercase suffix of the
+ *       layout and format is appended, followed by {@code .payload} for the payload file;
  *   <li>files are created exclusively: an existing file is never overwritten, but refused with a {@code
  *       java.nio.file.FileAlreadyExistsException} (a plain {@link IOException} on Android 7, API levels 24 and 25,
  *       which lack {@code java.nio.file});
@@ -48,24 +47,48 @@ public final class CryptainerFiles {
     private CryptainerFiles() {}
 
     /**
-     * A basename without its trailing cryptainer suffix: {@code .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or
-     * {@code .flightbox}, in any letter case, is removed, once. {@code Clip.CRYPT.JSON} and {@code Clip.FlightBox}
-     * give {@code Clip}, {@code Clip.crypt.crypt} gives {@code Clip.crypt}, and {@code Clip.mp4} is unchanged.
+     * A basename in Unicode NFC without its trailing cryptainer suffix. The basename is converted to NFC first, as by
+     * {@link #cryptainerFileName} (a basename holding an unpaired surrogate is used as given), then a trailing {@code
+     * .crypt}, {@code .crypt.json}, {@code .crypt.cbor} or {@code .flightbox}, in any letter case, is removed, once.
+     * Only the ASCII letters of the basename are folded: other characters never prevent the match, and a non-ASCII
+     * letter never matches a letter of a suffix (CLI specification section 3.3). {@code Clip.CRYPT.JSON} and {@code
+     * Clip.FlightBox} give {@code Clip}, {@code Clip.crypt.crypt} gives {@code Clip.crypt}, and {@code Clip.mp4} is
+     * unchanged; "Izmir.crypt" written with a capital dotted I (U+0130, whose lowercase form is longer) gives "Izmir"
+     * with that letter, while "Clip.FLIGHTBOX" written with that letter keeps its suffix.
      *
      * @param basename the basename
-     * @return the basename without its cryptainer suffix, possibly empty
+     * @return the basename in NFC without its cryptainer suffix, possibly empty
      */
     public static String normalizeCryptainerBasename(String basename) {
         Objects.requireNonNull(basename, "basename");
-        String lowercase = basename.toLowerCase(Locale.ROOT);
-        if (lowercase.length() == basename.length()) {
-            for (String suffix : STRIPPED_SUFFIXES) {
-                if (lowercase.endsWith(suffix)) {
-                    return basename.substring(0, basename.length() - suffix.length());
-                }
+        String name = nfcName(basename);
+        for (String suffix : STRIPPED_SUFFIXES) {
+            if (endsWithIgnoringAsciiCase(name, suffix)) {
+                return name.substring(0, name.length() - suffix.length());
             }
         }
-        return basename;
+        return name;
+    }
+
+    /**
+     * Whether a name ends with a lowercase ASCII suffix, the letters {@code A} to {@code Z} of the name being folded
+     * to lowercase, and no other character. The suffixes start with a dot, so a match never cuts a surrogate pair.
+     */
+    private static boolean endsWithIgnoringAsciiCase(String name, String suffix) {
+        int start = name.length() - suffix.length();
+        if (start < 0) {
+            return false;
+        }
+        for (int index = 0; index < suffix.length(); ++index) {
+            char character = name.charAt(start + index);
+            if (character >= 'A' && character <= 'Z') {
+                character = (char) (character + ('a' - 'A'));
+            }
+            if (character != suffix.charAt(index)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -104,7 +127,7 @@ public final class CryptainerFiles {
         if (basename.indexOf('/') >= 0 || basename.indexOf(File.separatorChar) >= 0) {
             throw new IllegalArgumentException("the basename " + basename + " holds a path separator");
         }
-        String stem = normalizeCryptainerBasename(nfcName(basename));
+        String stem = normalizeCryptainerBasename(basename);
         if (stem.isEmpty()) {
             throw new IllegalArgumentException("the basename " + basename + " is empty once its suffix is stripped");
         }

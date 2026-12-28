@@ -48,13 +48,32 @@ if(CMAKE_NM)
     if(NOT WA_DOCUMENT_FORMAT_CBOR_ENABLED)
         list(APPEND wa_forbidden_symbol_prefixes wa_wacbor_deterministic_writer_ wa_flightbox_file_)
     endif()
+    # Mach-O prefixes the C names with an underscore
+    if(APPLE)
+        set(wa_c_symbol_prefix "_")
+    else()
+        set(wa_c_symbol_prefix "")
+    endif()
     if(wa_forbidden_symbol_prefixes)
         string(REPLACE ";" "\;" wa_forbidden_symbol_prefixes_argument "${wa_forbidden_symbol_prefixes}")
         add_test(NAME test_wa_library_symbols_of_disabled_formats
             COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DLIBRARY=$<TARGET_FILE:wa_flightbox>"
                 "-DFORBIDDEN_PREFIXES=${wa_forbidden_symbol_prefixes_argument}"
+                "-DSYMBOL_PREFIX=${wa_c_symbol_prefix}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/check_library_symbols.cmake")
     endif()
+    # The check itself is checked: it must find the symbols of an enabled writer
+    if(WA_DOCUMENT_FORMAT_JSON_ENABLED)
+        set(wa_enabled_symbol_prefix wa_extended_json_)
+    else()
+        set(wa_enabled_symbol_prefix wa_wacbor_deterministic_writer_)
+    endif()
+    add_test(NAME test_wa_library_symbols_check_finds_enabled_format
+        COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DLIBRARY=$<TARGET_FILE:wa_flightbox>"
+            "-DFORBIDDEN_PREFIXES=${wa_enabled_symbol_prefix}" "-DSYMBOL_PREFIX=${wa_c_symbol_prefix}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_library_symbols.cmake")
+    set_tests_properties(test_wa_library_symbols_check_finds_enabled_format PROPERTIES
+        PASS_REGULAR_EXPRESSION "Forbidden symbol ${wa_c_symbol_prefix}${wa_enabled_symbol_prefix}")
 endif()
 wa_add_unit_test(test_wa_growable_byte_buffer)
 wa_add_unit_test(test_wa_value_tree)

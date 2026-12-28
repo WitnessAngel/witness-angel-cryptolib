@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Fails if the library defines a symbol starting with one of the FORBIDDEN_PREFIXES (";"-separated), e.g. the
-# Extended JSON writer in a CBOR-only build (task 3.6).
-#   cmake -DNM=<nm> -DLIBRARY=<libwa_flightbox.a> -DFORBIDDEN_PREFIXES=<prefixes> -P check_library_symbols.cmake
+# Extended JSON writer in a CBOR-only build (task 3.6). SYMBOL_PREFIX is what the object format puts before C names
+# ("_" in Mach-O, nothing in ELF and COFF on 64-bit hosts).
+#   cmake -DNM=<nm> -DLIBRARY=<libwa_flightbox.a> -DFORBIDDEN_PREFIXES=<prefixes> [-DSYMBOL_PREFIX=_] \
+#       -P check_library_symbols.cmake
 
 execute_process(COMMAND "${NM}" "${LIBRARY}" OUTPUT_VARIABLE symbol_listing RESULT_VARIABLE nm_result)
 if(NOT nm_result EQUAL 0)
@@ -18,7 +20,7 @@ foreach(symbol_line IN LISTS symbol_lines)
         set(symbol_name "${CMAKE_MATCH_1}")
         math(EXPR defined_symbol_count "${defined_symbol_count} + 1")
         foreach(prefix IN LISTS FORBIDDEN_PREFIXES)
-            string(FIND "${symbol_name}" "${prefix}" prefix_position)
+            string(FIND "${symbol_name}" "${SYMBOL_PREFIX}${prefix}" prefix_position)
             if(prefix_position EQUAL 0)
                 message(FATAL_ERROR "Forbidden symbol ${symbol_name} (prefix ${prefix}) in ${LIBRARY}")
             endif()

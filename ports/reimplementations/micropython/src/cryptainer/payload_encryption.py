@@ -50,7 +50,7 @@ class PayloadCipherLayerEncryptor:
         """Encrypt a chunk of the payload, returning the ciphertext available so far (possibly empty)."""
         if self._finalized:
             raise PayloadEncryptionError("Payload cipher layer %s is already finalized" % self.cipher_algo)
-        if not chunk:  # An empty chunk is a no-op
+        if len(chunk) == 0:  # An empty chunk is a no-op; not a truthiness test, which would let None through
             return b""
         return bytes(self._encrypt(bytes(chunk)))
 
@@ -70,7 +70,8 @@ class PayloadEncryptor:
     plaintext, layer 2 the output of layer 1, etc.), with the `secrets` returned by step 1
     (FlightBox.generate_cryptainer_base_and_secrets()).
 
-    Usage: output `encrypt(chunk)` for each chunk, then the first item of `finalize()`; their concatenation is the
+    Usage: output `encrypt(chunk)` for each chunk (a bytes, bytearray or memoryview, any other type being refused),
+    then the first item of `finalize()`; their concatenation is the
     payload ciphertext, identical to wacryptolib's for the same symkeys, whatever the chunk sizes. Then
     `apply_payload_macs(cryptainer, payload_macs_list)` sets the `payload_macs` of the layers of the cryptainer.
 
@@ -98,9 +99,15 @@ class PayloadEncryptor:
             raise PayloadEncryptionError("Payload encryptor is already finalized")
 
     def encrypt(self, chunk: bytes) -> bytes:
-        """Encrypt a chunk of the payload through all layers, returning the ciphertext available so far."""
+        """Encrypt a chunk of the payload (a bytes, bytearray or memoryview) through all layers, returning the
+        ciphertext available so far."""
         self._check_usable()
         try:
+            # Else bytes() would turn an int into as many zero bytes, and a list of ints into these bytes
+            if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                raise PayloadEncryptionError(
+                    "A payload chunk must be a bytes, bytearray or memoryview, not %s" % type(chunk).__name__
+                )
             for layer in self._layers:
                 chunk = layer.encrypt(chunk)
         except Exception:

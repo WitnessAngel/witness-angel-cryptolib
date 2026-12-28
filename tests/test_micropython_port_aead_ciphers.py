@@ -279,7 +279,7 @@ def test_micropython_payload_encryptor_misuses(port, trustee_keys):
     # After a failure, the encryptor refuses every call
     encryptor = port.PayloadEncryptor(secrets)
     encryptor.encrypt(b"abc")
-    with pytest.raises(TypeError):
+    with pytest.raises(port.PayloadEncryptionError, match="bytes, bytearray or memoryview, not str"):
         encryptor.encrypt("not bytes")
     for call in (lambda: encryptor.encrypt(b"abc"), encryptor.finalize):
         with pytest.raises(port.PayloadEncryptionError, match="has failed"):

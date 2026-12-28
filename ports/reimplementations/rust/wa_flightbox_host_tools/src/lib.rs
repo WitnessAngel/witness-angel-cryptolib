@@ -940,8 +940,15 @@ mod tests {
         std::fs::create_dir(&temporary_directory_path).unwrap();
         std::fs::create_dir(&backup_directory_path).unwrap();
         let assert_unchanged = |directory_path: &str| {
-            assert!(std::fs::symlink_metadata(directory_path).unwrap().is_dir(), "{directory_path}");
-            assert_eq!(std::fs::read_dir(directory_path).unwrap().count(), 0, "{directory_path}");
+            assert!(
+                std::fs::symlink_metadata(directory_path).unwrap().is_dir(),
+                "{directory_path}"
+            );
+            assert_eq!(
+                std::fs::read_dir(directory_path).unwrap().count(),
+                0,
+                "{directory_path}"
+            );
         };
         for is_forced in [false, true] {
             let (file, temporary_path) = open_temporary_output_file(&path, is_forced).unwrap();

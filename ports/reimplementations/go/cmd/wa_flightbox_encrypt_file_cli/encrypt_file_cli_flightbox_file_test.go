@@ -280,3 +280,24 @@ func TestFlightboxFormatForcedRunKeepsPermissionsOrRefusesReadOnlyFiles(t *testi
 	}
 	checkFlightboxFile(t, directory)
 }
+
+// On Windows, a symbolic link at the leftover temporary file to a read-only file is removed with --force, its target
+// being left as it is: the read-only test reads the attributes of the link itself, as the C tool does (CLI
+// specification section 3.4, step 7; GO-PAR-2).
+func TestFlightboxFormatForcedRunRemovesALeftoverLinkToAReadOnlyFileOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("no read-only files on POSIX systems")
+	}
+	directory := prepareDirectory(t)
+	targetPath := prepareLinkToReadOnlyFile(t, directory, temporaryFileName)
+	run := runCommand(t, directory, nil, flightboxArguments("--force")...)
+	if run.exitCode != 0 || run.stdout != flightboxFileName+"\n" || run.stderr != "" {
+		t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+	}
+	checkFlightboxFile(t, directory)
+	checkReadOnlyTargetKept(t, targetPath)
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", flightboxFileName,
+		"profile.cbor", "read-only target"}) {
+		t.Fatalf("files %v", files)
+	}
+}

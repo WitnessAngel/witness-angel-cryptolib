@@ -24,6 +24,7 @@ func TestCryptainerPathsFollowTheNamingOfTheSpecification(t *testing.T) {
 			{"clip.Crypt.CBOR", "clip"},
 			{"clip.crypt.crypt", "clip.crypt"},
 			{"clip.json", "clip.json"},
+			{"clip.FLIGHTBOX", "clip"}, // Whatever the format (GO-PAR-3)
 		} {
 			if path, ok := BuildCryptainerPath(names[0], format); !ok || path != names[1]+suffix {
 				t.Errorf("%s: %q", names[0], path)
@@ -335,6 +336,84 @@ func TestSiblingNamesTakenByDanglingLinksAreSkipped(t *testing.T) {
 		if FileExists(targetPath) {
 			t.Fatal("the target of the link was created")
 		}
+	}
+}
+
+// checkEmptyDirectory fails the test unless path is a directory with nothing in it.
+func checkEmptyDirectory(t *testing.T, path string) {
+	t.Helper()
+	if information, err := os.Lstat(path); err != nil || !information.IsDir() {
+		t.Fatalf("%s is no longer a directory: %v", path, err)
+	}
+	if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+		t.Fatalf("%s changed: %v, %v", path, entries, err)
+	}
+}
+
+// A sibling name taken by a directory is skipped on every system, the directory being left as it is, empty (CLI
+// specification section 3.6, step 1): on Windows, the exclusive creation over a directory fails with "is a
+// directory", not with "file exists" (GO-PAR-1).
+func TestSiblingNamesTakenByDirectoriesAreSkipped(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "out.crypt.cbor.payload")
+	for _, name := range []string{path + ".tmp-000", path + ".old-000"} {
+		if err := os.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, isForced := range []bool{false, true} {
+		file, temporaryPath, ok := OpenTemporaryOutputFile(path, isForced)
+		if !ok || temporaryPath != path+".tmp-001" {
+			t.Fatalf("forced %v: %q, %v", isForced, temporaryPath, ok)
+		}
+		_ = file.Close()
+		_ = os.Remove(temporaryPath)
+		checkEmptyDirectory(t, path+".tmp-000")
+	}
+	if err := os.WriteFile(path, []byte("previous"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backupPath, ok := MoveFileAside(path)
+	if !ok || backupPath != path+".old-001" {
+		t.Fatalf("%q %v", backupPath, ok)
+	}
+	if content, _ := ReadFile(backupPath); string(content) != "previous" || FileExists(path) {
+		t.Fatal("not moved aside")
+	}
+	checkEmptyDirectory(t, path+".old-000")
+}
+
+// On Windows, the read-only test reads the attributes of the name itself: a symbolic link to a read-only file, or to
+// a directory, is not read-only, so that it is replaced like the C tool does (GO-PAR-2).
+func TestReadOnlyTestDoesNotFollowSymbolicLinksOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("no read-only files on POSIX systems")
+	}
+	directory := t.TempDir()
+	readOnlyPath := filepath.Join(directory, "read-only")
+	if err := os.WriteFile(readOnlyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readOnlyPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(readOnlyPath, 0o644)
+	if !FileIsReadOnly(readOnlyPath) {
+		t.Fatal("read-only file")
+	}
+	fileLinkPath := filepath.Join(directory, "link to file")
+	if err := os.Symlink(readOnlyPath, fileLinkPath); err != nil {
+		t.Skipf("symbolic links cannot be created: %v", err)
+	}
+	directoryLinkPath := filepath.Join(directory, "link to directory")
+	if err := os.Symlink(directory, directoryLinkPath); err != nil {
+		t.Fatal(err)
+	}
+	if FileIsReadOnly(fileLinkPath) {
+		t.Error("link to a read-only file")
+	}
+	if FileIsReadOnly(directoryLinkPath) {
+		t.Error("link to a directory")
 	}
 }
 

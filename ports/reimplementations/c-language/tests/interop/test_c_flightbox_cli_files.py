@@ -570,17 +570,11 @@ def test_forced_run_skips_directories_at_sibling_names(c_build, tmp_path):
     On Windows, the exclusive creation over a directory fails with access denied, not with "file exists"."""
     if "cbor" not in c_build.document_formats:
         pytest.skip("The case runs with --format cbor")
-    if os.name == "nt" and c_build.target_architecture == "native":
-        if c_build.implementation == "c":
-            pytest.skip(
-                "The C CLI stops at a directory on Windows (___REVIEW_PARITY_C.md C-PAR-1, OpenSpec change "
-                "fix-c-port-windows-sibling-names-and-suffix-spec)"
-            )
-        if c_build.implementation == "go":
-            pytest.skip(
-                "The Go CLI stops at a directory on Windows (___REVIEW_PARITY_RUST.md RS-PAR-2, OpenSpec change "
-                "fix-go-port-windows-sibling-names-and-read-only-links)"
-            )
+    if os.name == "nt" and c_build.target_architecture == "native" and c_build.implementation == "c":
+        pytest.skip(
+            "The C CLI stops at a directory on Windows (___REVIEW_PARITY_C.md C-PAR-1, OpenSpec change "
+            "fix-c-port-windows-sibling-names-and-suffix-spec)"
+        )
     cryptainer_name, payload_name, old_cryptainer, old_payload, files_before = _prepare_previous_outputs(
         c_build, "cbor", tmp_path
     )

@@ -614,3 +614,111 @@ func TestForcedRunKeepsPreviousOutputsLockedOnWindows(t *testing.T) {
 		}
 	}
 }
+
+// Directories at the first .tmp-NNN names of both outputs, and at the first .old-NNN name of the payload file, are
+// names in use on every system: the next numbers are taken, and the directories are left as they are, empty (CLI
+// specification section 3.6, step 1; GO-PAR-1, the exclusive creation over a directory failing on Windows with "is a
+// directory").
+func TestForcedRunSkipsDirectoriesAtSiblingNames(t *testing.T) {
+	const cborCryptainerName, cborPayloadName = "out.crypt.cbor", "out.crypt.cbor.payload"
+	directory := prepareDirectory(t)
+	if run := runCommand(t, directory, nil, encryptionArguments("--format", "cbor")...); run.exitCode != 0 {
+		t.Fatalf("first run: %d %s", run.exitCode, run.stderr)
+	}
+	previousCryptainer := readFile(t, filepath.Join(directory, cborCryptainerName))
+	directoryNames := []string{cborCryptainerName + ".tmp-000", cborPayloadName + ".old-000",
+		cborPayloadName + ".tmp-000"}
+	for _, name := range directoryNames {
+		if err := os.Mkdir(filepath.Join(directory, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := runCommand(t, directory, nil, encryptionArguments("--format", "cbor", "--force")...)
+	if run.exitCode != 0 || run.stdout != cborCryptainerName+"\n"+cborPayloadName+"\n" || run.stderr != "" {
+		t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+	}
+	if bytes.Equal(readFile(t, filepath.Join(directory, cborCryptainerName)), previousCryptainer) {
+		t.Fatal("the cryptainer was not replaced")
+	}
+	for _, name := range directoryNames {
+		if entries, err := os.ReadDir(filepath.Join(directory, name)); err != nil || len(entries) != 0 {
+			t.Fatalf("%s changed: %v, %v", name, entries, err)
+		}
+	}
+	expectedFiles := append([]string{"input.bin", cborCryptainerName, cborPayloadName, "profile.cbor"},
+		directoryNames...)
+	slices.Sort(expectedFiles)
+	if files := listFiles(t, directory); !slices.Equal(files, expectedFiles) { // No .tmp-001 or .old-001 left
+		t.Fatalf("files %v", files)
+	}
+}
+
+// prepareLinkToReadOnlyFile creates in directory a read-only file holding "previous", and a symbolic link to it at
+// linkName, or skips the test when links cannot be created; it returns the path of the target.
+func prepareLinkToReadOnlyFile(t *testing.T, directory, linkName string) string {
+	t.Helper()
+	targetPath := filepath.Join(directory, "read-only target")
+	writeFile(t, targetPath, []byte("previous"))
+	if err := os.Chmod(targetPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(targetPath, 0o644) })
+	if err := os.Symlink(targetPath, filepath.Join(directory, linkName)); err != nil {
+		t.Skipf("symbolic links cannot be created: %v", err)
+	}
+	return targetPath
+}
+
+// checkReadOnlyTargetKept fails the test unless the target of prepareLinkToReadOnlyFile is unchanged and read-only.
+func checkReadOnlyTargetKept(t *testing.T, targetPath string) {
+	t.Helper()
+	if string(readFile(t, targetPath)) != "previous" {
+		t.Error("the target of the link changed")
+	}
+	if information, err := os.Lstat(targetPath); err != nil || information.Mode().Perm()&0o200 != 0 {
+		t.Errorf("the target of the link is no longer read-only: %v", err)
+	}
+}
+
+// On Windows, a symbolic link at the cryptainer path to a read-only file is replaced with --force, its target being
+// left as it is: the read-only test reads the attributes of the link itself, as the C tool does (CLI specification
+// section 3.6, step 2; GO-PAR-2).
+func TestForcedRunReplacesALinkToAReadOnlyFileOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("no read-only files on POSIX systems")
+	}
+	const cborCryptainerName = "out.crypt.cbor"
+	directory := prepareDirectory(t)
+	targetPath := prepareLinkToReadOnlyFile(t, directory, cborCryptainerName)
+	run := runCommand(t, directory, nil, encryptionArguments("--format", "cbor", "--bundle", "--force")...)
+	if run.exitCode != 0 || run.stdout != cborCryptainerName+"\n" || run.stderr != "" {
+		t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+	}
+	cryptainerPath := filepath.Join(directory, cborCryptainerName)
+	if information, err := os.Lstat(cryptainerPath); err != nil || !information.Mode().IsRegular() {
+		t.Fatalf("not a regular file: %v", err)
+	}
+	if len(readFile(t, cryptainerPath)) <= len("previous") {
+		t.Fatal("no new cryptainer")
+	}
+	checkReadOnlyTargetKept(t, targetPath)
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"input.bin", cborCryptainerName,
+		"profile.cbor", "read-only target"}) {
+		t.Fatalf("files %v", files)
+	}
+}
+
+// With -o clip.flightbox and a cryptainer format, the .flightbox suffix is stripped like the cryptainer suffixes
+// (CLI specification section 3.3; GO-PAR-3).
+func TestFlightboxSuffixIsStrippedForTheCryptainerFormats(t *testing.T) {
+	directory := prepareDirectory(t)
+	run := runCommand(t, directory, nil, "input.bin", "-p", "profile.cbor", "-o", "clip.flightbox", "--format",
+		"cbor")
+	if run.exitCode != 0 || run.stdout != "clip.crypt.cbor\nclip.crypt.cbor.payload\n" || run.stderr != "" {
+		t.Fatalf("exit code %d, stdout %q, stderr %q", run.exitCode, run.stdout, run.stderr)
+	}
+	if files := listFiles(t, directory); !slices.Equal(files, []string{"clip.crypt.cbor", "clip.crypt.cbor.payload",
+		"input.bin", "profile.cbor"}) {
+		t.Fatalf("files %v", files)
+	}
+}

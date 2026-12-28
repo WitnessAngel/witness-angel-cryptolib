@@ -154,6 +154,36 @@ def test_micropython_vendored_pkcs1_imports_without_sha1(tmp_path):
     assert result.stdout.strip() == "OK"
 
 
+# MEMORY PROFILING SCRIPT
+
+
+PROFILED_STAGES = [
+    "encrypt chunk AES_CBC",
+    "encrypt chunk CHACHA20_POLY1305",
+    "encrypt chunk ECIES_X25519",
+    "base+secrets CHACHA20_POLY1305 / RSA_OAEP",
+    "base+secrets AES_CBC+CHACHA20 / RSA_OAEP",
+    "base+secrets CHACHA20_POLY1305 / ECIES_X25519",
+    "base+secrets CHACHA20_POLY1305 / Shamir 2of3 RSA",
+    "dump cryptainer to json bytes",
+]
+
+
+@pytest.mark.parametrize("interpreter", INTERPRETERS)
+def test_micropython_memory_profiling_script_runs_to_the_end(interpreter):
+    """MPY-PAR-2: profile_memory.py runs every stage, cold then warm; its figures depend on the interpreter build, and
+    are not checked."""
+    command = get_interpreter_command(interpreter)
+    result = subprocess.run([*command, str(MICROPYTHON_DIR / "profile_memory.py"), "1000"],
+                            capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stdout + result.stderr
+    output_lines = result.stdout.splitlines()
+    for stage in PROFILED_STAGES:
+        for run in ("cold", "warm"):
+            stage_lines = [line for line in output_lines if line.startswith("%s [%s] " % (stage, run))]
+            assert len(stage_lines) == 1 and "MemoryError" not in stage_lines[0], (stage, run, result.stdout)
+
+
 # SMOKE RUN OF THE PORT
 
 

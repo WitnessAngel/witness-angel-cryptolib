@@ -8,7 +8,8 @@
 
 ## 2. Memory profiling script (MPY-PAR-2)
 
-- [ ] 2.1 Add a smoke test (design D3) to `tests/test_micropython_port_packaging.py` that runs `ports/reimplementations/micropython/profile_memory.py` with a small chunk size under CPython, and under MicroPython when `WA_MICROPYTHON` is set, with a timeout; it checks a zero exit status and a cold and a warm line for each stage. Verified by it failing today with `InvalidInputError` at "encrypt chunk AES_CBC [warm]".
+- [x] 2.1 Add a smoke test (design D3) to `tests/test_micropython_port_packaging.py` that runs `ports/reimplementations/micropython/profile_memory.py` with a small chunk size under CPython, and under MicroPython when `WA_MICROPYTHON` is set, with a timeout; it checks a zero exit status and a cold and a warm line for each stage. Verified by it failing today with `InvalidInputError` at "encrypt chunk AES_CBC [warm]".
+  - Done as `test_micropython_memory_profiling_script_runs_to_the_end`, parametrized on the interpreter (chunks of 1000 bytes, timeout 300 s); it expects exactly one cold and one warm line, without `MemoryError`, for each of the 8 stages, listed in `PROFILED_STAGES`. It fails under CPython 3.14 (Windows) and MicroPython 1.22.2 (WSL) with `InvalidInputError` ("A AES_CBC symmetric key and its nonce or IV must encrypt only once") at "encrypt chunk AES_CBC [warm]".
 - [ ] 2.2 Design D2: in `profile_memory.py`, draw a fresh symkey for each run of the `AES_CBC` and `CHACHA20_POLY1305` stages, outside the measured section, and profile a `PayloadEncryptor` made from secrets around it instead of `encrypt_bytestring`; keep `encrypt_bytestring` for the `ECIES_X25519` key wrapping stage. Verified by 2.1 passing under both interpreters.
 
 ## 3. Conformance checks of the port's output (MPY-PAR-12, MPY-PAR-11)

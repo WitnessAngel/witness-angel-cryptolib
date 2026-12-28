@@ -28,7 +28,7 @@ Its API follows the names shared by every flightbox encryptor (capability `fligh
 | The tests on a physical iPhone (`device_test_host/`) | **pass on an iPhone SE (2nd generation, model iPhone12,8) with iOS 26.6.1: 85 tests in 11 suites, built with Xcode 27.3 and Swift 6.4.4 (2026-12-23)**, by the host application of [`device_test_host/`](device_test_host/README.md), Xcode not running the tests of a Swift package on a device without one |
 | `host_tools/`, the command-line tool `wa_flightbox_encrypt_file_cli` | passes the interoperability suite, the comparison with the Rust tool and the decryption by wacryptolib on macOS 27.3 and on Linux (Ubuntu 24.04), both arm64 (2026-12-20); with the API of `unify-flightbox-encryptor-apis`, on Linux x86_64 (2026-12-20, and with flightbox files on 2026-12-23), and its tests on macOS 27.3 through `tox -e swift_flightbox` (2026-12-23), `renamex_np` included |
 | Flightbox files (OpenSpec change `generalize-flightbox-file-format`): `init(flightboxFile:)`, the `.flightboxFile` layout of `CryptainerFiles`, `--format flightbox` of the tool | built and tested on Linux (Swift 6.4.3, x86_64, Ubuntu 24.04 in WSL, 2026-12-21, run again on 2026-12-23 with 85 tests; Swift 6 language mode, no warnings): `build_and_test_swift_bindings.sh` passes every step that applies there: the tests, the 69 golden cases among them with the whole file of the 21 flightbox ones, also under the Thread Sanitizer; the host tools' tests; the decryption by wacryptolib of the flightbox files of the tests and of the tool, whose messages are compared with those of the Rust tool; and the interoperability suite, flightbox tests included. On Apple platforms (2026-12-23, see the rows above), `WA_REQUIRE_ALL_STEPS=1 tox -e swift_flightbox` passes all its steps on macOS 27.3, and the tests pass on an iOS simulator and on a physical iPhone. The `renamex_np` path of `CryptainerFiles` and of the tool runs on macOS, Linux taking the `link()` path; this run found and fixed names created in NFD instead of NFC, Foundation's URL builders decomposing them, so `CryptainerFiles` now joins its paths as strings |
-| `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app; Xcode's privacy report is blank, no data being collected (see the audit below) |
+| `PrivacyInfo.xcprivacy` | matches the symbol audit of the static libraries (`audit_required_reason_apis.py`) and of a linked app, and the scan of the Swift sources (`--sources-only`, run by `build_and_test_swift_bindings.sh` on every host), which finds the `lstat` call of the file helper, in the file timestamp category the manifest declares (Linux, 2026-12-28); Xcode's privacy report is blank, no data being collected (see the audit below) |
 
 Linux is where the layer is developed and tested, not a platform it is delivered for.
 
@@ -225,7 +225,8 @@ after it.
 
 `build_and_test_swift_bindings.sh` builds and tests the layer on Linux or macOS; its header lists the steps and the
 environment variables. On Linux it needs Rust through `rustup` (the toolchain of `ports/bindings/native_rust_ffi/`),
-Swift 6.0 or later, and Python 3 for the lint and the decryption check:
+Swift 6.0 or later, and Python 3.11 or later for the lockfile comparison, the lint, the audit of the Swift sources
+and the decryption check:
 
 ```sh
 bash ports/bindings/swift/build_and_test_swift_bindings.sh
@@ -302,16 +303,22 @@ of required reason API"):
   (`rustup component add llvm-tools`, LLVM 22, which reads every member of the archives; the LLVM 21 tools of the
   NDK and of Swift 6.4.3 could not read some `compiler_builtins` bitcode members). The system symbols of a library
   are its undefined symbols that no member defines: 60 to 64 per target. The script looks for the symbols of each
-  category of the list, searches the Swift sources for the names of the APIs of the list, and fails when the
-  manifest declares other categories than the ones found.
+  category of the list, searches the Swift sources for the names of the APIs of the list and for the calls of its C
+  functions (such as `lstat(path, &information)`), and fails when the manifest declares other categories than the
+  ones found. With `--sources-only`, it searches the Swift sources alone, on any host, and fails only when a category
+  found there is not declared; `build_and_test_swift_bindings.sh` runs it on every host, after its `--self-test`.
 - **Result.** One hit, on every target: `fstat` (`fstat$INODE64` on `x86_64-apple-darwin`), of the file timestamp
   category. It comes from the Rust standard library, whose panic backtrace code opens and maps the app's own
   executable. The other system symbols are `malloc` and its family, `memcpy` and friends, `open`, `close`, `mmap`,
   `munmap`, `opendir`, `readdir_r`, `getcwd`, `getenv`, `write`, `writev`, `clock_gettime`, `sysctlbyname`,
   `pthread_*`, `dispatch_semaphore_*`, `_dyld_get_image_*`, `_Unwind_*`, `abort`, and the random generators
   `CCRandomGenerateBytes` (iOS) and `getentropy` (macOS); none of them is on Apple's list. No `stat`, `lstat`,
-  `statfs`, `getattrlist` or `mach_absolute_time` is referenced, and the Swift sources use no user defaults, disk
-  space, keyboard or file date API (the file helper uses `open`, `FileHandle` and `FileManager.removeItem`).
+  `statfs`, `getattrlist` or `mach_absolute_time` is referenced by the libraries.
+- **Swift sources.** They call one C function of the list, `lstat`, of the file timestamp category: the file helper
+  (`pathIsTaken` in `CryptainerFiles.swift`) uses it to refuse taken names before writing a flightbox file, and before
+  renaming it where hard links fail, reading no file date; the manifest declares that category already. They use no
+  user defaults, disk space, keyboard or file date API (the source scan of 2026-12-28, `--sources-only`; the file
+  helper otherwise uses `open`, `FileHandle` and `FileManager.removeItem`).
 
 The audit was run again on macOS 27.3 on 2026-12-19, on the libraries of `build_xcframework.sh`, with the same result
 (60 to 64 system symbols per target, `fstat` the only hit), and completed with a linked app: a minimal SwiftUI app using
@@ -337,6 +344,12 @@ To run the audit again on the libraries of a build (`rustup component add llvm-t
 
 ```sh
 python -I ports/bindings/swift/audit_required_reason_apis.py --nm "$(rustc --print sysroot)/lib/rustlib/<host>/bin/llvm-nm"     path/to/libwa_flightbox_ffi.a ...
+```
+
+and on the Swift sources alone, on any host:
+
+```sh
+python -I ports/bindings/swift/audit_required_reason_apis.py --sources-only
 ```
 
 ## Licence

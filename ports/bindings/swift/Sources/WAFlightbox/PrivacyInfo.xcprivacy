@@ -8,8 +8,10 @@ SPDX-License-Identifier: GPL-2.0-or-later
 No tracking and no collected data. The native library references fstat, a file timestamp API, through the Rust
 standard library, whose panic backtraces open and map the app's own executable; the caller was not traced, the
 library being built with LTO into one object (task 5.6 of the OpenSpec change add-java-swift-flightbox-bindings,
-design, Implementation notes of the Swift layer). C617.1 covers files of the app's containers. The Swift layer
-itself calls no required reason API.
+design, Implementation notes of the Swift layer). The Swift layer calls lstat, of the same file timestamp category,
+in the file helper (CryptainerFiles.encryptToFiles), to refuse taken names before writing a flightbox file, and
+before renaming it where hard links fail; it reads no file date (OpenSpec change
+fix-swift-binding-basename-bytes-and-ffi-lockfile). C617.1 covers files of the app's containers.
 -->
 <plist version="1.0">
 <dict>

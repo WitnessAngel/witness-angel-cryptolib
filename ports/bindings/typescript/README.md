@@ -581,10 +581,10 @@ the Rust checks and tests, the module builds and release checks, tsc and the pac
 Node.js versions, Deno and Bun, and the WASI host tools; in browser mode, the tests pass in Chromium and WebKit (330
 tests), and the page scenarios in Chromium. The Firefox of Playwright 1.65.1 (Firefox 159) does not start on that
 system ("Could not find profile folder", even without `-profile`), which fails the Firefox tests and stops the page
-scenarios before WebKit. The golden cases, the decryption by wacryptolib and the interoperability tests, run by hand
-after the failed tox run, pass (1512 passed, 75 skipped). This run found that the native verdicts test still
-counted 148 device profile samples instead of 150, and that tsc failed on the staged builds when `WA_BUILD_ROOT` is
-outside the package; both are fixed.
+scenarios before WebKit; run without Firefox, they pass in WebKit too. The golden cases, the decryption by
+wacryptolib and the interoperability tests, run by hand after the failed tox run, pass (1512 passed, 75 skipped).
+This run found that the native verdicts test still counted 148 device profile samples instead of 150, and that tsc
+failed on the staged builds when `WA_BUILD_ROOT` is outside the package; both are fixed.
 
 - **Rust tests** (`rust/`): host-target unit tests, and `wasm-bindgen-test` suites under Node.js (profile verdicts
   against the native library, chunking, randomness, error locations, 10,000 mutated profiles, the memory bound,

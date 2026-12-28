@@ -588,14 +588,13 @@ c_flightbox` runs it, then the interop tests.
 
 On macOS 27.3 arm64 (Apple M1, 2026-12-28), with `WA_CC=/usr/bin/clang` (Apple clang 21.0.0: macOS has no GCC
 with ASan, so the `gcc_*` builds use Apple clang), `WA_CLANG` naming the Clang 23.1.8 of Homebrew's `llvm` (Apple
-clang has no libFuzzer), CMake 4.5.2 and Ninja 1.11.1, `WA_FUZZ_SECONDS=10 tox -e c_flightbox` passes every step
-before the Cortex-M4 builds: the seven host builds and their unit tests (177 tests, both backends, ASan/UBSan) and
-the three fuzz targets. The Cortex-M4 builds need an `arm-none-eabi-gcc` with its C library: Homebrew's has none,
-and stops at `stdint.h`, while the Arm GNU Toolchain 16.2.Rel1 for darwin-arm64 (GCC 16.2.1, unpacked from its
-tarball and first in `PATH`) builds both, with these `arm-none-eabi-size` totals: `wa_flightbox` 24,845 B text
-CBOR-only and 24,683 B JSON-only, `wa_mlkem_native` 8,008 B, `mbedcrypto` 40,772 B text and 8,754 B bss. The interop
-tests, which tox did not reach after the failed Cortex-M4 builds of Homebrew's compiler, pass when run by hand on the
-two GCC-named builds (1522 passed, 30 skipped). This run found that the symbol check
-of the single-format builds checked nothing on macOS, where Mach-O puts an underscore before C names; it now takes
-that prefix, and `test_wa_library_symbols_check_finds_enabled_format` checks that it finds the symbols of an
-enabled writer.
+clang has no libFuzzer), CMake 4.5.2, Ninja 1.11.1 and the Arm GNU Toolchain 16.2.Rel1 for darwin-arm64 (GCC
+16.2.1, unpacked from its tarball and first in `PATH`), `WA_FUZZ_SECONDS=10 tox -e c_flightbox` passes, in 669 s:
+the seven host builds and their unit tests (184 tests, both backends, ASan/UBSan), the three fuzz targets, the two
+Cortex-M4 builds, then the interop tests on the two GCC-named builds (1522 passed, 30 skipped). The Cortex-M4 builds
+need an `arm-none-eabi-gcc` with its C library: Homebrew's has none, and stops at `stdint.h`. Their
+`arm-none-eabi-size` totals under GCC 16.2.1: `wa_flightbox` 24,845 B text CBOR-only and 24,683 B JSON-only,
+`wa_mlkem_native` 8,008 B, `mbedcrypto` 40,772 B text and 8,754 B bss. This run found that the symbol check of the
+single-format builds checked nothing on macOS, where Mach-O puts an underscore before C names; it now takes that
+prefix, and `test_wa_library_symbols_check_finds_enabled_format` checks that it finds the symbols of an enabled
+writer.

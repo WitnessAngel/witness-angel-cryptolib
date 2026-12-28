@@ -785,6 +785,71 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    /// `destination_path` opened for reading, shared for reading and writing but not for deletion, so that it can be
+    /// neither renamed nor replaced while the handle is open.
+    #[cfg(windows)]
+    fn open_without_sharing_deletion(destination_path: &str) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(destination_path)
+            .unwrap()
+    }
+
+    /// RS-PAR-1: a destination held by another handle for the whole call makes the replacement fail with
+    /// `PermissionDenied`, after the bounded retry, both files being unchanged.
+    #[cfg(windows)]
+    #[test]
+    fn replacing_a_file_held_for_the_whole_call_fails_after_retrying() {
+        let directory = new_test_directory("replace_held");
+        let source_path = format!("{directory}/out.crypt.cbor.tmp-000");
+        let destination_path = format!("{directory}/out.crypt.cbor");
+        std::fs::write(&source_path, b"new").unwrap();
+        std::fs::write(&destination_path, b"previous").unwrap();
+        let holding_file = open_without_sharing_deletion(&destination_path);
+        let start = std::time::Instant::now();
+        let error = replace_file(&source_path, &destination_path).unwrap_err();
+        let elapsed = start.elapsed();
+        drop(holding_file);
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{error}");
+        assert!(elapsed >= std::time::Duration::from_secs(2), "{elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+        assert_eq!(read_file(&source_path).unwrap(), b"new");
+        assert_eq!(read_file(&destination_path).unwrap(), b"previous");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// RS-PAR-1: a destination held by another thread, released 300 ms after the call starts, is replaced.
+    #[cfg(windows)]
+    #[test]
+    fn replacing_a_file_held_for_a_short_time_succeeds() {
+        let directory = new_test_directory("replace_released");
+        let source_path = format!("{directory}/out.crypt.cbor.tmp-000");
+        let destination_path = format!("{directory}/out.crypt.cbor");
+        std::fs::write(&source_path, b"new").unwrap();
+        std::fs::write(&destination_path, b"previous").unwrap();
+        let (held_sender, held_receiver) = std::sync::mpsc::channel();
+        let holding_thread = std::thread::spawn({
+            let destination_path = destination_path.clone();
+            move || {
+                let holding_file = open_without_sharing_deletion(&destination_path);
+                held_sender.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(holding_file);
+            }
+        });
+        held_receiver.recv().unwrap();
+        let result = replace_file(&source_path, &destination_path);
+        holding_thread.join().unwrap();
+        result.unwrap();
+        assert_eq!(read_file(&destination_path).unwrap(), b"new");
+        assert!(!file_exists(&source_path));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     /// A new directory for a test: its path.
     fn new_test_directory(name: &str) -> String {
         let directory = std::env::temp_dir().join(format!("wa_flightbox_host_tools_{name}_{}", std::process::id()));

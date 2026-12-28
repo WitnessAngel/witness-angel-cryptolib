@@ -317,6 +317,35 @@ def test_forced_run_keeps_previous_outputs_locked_on_windows(c_build, document_f
     assert _list_files(tmp_path) == files_before
 
 
+FORCED_REPLACEMENT_ROUNDS = 100
+
+
+@pytest.mark.skipif(os.name != "nt", reason="A transient hold of a fresh file by the system is seen on Windows only")
+def test_forced_runs_replace_fresh_outputs_on_windows(c_build, document_format, tmp_path):
+    """Outputs just written, then read, are replaced by a forced run, round after round: on Windows, the system can
+    hold a fresh file for a moment (an antivirus, the indexer), which a replacing rename has to outlast
+    (___REVIEW_PARITY_RUST.md RS-PAR-1: the Rust tool failed about 7% of such runs with "cannot replace")."""
+    if c_build.target_architecture != "native":
+        pytest.skip("Limited to the native builds, for its duration")
+    _prepare(tmp_path)
+    cryptainer_name, payload_name = _get_output_names("out", document_format)
+    expected_files = sorted([INPUT_FILENAME, PROFILE_FILENAME, cryptainer_name, payload_name])
+    failures = []
+    for round_number in range(FORCED_REPLACEMENT_ROUNDS):
+        for name in (cryptainer_name, payload_name):
+            if os.path.lexists(tmp_path / name):
+                os.remove(tmp_path / name)
+        process = _encrypt(c_build, document_format, tmp_path)
+        assert process.returncode == 0, process.stderr
+        for name in (cryptainer_name, payload_name):
+            (tmp_path / name).read_bytes()
+        process = _encrypt(c_build, document_format, tmp_path, "--force")
+        if process.returncode != 0:
+            failures.append((round_number, process.returncode, process.stderr.decode(errors="replace").strip()))
+        assert _list_files(tmp_path) == expected_files, round_number  # No .tmp-NNN or .old-NNN file left
+    assert not failures, "%d of %d forced runs failed: %s" % (len(failures), FORCED_REPLACEMENT_ROUNDS, failures)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="No permission bits on Windows")
 @pytest.mark.parametrize("permissions", [0o600, 0o640, 0o664])
 def test_forced_run_keeps_permissions_of_replaced_outputs(c_build, document_format, tmp_path, permissions):

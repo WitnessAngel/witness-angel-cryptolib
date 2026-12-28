@@ -13,12 +13,16 @@
 
 ## 2. Replacing renames on Windows (RS-PAR-1)
 
-- [ ] 2.1 Add the unit tests of design D3 for RS-PAR-1 to `lib.rs`, under `#[cfg(windows)]`. A test thread holds the destination open with `OpenOptionsExt::share_mode` without `FILE_SHARE_DELETE`:
+- [x] 2.1 Add the unit tests of design D3 for RS-PAR-1 to `lib.rs`, under `#[cfg(windows)]`. A test thread holds the destination open with `OpenOptionsExt::share_mode` without `FILE_SHARE_DELETE`:
   - held for the whole call, `replace_file()` fails with `PermissionDenied` after at least 2 s, and both files are unchanged;
   - released after 300 ms, `replace_file()` succeeds, and the destination holds the source's bytes.
 
   Verified by the second test failing today.
-- [ ] 2.2 Add the stress test of design D3 to `test_c_flightbox_cli_files.py`, on Windows only: 100 rounds per enabled format of "write outputs, read them, replace them with `--force`", every native build, asserting exit 0 and no leftover `.tmp-NNN` or `.old-NNN` file. Verified by it failing for the native Rust build before task 2.3 (record the failure count), and passing for the C and Go builds.
+
+  Done as `replacing_a_file_held_for_the_whole_call_fails_after_retrying` (the destination held by the test thread itself) and `replacing_a_file_held_for_a_short_time_succeeds` (held by a second thread). Both fail today: the second with `PermissionDenied` (os error 5), the first because that error comes at once, not after 2 s.
+- [x] 2.2 Add the stress test of design D3 to `test_c_flightbox_cli_files.py`, on Windows only: 100 rounds per enabled format of "write outputs, read them, replace them with `--force`", every native build, asserting exit 0 and no leftover `.tmp-NNN` or `.old-NNN` file. Verified by it failing for the native Rust build before task 2.3 (record the failure count), and passing for the C and Go builds.
+
+  Done as `test_forced_runs_replace_fresh_outputs_on_windows`; the suite has no slow marker, so it is limited to the native builds. It counts the failed forced runs before asserting. Before task 2.3, on Windows 11, the native Rust build failed 7/100 (json) and 7/100 (cbor) forced runs in a first run, then 4/100 and 2/100, always `Error: cannot replace out.crypt.<format>`; the MSYS2 C Mbed TLS build and the Go build failed 0/200.
 - [ ] 2.3 Design D1: in `replace_file()` (`lib.rs`), on Windows only, retry `std::fs::rename` after `ErrorKind::PermissionDenied` every 10 ms until 3 s have passed since the first attempt, then return the last error. Rewrite its doc comment: no write-through, the bounded retry, and why. Verified by tasks 2.1 and 2.2 passing on Windows, by `test_forced_run_keeps_previous_outputs_locked_on_windows` and the read-only tests still passing, and by the unit tests of the commit and rollback (fault injection in `wa_flightbox_encrypt_file_cli.rs`) still passing.
 
 ## 3. Documentation (RS-PAR-1 to RS-PAR-5)

@@ -161,8 +161,11 @@ pub fn permissions_of_replaced_file(path: &str) -> Option<u32> {
     }
 }
 
-/// Create an output file exclusively (nothing may exist at `path`, not even a dangling symbolic link). On Unix, it
-/// has the permissions [`DEFAULT_OUTPUT_PERMISSIONS`] narrowed by the umask, or, with `replaced_permissions` (from
+/// Create an output file exclusively (nothing may exist at `path`, not even a dangling symbolic link): an existing
+/// name gives [`std::io::ErrorKind::AlreadyExists`], except a directory on Windows, which gives
+/// [`std::io::ErrorKind::PermissionDenied`] like an unwritable directory, which the search for free `.tmp-NNN` and
+/// `.old-NNN` names tells apart by reading the metadata of the name. On Unix, it has the permissions
+/// [`DEFAULT_OUTPUT_PERMISSIONS`] narrowed by the umask, or, with `replaced_permissions` (from
 /// [`permissions_of_replaced_file`]), exactly these bits, set before anything is written, whatever the umask, so
 /// that a private file is never readable by others; if they cannot be set, the file is deleted and the error is
 /// returned (as after a failed `fchmod()` in the C tools). Elsewhere, `replaced_permissions` is ignored.
@@ -226,20 +229,32 @@ pub fn open_output_file(path: &str, force: bool) -> std::io::Result<File> {
 }
 
 /// Create a new file next to `final_path`, named after it with `label` and the first number whose creation does
-/// not fail because the name exists, whatever it names (a symbolic link to nothing included, which is left as it
-/// is), with [`create_new_output_file`] and these permissions: the file and its path. Any other error of the
-/// creation stops the search (a directory which is not writable).
+/// not fail because the name exists, whatever it names (a symbolic link to nothing or a directory included, which
+/// is left as it is), with [`create_new_output_file`] and these permissions: the file and its path. Any other error
+/// of the creation stops the search (a directory which is not writable).
 fn open_new_sibling_file(final_path: &str, label: &str, permissions: Option<u32>) -> Option<(File, String)> {
     for attempt in 0..1000u32 {
         let sibling_path = format!("{final_path}.{label}-{attempt:03}");
         match create_new_output_file(&sibling_path, permissions) {
             Ok(file) => return Some((file, sibling_path)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if sibling_name_is_taken(&sibling_path, &error) => {}
             // Not a name clash: the directory is not writable
             Err(_) => return None,
         }
     }
     None
+}
+
+/// Whether the exclusive creation of `path` failed with `error` because the name exists. On Windows, a creation
+/// over a directory, or over a file pending deletion, fails with access denied (`PermissionDenied`), as in a
+/// directory where files cannot be created: the name is then taken if its metadata can be read, a symbolic link
+/// not being followed (section 3.6, step 1, of the command-line specification; the rule of the C tool).
+fn sibling_name_is_taken(path: &str, error: &std::io::Error) -> bool {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => true,
+        std::io::ErrorKind::PermissionDenied if cfg!(windows) => std::fs::symlink_metadata(path).is_ok(),
+        _ => false,
+    }
 }
 
 /// Create a new file next to `final_path`, named `<final_path>.tmp-NNN`, to be renamed to it once complete: the

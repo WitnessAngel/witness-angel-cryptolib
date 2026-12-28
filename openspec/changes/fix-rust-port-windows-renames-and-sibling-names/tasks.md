@@ -23,7 +23,9 @@
 - [x] 2.2 Add the stress test of design D3 to `test_c_flightbox_cli_files.py`, on Windows only: 100 rounds per enabled format of "write outputs, read them, replace them with `--force`", every native build, asserting exit 0 and no leftover `.tmp-NNN` or `.old-NNN` file. Verified by it failing for the native Rust build before task 2.3 (record the failure count), and passing for the C and Go builds.
 
   Done as `test_forced_runs_replace_fresh_outputs_on_windows`; the suite has no slow marker, so it is limited to the native builds. It counts the failed forced runs before asserting. Before task 2.3, on Windows 11, the native Rust build failed 7/100 (json) and 7/100 (cbor) forced runs in a first run, then 4/100 and 2/100, always `Error: cannot replace out.crypt.<format>`; the MSYS2 C Mbed TLS build and the Go build failed 0/200.
-- [ ] 2.3 Design D1: in `replace_file()` (`lib.rs`), on Windows only, retry `std::fs::rename` after `ErrorKind::PermissionDenied` every 10 ms until 3 s have passed since the first attempt, then return the last error. Rewrite its doc comment: no write-through, the bounded retry, and why. Verified by tasks 2.1 and 2.2 passing on Windows, by `test_forced_run_keeps_previous_outputs_locked_on_windows` and the read-only tests still passing, and by the unit tests of the commit and rollback (fault injection in `wa_flightbox_encrypt_file_cli.rs`) still passing.
+- [x] 2.3 Design D1: in `replace_file()` (`lib.rs`), on Windows only, retry `std::fs::rename` after `ErrorKind::PermissionDenied` every 10 ms until 3 s have passed since the first attempt, then return the last error. Rewrite its doc comment: no write-through, the bounded retry, and why. Verified by tasks 2.1 and 2.2 passing on Windows, by `test_forced_run_keeps_previous_outputs_locked_on_windows` and the read-only tests still passing, and by the unit tests of the commit and rollback (fault injection in `wa_flightbox_encrypt_file_cli.rs`) still passing.
+
+  Measured after the fix on Windows 11: the stress test passed five runs in a row, 0 failed forced runs out of 1000 for the native Rust build (14/200 and 6/200 before).
 
 ## 3. Documentation (RS-PAR-1 to RS-PAR-5)
 

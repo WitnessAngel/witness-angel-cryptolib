@@ -271,11 +271,42 @@ pub fn open_temporary_output_file(final_path: &str, is_forced: bool) -> Option<(
     open_new_sibling_file(final_path, "tmp", permissions)
 }
 
+/// How long a replacing renaming refused with access denied is retried on Windows, from the first attempt.
+#[cfg(windows)]
+const REPLACEMENT_RETRY_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
+/// The pause between two attempts of a replacing renaming on Windows.
+#[cfg(windows)]
+const REPLACEMENT_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Move a complete file to its final path, replacing what is there. The renaming is made durable by
-/// [`sync_directory_of_file`] on Unix. On Windows, this is the standard library's renaming, without the
-/// write-through flag of `MoveFileExW` that the C and Go tools pass (this crate has no unsafe code, nor a Windows
-/// API dependency): NTFS journals the renaming, but may not have written it when the tool exits.
+/// [`sync_directory_of_file`] on Unix.
+///
+/// On Windows, this is the standard library's renaming, without the write-through flag of `MoveFileExW` that the C
+/// and Go tools pass (this crate has no unsafe code, nor a Windows API dependency): NTFS journals the renaming, but
+/// may not have written it when the tool exits. A renaming refused with access denied
+/// ([`std::io::ErrorKind::PermissionDenied`]) is retried every 10 ms for 3 s from the first attempt, then its last
+/// error is returned: the system can hold a file just written or read for a moment (an antivirus, the indexer),
+/// which makes the standard library's renaming fail where `MoveFileExW` succeeds, and read-only outputs are refused
+/// before anything is moved ([`file_is_read_only`]), so the error then means such a hold, or a file kept open by
+/// another process without sharing for deletion, which makes the run fail 3 s later. Other errors are returned at
+/// once.
 pub fn replace_file(source_path: &str, destination_path: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::rename(source_path, destination_path) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        && start.elapsed() < REPLACEMENT_RETRY_DURATION =>
+                {
+                    std::thread::sleep(REPLACEMENT_RETRY_PAUSE);
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
     std::fs::rename(source_path, destination_path)
 }
 

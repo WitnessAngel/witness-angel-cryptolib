@@ -24,9 +24,7 @@ import pytest
 from wacryptolib.cipher import encrypt_bytestring
 from wacryptolib.cryptainer import (
     SHARED_SECRET_ALGO_MARKER,
-    check_cryptainer_sanity,
     check_cryptoconf_sanity,
-    decrypt_payload_from_cryptainer,
 )
 from wacryptolib.keygen import load_asymmetric_key_from_pem_bytestring
 from wacryptolib.keystore import InMemoryKeystorePool, generate_keypair_for_storage
@@ -35,6 +33,7 @@ from wacryptolib.utilities import dump_to_json_bytes, load_from_json_bytes
 
 from _micropython_port_interpreters import (
     INTERPRETERS,
+    check_port_cryptainer,
     encode_data_tree,
     find_mismatches,
     make_case,
@@ -317,13 +316,8 @@ def _finish_and_decrypt_cryptainer(cryptainer, secrets, keystore_pool):
     cryptainer["cryptainer_state"] = "FINISHED"
 
     cryptainer = load_from_json_bytes(dump_to_json_bytes(cryptainer))  # As read back from a file
-    check_cryptainer_sanity(cryptainer)
-    decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-    from conftest import get_error_entries_besides_unauthenticated_payload
-
-    # The port's cryptoconfs are AES_CBC-only, and unsigned (the port doesn't sign)
-    assert not get_error_entries_besides_unauthenticated_payload(operation_report), operation_report.get_error_entries()
-    assert decrypted_payload == payload
+    # The port's cryptoconfs here are AES_CBC-only, and unsigned (the port doesn't sign)
+    check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=payload)
 
 
 def test_micropython_cryptainers_are_decrypted_by_wacryptolib(port, trustee_keys):

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from _micropython_port_interpreters import INTERPRETERS, get_interpreter_command
+from _micropython_port_interpreters import INTERPRETERS, check_port_cryptainer, get_interpreter_command
 
 from wacryptolib.cipher import decrypt_bytestring, encrypt_bytestring
 from wacryptolib.cryptainer import (
@@ -188,6 +188,7 @@ def test_micropython_aead_cryptainers_are_decrypted_by_wacryptolib_and_tamper_ev
         decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
         assert operation_report.get_error_count() == 0, operation_report.get_error_entries()
         assert decrypted_payload == payload
+        check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=payload)
 
         # A single bit flipped anywhere in the payload ciphertext is detected, unlike with AES_CBC layers only
         payload_ciphertext = cryptainer["payload_ciphertext_struct"]["ciphertext_value"]
@@ -248,12 +249,7 @@ def test_micropython_payload_encryptor_streams_like_wacryptolib(port, trustee_ke
         cryptainer["payload_ciphertext_struct"] = dict(ciphertext_location="inline", ciphertext_value=ciphertext)
         cryptainer["cryptainer_state"] = "FINISHED"
         cryptainer = load_from_json_bytes(dump_to_json_bytes(cryptainer))
-        decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-        from conftest import get_error_entries_besides_unauthenticated_payload
-
-        # Some layer chains are AES_CBC-only, and unsigned
-        assert not get_error_entries_besides_unauthenticated_payload(operation_report), operation_report.get_error_entries()
-        assert decrypted_payload == payload
+        check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=payload)  # Some chains are AES_CBC-only
 
         # Chunks and finalization are refused once finalized
         with pytest.raises(port.PayloadEncryptionError, match="already finalized"):
@@ -391,8 +387,6 @@ def test_micropython_payload_encryptor_accepts_byte_strings_only(interpreter, tr
     """MPY-PAR-1: a chunk which is not a bytes, bytearray or memoryview (e.g. a length given by mistake) is refused
     with PayloadEncryptionError, which puts the encryptor in its failed state, instead of being encrypted as zero
     bytes or as listed bytes."""
-    from conftest import get_error_entries_besides_unauthenticated_payload
-
     command = get_interpreter_command(interpreter)
     keystore_pool, keystore_data = trustee_keys
     public_key_parameters = keystore_data[KEYSTORE_UID][KEYCHAIN_UID]
@@ -425,12 +419,7 @@ def test_micropython_payload_encryptor_accepts_byte_strings_only(interpreter, tr
             ciphertext_location="inline", ciphertext_value=result["payload_ciphertext"]
         )
         cryptainer["cryptainer_state"] = "FINISHED"
-        check_cryptainer_sanity(cryptainer)
-        decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-        assert not get_error_entries_besides_unauthenticated_payload(operation_report), (  # AES_CBC is unsigned
-            operation_report.get_error_entries()
-        )
-        assert decrypted_payload == result["payload"], (result["cipher_algo"], result["chunk"])
+        check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=result["payload"])
 
     refused_results = [result for result in results if result["kind"] == "refused"]
     assert len(refused_results) == 2 * 4 * 2
@@ -537,8 +526,7 @@ def test_micropython_every_random_draw_goes_through_the_conditioned_generator(po
 
     monkeypatch.undo()
     cryptainer = _finish_cryptainer(cryptainer, secrets, payload=b"payload")
-    decrypted_payload, operation_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-    assert decrypted_payload == b"payload", operation_report.get_error_entries()
+    check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=b"payload")
 
 
 def test_micropython_demo_uses_an_aead_payload_cipher():

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from _micropython_port_interpreters import INTERPRETERS, get_interpreter_command
+from _micropython_port_interpreters import INTERPRETERS, check_port_cryptainer, get_interpreter_command
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[1]
 MICROPYTHON_DIR = REPOSITORY_DIR / "ports" / "reimplementations" / "micropython"
@@ -291,7 +291,7 @@ def port_keystore_pool_and_keys():
 @pytest.mark.parametrize("interpreter", INTERPRETERS)
 def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, port_keystore_pool_and_keys, tmp_path):
     from wacryptolib.cipher import encrypt_bytestring
-    from wacryptolib.cryptainer import CRYPTAINER_STATES, check_cryptainer_sanity, decrypt_payload_from_cryptainer
+    from wacryptolib.cryptainer import CRYPTAINER_STATES
     from wacryptolib.utilities import load_from_json_bytes
 
     command = get_interpreter_command(interpreter)
@@ -319,18 +319,10 @@ def test_micropython_port_cryptainers_are_decrypted_by_wacryptolib(interpreter, 
             payload_cipher_layer["payload_macs"] = cipherdict
         cryptainer["payload_ciphertext_struct"] = dict(ciphertext_location="inline", ciphertext_value=ciphertext)
         cryptainer["cryptainer_state"] = CRYPTAINER_STATES.FINISHED
-        check_cryptainer_sanity(cryptainer)
-
-        decrypted, error_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-        assert decrypted == payload, (result["name"], error_report)
+        check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=payload)
 
         # Step 2 streamed by the port itself, with the same symkeys
         for payload_cipher_layer, payload_macs in zip(cryptainer["payload_cipher_layers"], result["payload_macs_list"]):
             payload_cipher_layer["payload_macs"] = payload_macs
         cryptainer["payload_ciphertext_struct"]["ciphertext_value"] = result["payload_ciphertext"]
-        check_cryptainer_sanity(cryptainer)
-        decrypted, error_report = decrypt_payload_from_cryptainer(cryptainer, keystore_pool=keystore_pool)
-        assert decrypted == result["payload"], (result["name"], error_report)
-        from conftest import get_error_entries_besides_unauthenticated_payload
-
-        assert not get_error_entries_besides_unauthenticated_payload(error_report)  # Some are AES_CBC, unsigned
+        check_port_cryptainer(cryptainer, keystore_pool=keystore_pool, payload=result["payload"])  # AES_CBC, unsigned

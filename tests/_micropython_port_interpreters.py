@@ -12,7 +12,10 @@ expected observations, and data: a data tree (dicts, lists, tuples, sets, str, b
 booleans, None) flattened into a list of tokens by encode_data_tree(), since JSON lacks most of these types and
 MicroPython's recursion limit (about 100 frames on its unix port) forbids recursive decoding of deep trees. A container
 appearing several times in the tree (a DAG) is written once, then referenced, so that the driver rebuilds the same
-sharing, whatever the number of paths leading to it."""
+sharing, whatever the number of paths leading to it.
+
+check_port_cryptainer() runs the conformance checks that apply to the port on the cryptainers it produces, under
+either interpreter."""
 
 import json
 import os
@@ -126,6 +129,31 @@ def run_validation_driver(interpreter, cases, tmp_path):
     results = [json.loads(line.decode("utf8", "surrogateescape")) for line in output_path.read_bytes().splitlines()]
     assert [result["name"] for result in results] == [case["name"] for case in cases]
     return results
+
+
+def check_port_cryptainer(cryptainer, keystore_pool, payload):
+    """Run on a finished cryptainer of the port the checks of section 12.2 of the encryptor specification that apply to
+    a port writing no file layout nor byte-exact JSON (check 2): check 1 in Python and JSON-Schema modes, check 3 (its
+    key ciphertexts are all Extended JSON, the only format of the port), and the decryption of check 4 by wacryptolib,
+    of the cryptainer as given and after its conversion to WA-CBOR (what "flightbox convert-format" does to an inline
+    cryptainer). Threshold subsets are not tried, the test keystores giving every shard trustee the same keys."""
+    from conftest import get_error_entries_besides_unauthenticated_payload
+    from _compatibility_corpus import check_key_ciphertext_formats
+    from wacryptolib.cryptainer import check_cryptainer_sanity, decrypt_payload_from_cryptainer
+    from wacryptolib.utilities import dump_to_cbor_bytes, dump_to_json_bytes, load_from_cbor_bytes
+
+    check_cryptainer_sanity(cryptainer)
+    check_cryptainer_sanity(json.loads(dump_to_json_bytes(cryptainer)), jsonschema_mode=True)
+    check_key_ciphertext_formats(cryptainer, "json")
+    converted_cryptainer = load_from_cbor_bytes(dump_to_cbor_bytes(cryptainer))
+    check_cryptainer_sanity(converted_cryptainer)
+    for variant_name, variant in [("as produced", cryptainer), ("after conversion to WA-CBOR", converted_cryptainer)]:
+        decrypted_payload, operation_report = decrypt_payload_from_cryptainer(variant, keystore_pool=keystore_pool)
+        # AES_CBC-only chains are unauthenticated, the port doesn't sign
+        assert not get_error_entries_besides_unauthenticated_payload(operation_report), (
+            variant_name, operation_report.get_error_entries()
+        )
+        assert decrypted_payload == payload, variant_name
 
 
 def find_mismatches(cases, results, expected_skipped_names=()):

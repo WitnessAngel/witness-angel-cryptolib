@@ -1674,9 +1674,9 @@ the files (`docs/flightbox_specifications/flightbox_cli_specification.md`, secti
 The build information holds at least `implementation` (`c`, `rust`, `go`, `typescript`, `java` or `swift`),
 `version`, `backend`, `document_formats` and `test_support`, in the casing of each language; the bindings add the
 version of the Rust library they wrap, and the `build-info` subcommand of each test driver prints the same fields.
-In wacryptolib, `CryptainerEncryptionPipeline.finalize_cryptainer()` is the finalizing call, `finalize()` being a
-deprecated alias; `PayloadEncryptionPipeline.finalize()` and the encryption nodes keep their name, since they make no
-cryptainer.
+In wacryptolib, `CryptainerEncryptionPipeline.finalize_cryptainer()` is the finalizing call: `finalize()` was removed,
+and raises a `RuntimeError` naming `finalize_cryptainer()`; `PayloadEncryptionPipeline.finalize()` and the encryption
+nodes keep their name, since they make no cryptainer.
 
 ---
 

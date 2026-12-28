@@ -25,7 +25,7 @@
 
 ## 4. Documentation
 
-- [ ] 4.1 CPY-PAR-8: in `docs/flightbox_specifications/flightbox_encryptor_specification.md` §10.7, replace "`finalize()` being a deprecated alias" with: `finalize()` was removed and raises a `RuntimeError` naming `finalize_cryptainer()`. Verified by review against `_encryption_pipeline.py` and the `flightbox-encryptor-api` requirement "CPython finalize_cryptainer replacing finalize".
+- [x] 4.1 CPY-PAR-8: in `docs/flightbox_specifications/flightbox_encryptor_specification.md` §10.7, replace "`finalize()` being a deprecated alias" with: `finalize()` was removed and raises a `RuntimeError` naming `finalize_cryptainer()`. Verified by review against `_encryption_pipeline.py` and the `flightbox-encryptor-api` requirement "CPython finalize_cryptainer replacing finalize".
 - [ ] 4.2 CHANGELOG, Development section: with overwriting, unwritable cryptainer and payload files (and read-only flightbox files on Windows) are refused before any write, instead of the previous cryptainer losing its payload; a leftover `<name>~` is deleted rather than written through a symbolic link; `flightbox encrypt` refuses an output basename left empty, `.` or `..` by suffix removal (it used the input name), and NUL in basenames; `encrypt`, the `cryptainer` commands and `convert-format --force` over a read-only target (Windows) fail cleanly, without tracebacks or leftover temporary files. Verified by review.
 
 ## 5. Verification

@@ -30,5 +30,6 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run `timeout 900 python -m pytest tests/test_wacryptolib_cli.py tests/test_wacryptolib_cryptainer.py tests/test_wacryptolib_flightbox_file.py tests/test_wacryptolib_utilities.py -q` with `PYTHONPATH=src`, on Windows and on Linux or in WSL. Verified by no failure, the Windows-only cases running on Windows.
-- [ ] 5.2 Run `openspec validate fix-wacryptolib-forced-overwrites-and-cli-basenames --strict`. Verified by it passing.
+- [x] 5.1 Run `timeout 900 python -m pytest tests/test_wacryptolib_cli.py tests/test_wacryptolib_cryptainer.py tests/test_wacryptolib_flightbox_file.py tests/test_wacryptolib_utilities.py -q` with `PYTHONPATH=src`, on Windows and on Linux or in WSL. Verified by no failure, the Windows-only cases running on Windows.
+  Result (2026-12-28, at 8558816): Windows 11, Python 3.14.3 (poetry venv), 558 passed, none skipped (the Windows-only and symbolic link cases ran); WSL Ubuntu-24.04, Python 3.13.13 (an existing tox py313 env), 552 passed, 6 skipped (the Windows-only cases).
+- [x] 5.2 Run `openspec validate fix-wacryptolib-forced-overwrites-and-cli-basenames --strict`. Verified by it passing.

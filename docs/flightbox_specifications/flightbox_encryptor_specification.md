@@ -1371,8 +1371,10 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   (e.g. RF or bootloader entropy enabled on ESP32 boards);
 - step 2 streamed by `PayloadEncryptor` (`src/cryptainer/payload_encryption.py`), with one cipher
   context per payload cipher layer (§7): `encrypt(chunk)`, then `finalize()` giving the last bytes and
-  the `payload_macs` of each layer, which `apply_payload_macs()` writes into the cryptainer; it refuses
-  calls after finalization or after a failure, and digests (only needed for signatures);
+  the `payload_macs` of each layer, which `apply_payload_macs()` writes into the cryptainer; chunks must be
+  `bytes`, `bytearray` or `memoryview` (an empty one being a no-op), any other chunk (an int, a list, `None`,
+  a `str`) being refused with `PayloadEncryptionError` before any layer is fed; it refuses calls after
+  finalization or after a failure, such a refusal included, and digests (only needed for signatures);
   `FlightboxUtilitiesImpl.encrypt_bytestring()` refuses a symmetric key and nonce or IV it already
   used, so that it can't encrypt a payload chunk by chunk;
 - since the port can't carry signatures, its cryptainers are never authentic (§1.3), and an

@@ -761,6 +761,12 @@ Development
   the basename `.crypt` is refused, instead of `.crypt.crypt.json` and `.crypt.flightbox`. Other basenames keep their
   names. The README and the JSDoc of `encryptToFiles` now state its existing refusal, on Windows, of a basename
   whose stem holds `:`, which would name an NTFS alternate data stream (TS-PAR-3, same change)
+* The streaming payload encryptor of the MicroPython port (`PayloadEncryptor.encrypt()`) refuses a chunk that is not
+  a `bytes`, `bytearray` or `memoryview` with `PayloadEncryptionError`, after which it refuses every call (MPY-PAR-1,
+  OpenSpec change `fix-micropython-port-chunk-types-and-stale-docs`): it encrypted an int as that many zero bytes
+  (`encrypt(5)` gave 5 bytes of ciphertext) and a list of ints as the bytes it lists, ignored `None`, and let a `str`
+  fail with a bare `TypeError`, so that a length or a wrong variable passed by mistake gave a valid cryptainer of the
+  wrong payload; wacryptolib's `encrypt_chunk()` refuses them with `TypeError`
 
 
 

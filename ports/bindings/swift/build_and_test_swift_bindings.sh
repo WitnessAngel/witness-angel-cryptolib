@@ -6,7 +6,9 @@
 # Build and test the Swift layer WAFlightbox (OpenSpec change add-java-swift-flightbox-bindings, design D13 and
 # D15), on Linux or macOS, in this order:
 #   1. tools and their versions;
-#   2. the native library, in a release and a test-support variant, with the release check of both:
+#   2. the comparison of the crates locked by ports/bindings/native_rust_ffi/Cargo.lock with those of the Rust
+#      workspace (ports/bindings/scripts/compare_locked_crate_versions.py), then the native library, in a release and
+#      a test-support variant, with the release check of both:
 #      - on Linux, the static libraries of wa_flightbox_ffi (cargo feature c-abi), copied to
 #        build/native/linux/VARIANT/, where Package.swift finds the test-support one;
 #      - on macOS, the XCFrameworks of build_xcframework.sh;
@@ -150,6 +152,10 @@ build_linux_static_libraries() {
             "$LINUX_NATIVE_DIR/test-support/libwa_flightbox_ffi.a"
 }
 
+# The FFI crate builds the Rust library with the dependencies its tests ran with (rust-flightbox-ffi, "Dependencies of
+# the FFI layer"); a difference fails the script, and the native library is still built
+run_step "Lockfile comparison of the FFI crate with the Rust workspace" "$PYTHON" -I \
+    "$REPOSITORY_DIR/ports/bindings/scripts/compare_locked_crate_versions.py" "$RUST_FFI_DIR/Cargo.lock"
 if [ "$IS_MACOS" = "1" ]; then
     run_step "XCFrameworks (build_xcframework.sh)" bash "$SOURCE_DIR/build_xcframework.sh" build
 else

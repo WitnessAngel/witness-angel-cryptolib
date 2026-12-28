@@ -7,7 +7,7 @@
 
 ## 2. Lockfile of the FFI crate (FFI-C-PAR-1)
 
-- [ ] 2.1 D2: in `ports/bindings/swift/build_and_test_swift_bindings.sh`, step 2, before the cargo builds, run `"$PYTHON" -I "$REPOSITORY_DIR/ports/bindings/scripts/compare_locked_crate_versions.py" "$RUST_FFI_DIR/Cargo.lock"` as a step that fails the script, and list it in the header comment of the script. Verified by the script failing at this step today, naming `serde`, `serde_core` and `serde_derive`.
+- [x] 2.1 D2: in `ports/bindings/swift/build_and_test_swift_bindings.sh`, step 2, before the cargo builds, run `"$PYTHON" -I "$REPOSITORY_DIR/ports/bindings/scripts/compare_locked_crate_versions.py" "$RUST_FFI_DIR/Cargo.lock"` as a step that fails the script, and list it in the header comment of the script. Verified by the script failing at this step today, naming `serde`, `serde_core` and `serde_derive`.
 - [ ] 2.2 D2: in `ports/bindings/native_rust_ffi`, run `cargo update -p serde --precise 1.0.230` (and `serde_core`, `serde_derive` at 1.0.230 if they do not follow). Verified by `git diff ports/bindings/native_rust_ffi/Cargo.lock` touching only these three entries (versions and checksums), by `python ports/bindings/scripts/compare_locked_crate_versions.py ports/bindings/native_rust_ffi/Cargo.lock` exiting 0, by `cargo deny --all-features check` passing, and by `cargo test --locked --features c-abi,test-support` passing.
 - [ ] 2.3 CHANGELOG, Development section: the FFI crate locks serde 1.0.230 like the Rust workspace (1.0.229 being yanked), and the Swift build script compares the two lockfiles. Verified by review.
 

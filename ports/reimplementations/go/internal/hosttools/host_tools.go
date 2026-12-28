@@ -138,7 +138,8 @@ func RemoveFile(path string) error {
 }
 
 // FileIsReadOnly reports whether path is a file that cannot be replaced for its read-only attribute: only on
-// Windows, replacing or deleting a file needing only a writable directory on POSIX systems.
+// Windows, replacing or deleting a file needing only a writable directory on POSIX systems. A symbolic link is not
+// followed: its own attributes are read, so a link to a read-only file is replaced or removed, not refused.
 func FileIsReadOnly(path string) bool {
 	return fileIsReadOnly(path)
 }

@@ -51,11 +51,21 @@ func replaceFile(sourcePath, destinationPath string) error {
 	return nil
 }
 
-// fileIsReadOnly reports a file (not a directory) with the read-only attribute, which os.Stat gives as permission
-// bits without any write bit.
+// fileIsReadOnly reports a name with the read-only attribute that is not a directory, by the attributes of the name
+// itself, as GetFileAttributesW gives them to the C tool: a symbolic link is not followed, so a link to a read-only
+// file is not read-only and is replaced, and a link to a directory, which has FILE_ATTRIBUTE_DIRECTORY, is not either
+// (os.FileMode gives it ModeSymlink without ModeDir, hence the raw attributes). False when they cannot be read.
 func fileIsReadOnly(path string) bool {
-	information, err := os.Stat(path)
-	return err == nil && !information.IsDir() && information.Mode().Perm()&0o200 == 0
+	information, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	attributes, ok := information.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return false
+	}
+	return attributes.FileAttributes&syscall.FILE_ATTRIBUTE_READONLY != 0 &&
+		attributes.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY == 0
 }
 
 // syncDirectoryOfFile does nothing: directories cannot be flushed on Windows, files are, and renamings are written

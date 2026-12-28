@@ -744,6 +744,14 @@ Development
   can be read now counts as taken, as in the Rust and Go tools. The C OpenSpec spec (`c-flightbox-encryptor`) also
   lists `.flightbox` among the typed suffixes stripped from the output basename for every format, as the code, the C
   README and CLI specification §3.3 already did (C-PAR-2, same change)
+* The file helpers of the Java binding (`CryptainerFiles` of `ports/bindings/java/`) strip the cryptainer suffix of
+  a basename holding a character whose lowercase form is longer than itself (JV-PAR-1, OpenSpec change
+  `fix-java-binding-basename-suffix-folding`): the whole basename was lowercased, and the suffix looked for only when
+  that kept its length, so that `İzmir.crypt` (U+0130) gave `İzmir.crypt.crypt.cbor` and `İzmir.crypt.flightbox`
+  instead of `İzmir.crypt.cbor` and `İzmir.flightbox`; the suffixes are now matched folding ASCII letters only, as by
+  CLI specification §3.3 and in the other ports, so that a non-ASCII letter such as U+0130 or U+0131 matches no
+  letter of a suffix. `CryptainerFiles.normalizeCryptainerBasename` also returns the NFC form of the basename, as in
+  the Go, TypeScript and Swift bindings (JV-PAR-5, same change); the file names were already in NFC
 
 
 

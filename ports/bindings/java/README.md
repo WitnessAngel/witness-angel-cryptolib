@@ -171,10 +171,12 @@ private static byte[] readFile(File file) throws IOException {
 This example names the files from the basename as given. `CryptainerFiles.encryptToFiles` (and
 `CryptainerFiles.cryptainerFileName`) apply the naming rules of the specification instead: the basename is converted
 to Unicode NFC (CLI specification section 2.5, so that "é" has the same bytes whatever the system that typed it),
-then a trailing `.crypt`, `.crypt.json` or `.crypt.cbor` in any letter case is replaced by the suffix of the format;
-the directory is used as given. The JVM of macOS still creates files under decomposed (NFD) names, whatever the
-names it is given. `wa_flightbox_encrypt_file_cli` of `flightbox-host-tools` converts the last component of its
-output basename to NFC as well.
+then a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case, only ASCII letters being
+folded, is replaced by the suffix of the layout and format (so that `Clip.FLIGHTBOX` gives `Clip.crypt.cbor` in
+WA-CBOR, and "İzmir.crypt" gives "İzmir.crypt.cbor", while the U+0130 of "Clip.FLİGHTBOX" matches no letter of a
+suffix); the directory is used as given. The JVM of macOS still creates files under decomposed (NFD) names,
+whatever the names it is given. `wa_flightbox_encrypt_file_cli` of `flightbox-host-tools` converts the last component
+of its output basename to NFC as well.
 
 ## Kotlin example
 
@@ -248,10 +250,11 @@ fun encryptRecording(profileFile: File, recordingFile: File, outputDirectory: Fi
 - It never overwrites a file: an existing output file is refused before anything is encrypted, and left unchanged,
   with a `java.nio.file.FileAlreadyExistsException` (an `IOException`). Android 7 (API levels 24 and 25) lacks
   `java.nio.file`, and gets a plain `IOException` with the same message there.
-- `CryptainerFiles.normalizeCryptainerBasename` removes a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
-  `.flightbox` suffix, in any letter case, and `cryptainerFileName` appends the suffix of a format to the normalized
-  basename: `normalizeCryptainerBasename("Clip.CRYPT.JSON")` gives `Clip`, `cryptainerFileName("Clip",
-  DocumentFormat.CBOR)` gives `Clip.crypt.cbor`, and `flightboxFileName("Clip.FLIGHTBOX")` gives `Clip.flightbox`.
+- `CryptainerFiles.normalizeCryptainerBasename` converts the basename to Unicode NFC, as the Go, TypeScript and Swift
+  helpers do, then removes a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` suffix, in any ASCII
+  letter case, and `cryptainerFileName` appends the suffix of a format to the normalized basename:
+  `normalizeCryptainerBasename("Clip.CRYPT.JSON")` gives `Clip`, `cryptainerFileName("Clip", DocumentFormat.CBOR)`
+  gives `Clip.crypt.cbor`, and `flightboxFileName("Clip.FLIGHTBOX")` gives `Clip.flightbox`.
   `CryptainerEncryptor.OFFLOADED_PAYLOAD_SUFFIX` is `.payload`.
 
 ## Flightbox files

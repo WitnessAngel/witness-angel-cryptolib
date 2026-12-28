@@ -1569,7 +1569,9 @@ later, and a JAR of desktop natives), Swift through a C ABI and an XCFramework o
 or later). What differs from the Rust profile:
 
 - outputs are produced by each call, as for TypeScript: a chunk call gives the payload ciphertext it made, and
-  finalization the rest of it and the cryptainer document; the Java layer returns them as `byte[]`, the Swift layer
+  finalization the rest of it and the cryptainer document; the Java layer writes the payload ciphertext to the
+  `OutputStream` given to `createOffloaded`, during each chunk call and at finalization, and `finalizeCryptainer()`
+  returns the document in a `FinishedCryptainer`, only the JNI layer below it returning `byte[]`; the Swift layer
   hands them to a closure or writes them to a `FileHandle`;
 - a flightbox file (§9.2) is written to a destination that commits: a `FlightboxFileOutput` in Java (ready-made
   over a `FileChannel` or a `FileOutputStream`, committed with `force(true)`), a `FileHandle` (committed with `synchronize()`) or a write

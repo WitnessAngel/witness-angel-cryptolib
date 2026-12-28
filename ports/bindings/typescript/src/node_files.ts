@@ -23,7 +23,7 @@ import {
     type FinishedCryptainer,
 } from "./api.js";
 import { FlightboxError, invalidArgument } from "./errors.js";
-import { cryptainerFileName, flightboxFileName, normalizeCryptainerBasename } from "./file_names.js";
+import { cryptainerFileName, fileNameOfStem, flightboxFileName, normalizeCryptainerBasename } from "./file_names.js";
 import type { CryptainerMetadata } from "./metadata.js";
 import type { EncryptorOptions } from "./options.js";
 import { OFFLOADED_PAYLOAD_SUFFIX, TEMPORARY_FILE_SUFFIX } from "./runtime.js";
@@ -219,6 +219,8 @@ export async function encryptToFiles(parameters: EncryptToFilesParameters): Prom
     if (typeof basename !== "string") {
         throw invalidArgument("basename", "a file name is expected");
     }
+    // The file names are built from this stem, the string checked, without normalizing it again: one typed suffix
+    // only is removed, as by cryptainerFileName(basename, ...) and flightboxFileName(basename) (review finding TS-PAR-1)
     const stem = normalizeCryptainerBasename(basename);
     if (stem === "" || stem === "." || stem === ".." || /[\\/]/.test(stem) || stem.includes("\0")) {
         throw invalidArgument("basename", "a file name without directory is expected");
@@ -238,7 +240,7 @@ export async function encryptToFiles(parameters: EncryptToFilesParameters): Prom
         throw invalidArgument("basename", "a file name without a colon is expected on Windows");
     }
     if (layout === "flightboxFile") {
-        const flightboxPath = path.join(outputDirectory, flightboxFileName(stem));
+        const flightboxPath = path.join(outputDirectory, fileNameOfStem(stem, "flightboxFile"));
         for (const outputPath of [flightboxPath, flightboxPath + TEMPORARY_FILE_SUFFIX]) {
             await refuseExistingFile(fs, outputPath);
         }
@@ -248,7 +250,7 @@ export async function encryptToFiles(parameters: EncryptToFilesParameters): Prom
         return encryptToFlightboxFile(fs, directoryPath, creation, source, flightboxPath);
     }
 
-    const cryptainerPath = path.join(outputDirectory, cryptainerFileName(stem, creation.options.documentFormat));
+    const cryptainerPath = path.join(outputDirectory, fileNameOfStem(stem, creation.options.documentFormat));
     const payloadPath = layout === "offloaded" ? cryptainerPath + OFFLOADED_PAYLOAD_SUFFIX : null;
     for (const outputPath of payloadPath === null ? [cryptainerPath] : [payloadPath, cryptainerPath]) {
         await refuseExistingFile(fs, outputPath);

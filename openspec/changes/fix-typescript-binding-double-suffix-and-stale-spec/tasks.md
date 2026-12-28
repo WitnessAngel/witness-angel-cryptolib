@@ -9,7 +9,8 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Design D1: in `ports/bindings/typescript/src/node_files.ts`, build the cryptainer and flightbox file names of `encryptToFiles` by appending the suffix to the checked `stem`, through a private helper of `src/file_names.ts` that `cryptainerFileName` and `flightboxFileName` also use after their own normalization. Do not call `cryptainerFileName(stem, ...)` or `flightboxFileName(stem)` any more. Verified by 1.1 passing, with the rest of `tests/node/files.test.ts` and `tests/shared/flightbox_files.test.ts`.
+- [x] 2.1 Design D1: in `ports/bindings/typescript/src/node_files.ts`, build the cryptainer and flightbox file names of `encryptToFiles` by appending the suffix to the checked `stem`, through a private helper of `src/file_names.ts` that `cryptainerFileName` and `flightboxFileName` also use after their own normalization. Do not call `cryptainerFileName(stem, ...)` or `flightboxFileName(stem)` any more. Verified by 1.1 passing, with the rest of `tests/node/files.test.ts` and `tests/shared/flightbox_files.test.ts`.
+  - Done: the helper is `fileNameOfStem(stem, documentFormat | "flightboxFile")`, exported by `file_names.ts` for `node_files.ts` only, marked `@internal` (absent from the declarations, re-exported by no entry point). On Windows 11 with Node.js 26, after `--build-only`, `tests/node/files.test.ts`, `tests/shared/flightbox_files.test.ts` and `tests/shared/api.test.ts` pass (59 passed, the POSIX colon case skipped).
 
 ## 3. Documentation
 

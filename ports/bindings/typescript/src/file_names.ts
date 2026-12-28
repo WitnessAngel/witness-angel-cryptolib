@@ -44,7 +44,7 @@ export function cryptainerFileName(basename: string, documentFormat: DocumentFor
     if (suffix === undefined) {
         throw invalidArgument("documentFormat", 'one of "json", "cbor" is expected');
     }
-    return normalizeCryptainerBasename(basename) + suffix;
+    return fileNameOfStem(normalizeCryptainerBasename(basename), documentFormat);
 }
 
 /**
@@ -52,5 +52,15 @@ export function cryptainerFileName(basename: string, documentFormat: DocumentFor
  * `clip.flightbox`. The file is written as this name followed by `TEMPORARY_FILE_SUFFIX` (`~`) until it is complete.
  */
 export function flightboxFileName(basename: string): string {
-    return normalizeCryptainerBasename(basename) + FLIGHTBOX_FILE_SUFFIX;
+    return fileNameOfStem(normalizeCryptainerBasename(basename), "flightboxFile");
+}
+
+/**
+ * @internal The file name of `stem`, a basename already normalized by {@link normalizeCryptainerBasename}, for a
+ * document format (checked by the caller) or for the flightbox file layout: the suffix is appended, and nothing is
+ * removed, so that a stem still ending in a typed suffix keeps it (`clip.crypt` gives `clip.crypt.crypt.json`), as
+ * the helper of the `./node` entry point, which checks the stem it names, needs (review finding TS-PAR-1).
+ */
+export function fileNameOfStem(stem: string, documentFormat: DocumentFormat | "flightboxFile"): string {
+    return stem + (documentFormat === "flightboxFile" ? FLIGHTBOX_FILE_SUFFIX : CRYPTAINER_SUFFIXES[documentFormat]);
 }

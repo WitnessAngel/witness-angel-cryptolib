@@ -44,6 +44,10 @@ The bindings also share these directories:
 - [`bindings/tests/`](bindings/tests/) holds the pytest check that decrypts the outputs of the bindings with wacryptolib;
 - [`bindings/scripts/`](bindings/scripts/) holds the lockfile comparison between the Rust workspaces.
 
-The status of each port (platforms built and tested, what has never been run) is kept in its own README, and its
-tests run through a tox environment (`c_flightbox`, `rust_flightbox`, `go_flightbox`, `typescript_flightbox`,
-`java_flightbox`, `swift_flightbox`; the MicroPython port is tested by the main test suite, under `tests/`).
+The status of each port (platforms built and tested, what has never been run) is kept in its own README, but that of
+the MicroPython port, which has no README and is described in section 10.1 of the encryptor specification. The tests of
+each port run through a tox environment (`micropython_flightbox`, `c_flightbox`, `rust_flightbox`, `go_flightbox`,
+`typescript_flightbox`, `java_flightbox`, `swift_flightbox`). Those of the MicroPython port are in the main test suite
+(`tests/test_micropython_port*.py`); `micropython_flightbox` runs them under CPython, and the parts that drive the port
+in a subprocess also under the MicroPython interpreter of `WA_MICROPYTHON` (or `micropython` in `PATH`), which the CI
+job `micropython-flightbox` requires, with the unix port of Ubuntu 24.04.

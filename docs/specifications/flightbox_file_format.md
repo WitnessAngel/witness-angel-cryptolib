@@ -319,8 +319,9 @@ listed in `ports/README.md`) write flightbox files too, and the TypeScript, Java
 Rust library. These writers only encrypt: wacryptolib reads their files. This section is their profile, on top of
 sections 3 to 5.1. Their calls are named in the cross-language API table of the encryptor specification
 (`docs/flightbox_specifications/flightbox_encryptor_specification.md`), and their host tools in the command-line
-specification (`docs/flightbox_specifications/flightbox_cli_specification.md`). The MicroPython port, which only
-implements step 1 of the encryptor, has no ciphertext to stream and no writer.
+specification (`docs/flightbox_specifications/flightbox_cli_specification.md`). The MicroPython port implements
+steps 1 and 2 of the encryptor (its `PayloadEncryptor` streams the payload ciphertext), but writes no file layout,
+leaving step 3 and the output to the integrator (section 10.1 of the encryptor specification): it has no writer.
 
 In every writer, the head MUST equal the `STARTED` document which section 5.2 derives from the tail (resetting its
 late fields), so that the consistency check of section 8 gives no finding.

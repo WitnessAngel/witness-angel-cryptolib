@@ -752,6 +752,15 @@ Development
   CLI specification §3.3 and in the other ports, so that a non-ASCII letter such as U+0130 or U+0131 matches no
   letter of a suffix. `CryptainerFiles.normalizeCryptainerBasename` also returns the NFC form of the basename, as in
   the Go, TypeScript and Swift bindings (JV-PAR-5, same change); the file names were already in NFC
+* The Node.js file helper of the TypeScript binding (`encryptToFiles` of `ports/bindings/typescript/`) removes one
+  typed suffix only from a basename, as its `cryptainerFileName` and `flightboxFileName` and the Go, Java and Swift
+  helpers do (TS-PAR-1, OpenSpec change `fix-typescript-binding-double-suffix-and-stale-spec`): it normalized the
+  stem it had checked a second time to name the files, so that `clip.crypt.json.crypt` gave `clip.crypt.json`
+  instead of `clip.crypt.json.crypt.json`, `clip.crypt.crypt` gave `clip.flightbox` instead of
+  `clip.crypt.flightbox`, and `.crypt.crypt` gave `.crypt.json` and `.flightbox`, files with an empty stem, although
+  the basename `.crypt` is refused, instead of `.crypt.crypt.json` and `.crypt.flightbox`. Other basenames keep their
+  names. The README and the JSDoc of `encryptToFiles` now state its existing refusal, on Windows, of a basename
+  whose stem holds `:`, which would name an NTFS alternate data stream (TS-PAR-3, same change)
 
 
 

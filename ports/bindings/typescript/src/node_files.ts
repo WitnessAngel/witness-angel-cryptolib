@@ -44,8 +44,11 @@ export interface EncryptToFilesParameters {
     /** The directory of the files to create, which must exist. */
     outputDirectory: string;
     /**
-     * The file name without suffix, converted to Unicode NFC; then a trailing `.crypt`, `.crypt.json`, `.crypt.cbor` or
-     * `.flightbox`, in any case, is dropped. The directory is used as given.
+     * The file name without suffix, converted to Unicode NFC; then one trailing `.crypt`, `.crypt.json`, `.crypt.cbor`
+     * or `.flightbox`, in any ASCII letter case, is dropped, and never a second one, as by {@link cryptainerFileName}
+     * and {@link flightboxFileName}: `clip.crypt.json.crypt` gives `clip.crypt.json.crypt.json`. The directory is used
+     * as given. What is left must be a file name: not empty, `.` or `..`, without `/`, `\` or NUL, and, on Windows,
+     * without `:`, which would name an NTFS alternate data stream; the invalid-argument error at `basename` otherwise.
      */
     basename: string;
     /**
@@ -192,7 +195,9 @@ class PayloadSource {
  * Existing files are never overwritten: an existing output is refused before anything is encrypted, with the sink
  * write failure whose `cause` has the code `EEXIST`, the file being left unchanged. Errors: the invalid-argument error
  * for the parameters and for a payload that cannot be read (the read error as `cause`), the sink write failure for
- * the files (the file system error as `cause`), and those of the encryptor; the files created are then deleted.
+ * the files (the file system error as `cause`), and those of the encryptor; the files created are then deleted. On
+ * Windows, a basename whose stem holds `:` is refused with the invalid-argument error at `basename` before any file
+ * is created, since it would name an NTFS alternate data stream of another file.
  *
  * A flightbox file is written as `<basename>.flightbox~`, created exclusively (an existing one is refused too) once
  * the encryptor exists, so that a creation failing its checks creates no file. The file is committed to its storage

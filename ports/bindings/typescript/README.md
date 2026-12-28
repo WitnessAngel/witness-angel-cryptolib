@@ -287,16 +287,17 @@ await source.pipeThrough(stream).pipeTo(destination); // payload ciphertext chun
 const { document, cryptainerSuffix } = await result; // the adapter has closed the encryptor
 ```
 
-`encryptToFiles` writes the files of the `layout` it is given, as the Rust command-line tool does: a cryptainer
-file for `"inline"` (the default), with its payload file for `"offloaded"`, or a single flightbox file for
-`"flightboxFile"`. The basename is converted to Unicode NFC (CLI specification section 2.5), loses a trailing
-`.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case, and gets the lowercase suffix of the
-format, in the directory given as it is (`normalizeCryptainerBasename`, `cryptainerFileName` and
-`flightboxFileName`, also exported by the main entry point, give these names); existing files are refused before
-anything is encrypted, and never overwritten; the payload file is written and synced before the cryptainer file is
-created; on any error, the files it created are deleted. The payload is `inputPath`, or `input`, an iterable or
-async iterable of chunks; `metadata` and `options` are those of the encryptor. The `offloaded` parameter of earlier
-versions is refused with `INVALID_ARGUMENT`.
+`encryptToFiles` writes the files of the `layout` it is given, as the Rust command-line tool does: a cryptainer file
+for `"inline"` (the default), with its payload file for `"offloaded"`, or a single flightbox file for
+`"flightboxFile"`. The basename is converted to Unicode NFC (CLI specification section 2.5), loses one trailing
+`.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case, only ASCII letters being folded, and
+never a second one (`clip.crypt.json.crypt` gives `clip.crypt.json.crypt.json`, and `clip.crypt.crypt` gives
+`clip.crypt.flightbox`), and gets the lowercase suffix of the layout and format, in the directory given as it is
+(`normalizeCryptainerBasename`, `cryptainerFileName` and `flightboxFileName`, also exported by the main entry point,
+give these names); existing files are refused before anything is encrypted, and never overwritten; the payload file
+is written and synced before the cryptainer file is created; on any error, the files it created are deleted. The
+payload is `inputPath`, or `input`, an iterable or async iterable of chunks; `metadata` and `options` are those of
+the encryptor. The `offloaded` parameter of earlier versions is refused with `INVALID_ARGUMENT`.
 
 For a flightbox file, `encryptToFiles` refuses an existing `<basename>.flightbox` or `<basename>.flightbox~` before
 encrypting anything; after creating the encryptor, it creates `<basename>.flightbox~` exclusively, writes the head
@@ -331,7 +332,10 @@ try {
 
 A file that exists or cannot be created, written or synced gives the `SINK_WRITE_FAILURE` kind, with the file
 system error as `cause` (code `EEXIST` for an existing file); a payload that cannot be read gives
-`INVALID_ARGUMENT`.
+`INVALID_ARGUMENT`. A basename left empty, `.` or `..` once its suffix is removed, or holding `/`, `\` or NUL, is
+refused with `INVALID_ARGUMENT` at `basename` before any file is created; so is, on Windows, a basename whose stem
+holds `:`, since it would name an NTFS alternate data stream of another file (on other systems, `rec_20:43` gives
+`rec_20:43.crypt.json`).
 
 ### Metadata
 

@@ -17,10 +17,13 @@
 - [x] 3.1 CHANGELOG, Development section: on Windows, the C host tool skips a `.tmp-NNN` or `.old-NNN` name taken by a directory, as on POSIX systems (CLI specification §3.6, step 1). Verified by review.
 - [x] 3.2 `ports/reimplementations/c-language/README.md`: no change expected. Check that the paragraph on output names (typed suffixes, including `.flightbox`) still matches. Verified by review.
   - Checked: the paragraph on file handling strips `.crypt`, `.crypt.json`, `.crypt.cbor` or `.flightbox` in any letter case whatever the format, and says nothing of how the `.tmp-NNN` search treats a directory, so it needs no change. CLI specification §3.6, step 1, already says "whatever it names", and its section 7 has no C row on this.
-- [ ] 3.3 Mark C-PAR-1 and C-PAR-2 as fixed in `___REVIEW_PARITY_C.md` (untracked, not committed), with the commits. Add to the Rust and Go review notes, or to `___CODE_REVIEW_REMAINING_FINDINGS.md`, that their tools probably share C-PAR-1 on Windows.
+- [x] 3.3 Mark C-PAR-1 and C-PAR-2 as fixed in `___REVIEW_PARITY_C.md` (untracked, not committed), with the commits. Add to the Rust and Go review notes, or to `___CODE_REVIEW_REMAINING_FINDINGS.md`, that their tools probably share C-PAR-1 on Windows.
+  - Done for the first half: C-PAR-1 and C-PAR-2 are marked FIXED in `___REVIEW_PARITY_C.md` with the commits. The second half is obsolete: the Rust and Go tools did share C-PAR-1, and their own changes fixed it first (RS-PAR-2, db02c03; GO-PAR-1, 892d823), so the report says so instead, and the follow-up item of its section (d) is marked done.
 
 ## 4. Verification
 
-- [ ] 4.1 Run `ctest` for both backends with the MSYS2 UCRT64 build on Windows, and `build_and_test_all_backends.sh` (tox `c_flightbox`) in WSL. Verified by no failure.
-- [ ] 4.2 Run the interop suite on Windows with `WA_FLIGHTBOX_C_BUILD_DIR` set to the Mbed TLS and wolfCrypt builds. Verified by no failure, and by the new case running for C. Record the counts. Before this change: 1594 passed, 56 skipped.
-- [ ] 4.3 Run `openspec validate fix-c-port-windows-sibling-names-and-suffix-spec --strict`. Verified by it passing.
+- [x] 4.1 Run `ctest` for both backends with the MSYS2 UCRT64 build on Windows, and `build_and_test_all_backends.sh` (tox `c_flightbox`) in WSL. Verified by no failure.
+  - Done: on Windows 11 with the MSYS2 UCRT64 GCC 16 builds, ctest passes for both backends (25 of 25 each). In WSL Ubuntu-24.04, `build_and_test_all_backends.sh` was run directly with the tox venv (`tox -e c_flightbox --notest`) and `CMAKE_PREFIX_PATH` set to the local static utf8proc, which tox does not pass (no system libutf8proc-dev there), then the interop suite of that tox env over both builds: "All builds and tests passed" (7 ctest runs at 100%, fuzz smoke runs of 10 s), interop 1596 passed, 64 skipped, the directory case not skipped.
+- [x] 4.2 Run the interop suite on Windows with `WA_FLIGHTBOX_C_BUILD_DIR` set to the Mbed TLS and wolfCrypt builds. Verified by no failure, and by the new case running for C. Record the counts. Before this change: 1594 passed, 56 skipped.
+  - Done: with the MSYS2 Mbed TLS and wolfCrypt builds, 1604 passed, 56 skipped, none failed; `test_forced_run_skips_directories_at_sibling_names` runs and passes for both C builds (no skip names C-PAR-1 any more). The 1594 of the baseline predate the cases added by the Swift, Rust and Go changes.
+- [x] 4.3 Run `openspec validate fix-c-port-windows-sibling-names-and-suffix-spec --strict`. Verified by it passing.

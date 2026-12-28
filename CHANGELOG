@@ -688,6 +688,26 @@ Development
   `--chunk-size` with the payload length as an unsigned value, so that 2^63 to 2^64 - 1 give one chunk, where 2^64 - 1
   threw, 2^63 looped forever on empty chunks and 2^63 + 5 gave 5-byte chunks; the interoperability suite now runs
   its colon and read-only leftover cases for the Java tools too
+* Forced writes of wacryptolib no longer destroy the previous cryptainer nor write through leftover links
+  (CPY-PAR-1, CPY-PAR-2, OpenSpec change `fix-wacryptolib-forced-overwrites-and-cli-basenames`): with overwriting,
+  `CryptainerEncryptionPipeline` and `dump_cryptainer_to_filesystem()` refuse an existing cryptainer file or payload
+  file that can't be opened for writing (read-only attribute, mode `0444`, locked file), and on Windows a flightbox
+  file with the read-only attribute (also in `write_flightbox_file()`), with a `PermissionError` naming it, before
+  any random draw or file write, instead of rewriting the payload file, failing on the cryptainer file and deleting
+  the new payload, which left the previous `x.crypt.json` without its payload; and a leftover `<name>~` (flightbox
+  file or savegame) is deleted, a symbolic link being removed and not followed, then created exclusively, instead of
+  being opened through a link and filling its target with the recording (a directory there stays refused)
+* The flightbox CLI checks its names and reports its write errors cleanly (CPY-PAR-3 to CPY-PAR-7, same change):
+  `encrypt` refuses as a usage error an empty `-o`, and an `-o` value left empty, `.` or `..` by the removal of its
+  typed suffix (`-o .crypt`, `-o .crypt.json` and `-o .FLIGHTBOX` used the input file name, `-o ..crypt` crashed on
+  an assertion); `is_file_basename()` returns `False` for a name holding NUL, so that `encrypt -o "a<NUL>b"` is a
+  usage error instead of a `ValueError` traceback; `encrypt` reports a write error (e.g. a read-only target replaced
+  with `--force`) as `Couldn't write cryptainer '<path>': <error>`, exit 1, without a traceback; `cryptainer
+  decrypt`, `delete`, `summarize` and `validate` refuse a name that isn't a file basename (`../x.crypt.json`,
+  `ab:c.crypt.json` on Windows) as a usage error instead of crashing on an assertion, and `summarize` and `validate`
+  report a missing cryptainer without a `FileNotFoundError` traceback; and on Windows, `convert-format --force`
+  refuses a target with the read-only attribute before writing anything, and its cleanup deletes its own read-only
+  temporary files, which it left as two `.convert-format-<hex>.tmp` files
 
 
 

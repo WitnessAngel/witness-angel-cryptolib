@@ -27,7 +27,8 @@
   - The heading now reads "ML_KEM_768 (post-quantum)", listing no implementation, like the `ECIES_X25519` heading above it; nothing else referred to the old heading.
 - [x] 4.5 Encryptor specification §10.1: add `PayloadEncryptionError` to the list of error classes, and say that the port sets no bound on key ciphertext sizes and does not wipe symkeys and secrets after use, which stay in memory until garbage collected (rule 12 of §11.1) (MPY-PAR-9). Verified by review against `payload_encryption.py` and `input_validation.py`.
   - The new item on key ciphertext sizes also says why, as for C, Rust and Go in the §10.6 table: §5.2 asks the bound (SHOULD) of encryptors accepting untrusted cryptoconfs, and the port's cryptoconf comes from the integrator.
-- [ ] 4.6 CHANGELOG, Development section: the documentation corrections of 4.1 to 4.5, in one line. Verified by review.
+- [x] 4.6 CHANGELOG, Development section: the documentation corrections of 4.1 to 4.5, in one line. Verified by review.
+  - Written as one sentence appended to the CHANGELOG item of task 1.3, which also names the fixed profiling script (2.2) and the added conformance checks (3.1), so that the change has a single item.
 
 ## 5. Verification
 

@@ -766,7 +766,16 @@ Development
   OpenSpec change `fix-micropython-port-chunk-types-and-stale-docs`): it encrypted an int as that many zero bytes
   (`encrypt(5)` gave 5 bytes of ciphertext) and a list of ints as the bytes it lists, ignored `None`, and let a `str`
   fail with a bare `TypeError`, so that a length or a wrong variable passed by mistake gave a valid cryptainer of the
-  wrong payload; wacryptolib's `encrypt_chunk()` refuses them with `TypeError`
+  wrong payload; wacryptolib's `encrypt_chunk()` refuses them with `TypeError`. Its `profile_memory.py` draws a
+  fresh symkey for each run and profiles payload chunks through `PayloadEncryptor`, instead of stopping on a reused
+  symkey (MPY-PAR-2), and its tests run checks 1 (in JSON-Schema mode too), 3 and 4 (after conversion to WA-CBOR) of
+  §12.2 of the encryptor specification on its cryptainers (MPY-PAR-12). The documentation of the port is corrected
+  (MPY-PAR-4 to MPY-PAR-9, same change): it implements steps 1 and 2 but writes no file layout
+  (`flightbox_file_format.md` §11), its status is §10.1 of the encryptor specification and its tests run through the
+  tox environment `micropython_flightbox` and the CI job `micropython-flightbox` (`ports/README.md`), it is outside
+  the API table of §10.7, it lacks `ML_KEM_768`, whose §3.5 heading no longer says "CPython only", raises
+  `PayloadEncryptionError` in step 2, sets no bound on key ciphertext sizes and does not wipe its secrets (§10.1), and
+  the §10 table of the utilities members lists `MAX_SHARED_SECRET_SHARD_COUNT`
 
 
 

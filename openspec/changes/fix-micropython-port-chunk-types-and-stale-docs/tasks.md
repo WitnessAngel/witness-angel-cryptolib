@@ -32,6 +32,8 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run tox `micropython_flightbox` on Windows, and in WSL with `WA_MICROPYTHON` set to the MicroPython 1.22.2 unix port and `WA_REQUIRE_MICROPYTHON=1`. Verified by no failure other than ones foreign to this change, recorded with their cause.
-- [ ] 5.2 Run `ports/reimplementations/micropython/main.py` under MicroPython. Verified by it ending without error.
-- [ ] 5.3 Run `openspec validate fix-micropython-port-chunk-types-and-stale-docs --strict`. Verified by it passing.
+- [x] 5.1 Run tox `micropython_flightbox` on Windows, and in WSL with `WA_MICROPYTHON` set to the MicroPython 1.22.2 unix port and `WA_REQUIRE_MICROPYTHON=1`. Verified by no failure other than ones foreign to this change, recorded with their cause.
+  - On Windows 11 (poetry venv's tox 4.67.4 and CPython 3.14, `--workdir` outside the tree, no MicroPython): 143 passed, 6 skipped (the MicroPython variants), 1 failed. In WSL Ubuntu-24.04 (tox with `--workdir` in the WSL home, CPython 3.12, `WA_MICROPYTHON` naming the MicroPython 1.22.2 unix port, `WA_REQUIRE_MICROPYTHON=1`): 149 passed, 1 failed. The failure, in both runs, is `test_micropython_vendored_copies_are_verbatim`, foreign to this change: the working copy of `src/wacryptolib/_crypto_backend/fallback/hpke_x25519_seal.py` has CRLF line endings (`git ls-files --eol`: `i/lf w/crlf`, while its copy in `lib/` is `w/lf`), a checkout artifact of this Windows tree that the review saw too; line endings and git config were left unchanged.
+- [x] 5.2 Run `ports/reimplementations/micropython/main.py` under MicroPython. Verified by it ending without error.
+  - In WSL, `main.py` under the MicroPython 1.22.2 unix port exits with status 0, printing the cryptainer, the symkey algos and a 35-byte payload ciphertext with its tag; `profile_memory.py 4096` also runs to the end there (16 lines, exit 0).
+- [x] 5.3 Run `openspec validate fix-micropython-port-chunk-types-and-stale-docs --strict`. Verified by it passing.

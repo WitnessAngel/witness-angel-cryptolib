@@ -468,7 +468,7 @@ ciphertext    = ChaCha20-Poly1305(key, nonce = base_nonce, aad = b"", plaintext)
 The ephemeral key MAY instead come from RFC 9180's `DeriveKeyPair` over 32 fresh random bytes; both are
 indistinguishable to the decryptor. The exporter secret is never needed.
 
-#### ML_KEM_768 (post-quantum, CPython only for now)
+#### ML_KEM_768 (post-quantum)
 
 HPKE (RFC 9180) Base mode, as implemented by pycryptodome ≥ 4.2 `Crypto.Protocol.HPKE`:
 KEM ML-KEM-768 (FIPS 203), KDF HKDF-SHA256, AEAD ChaCha20-Poly1305 (`0x0003`), empty info and
@@ -1343,6 +1343,7 @@ The core (`FlightBox`) only calls these members of its `FlightboxUtilities` obje
 | `logger` | Debug logger. |
 | `SUPPORTED_SYMMETRIC_CIPHER_ALGOS` | Algo names routed to the "symmetric layer" branch (CPython: `AES_CBC`, `AES_EAX`, `CHACHA20_POLY1305`). |
 | `SUPPORTED_ASYMMETRIC_CIPHER_ALGOS` | Algo names allowed in the asymmetric branch (CPython: `ECIES_X25519`, `ML_KEM_768`, `RSA_OAEP`). |
+| `MAX_SHARED_SECRET_SHARD_COUNT` | Maximum number of shards of a shared secret layer, an int of at most 30 (§3.7; CPython and MicroPython: 30), read by the core when it validates the cryptoconf, before any random draw. |
 | `raise_validation_error(msg)` | MUST raise (never return). |
 | `dump_to_json_bytes(data)` | §2 (`J`). |
 | `dump_to_cbor_bytes(data)` | §2 (`C`), needed only for `F = cbor`. |
@@ -1362,7 +1363,7 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
 - symmetric: `CHACHA20_POLY1305` (pure-Python RFC 8439 AEAD, vendored from wacryptolib) and `AES_CBC`
   (via `pyaes`), as symmetric key cipher layers, and as payload ciphers, for which step 1 generates
   the symkeys; no `AES_EAX`; asymmetric: `RSA_OAEP` (via `pkcs1`, SHA-512) and
-  `ECIES_X25519` (pure-Python HPKE seal);
+  `ECIES_X25519` (pure-Python HPKE seal); no `ML_KEM_768`;
 - every random draw (symkeys, nonces and IVs, UUID random bits, Shamir coefficients, HPKE ephemeral keys,
   RSA-OAEP seeds) goes through `_get_random_bytes()`, which conditions `os.urandom()`: each 32-byte block
   of output is the SHA-256 of a fresh 64-byte sample, enough for a generator giving at least 5 bits of
@@ -1387,10 +1388,17 @@ core, and a platform layer for crypto, JSON, randomness and key retrieval.
   depths (key cipher layers up to 8 levels, metadata up to 63), the metadata, and the availability and the
   constraints of every public key; errors are subclasses of `FlightboxError` (`InvalidInputError`,
   `UnsupportedFeatureError`, `NestingTooDeepError`, `MissingPublicKeyError`, `KeyConstraintError`,
-  `RandomnessError`), itself a `RuntimeError` for compatibility with earlier versions of the port; inputs nested
-  beyond these limits, whatever their depth (cyclic metadata included), are refused with `NestingTooDeepError`, never
-  with a recursion error, and the validation and the copies of the inputs walk the metadata with explicit stacks, so
+  `RandomnessError`, and `PayloadEncryptionError` for the misuses and failures of step 2), itself a `RuntimeError`
+  for compatibility with earlier versions of the port; inputs nested beyond these limits, whatever their depth
+  (cyclic metadata included), are refused with `NestingTooDeepError`, never with a recursion error, and the validation and the copies of the inputs walk the metadata with explicit stacks, so
   that the stack they use doesn't grow with its depth (small board stacks accept metadata of the maximum depth);
+- no bound on the total size of the key ciphertexts, which §5.2 asks of encryptors accepting untrusted cryptoconfs:
+  as in the C, Rust and Go ports (§10.6), the cryptoconf is trusted, being given by the integrator, so that chained
+  `RSA_OAEP` layers or large metadata, copied into each asymmetric key struct (§6.5), may exhaust the heap of a
+  board after random draws;
+- symkeys and the `secrets` structure stay in memory only, but are not wiped after use (rule 12 of §11.1): Python
+  `bytes` can't be overwritten in place, so that they stay in memory until garbage collected, as do the key
+  schedules of the cipher contexts of step 2;
 - the metadata given to `generate_cryptainer_base_and_secrets()` is final (§6.5): integrators MUST NOT
   change the `cryptainer_metadata` of the cryptainer afterwards;
 - every text string of the cryptoconf and of the metadata (keys and values, at any depth) checked to be a
@@ -1636,7 +1644,9 @@ lowerCamelCase in TypeScript, Java and Swift), apart from the idioms listed in t
 returned by each chunk call and by the finalizing call in TypeScript, and pushed to the destination given at
 creation everywhere else. Errors read `WA_STATUS_<NAME>: <description>`, followed by ` (at <location>)` when the
 error has a location, and by `: <detail>` when it wraps a detail or a cause (C returns status codes only). This table
-is updated in the same change as any operation it names.
+is updated in the same change as any operation it names. The MicroPython port is not in the table: it has an API of
+its own, the core shared with CPython, called through its `ValidatingFlightBox`, for step 1, and its
+`PayloadEncryptor` for step 2, which §10.1 describes.
 
 | Operation | C | Rust | Go | TypeScript | Java | Swift |
 |---|---|---|---|---|---|---|
